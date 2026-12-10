@@ -1,0 +1,19 @@
+# The game setup of the evaluation (and of the training runs): source <repo>/env.sh
+# Paths are relative to this repository; each one can be overridden by setting it before sourcing.
+#   data/                   generated runtime data (simdata, loadout, the 选择自编 pool)
+#   engine/                 the Rust env (cargo build --release --bin sh_env) and its tables / 自选 files
+#   models/                 downloaded weights: the economy net (NET, + NET.json) and the placement generator (*.genrs)
+#   third_party/Stronghold-Protocol   the upstream remake with data/sp-*.patch applied (scripts/fetch_upstream.sh)
+SH_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
+export SP_REPO=${SP_REPO:-$SH_ROOT/third_party/Stronghold-Protocol} ECON_VERSION=act3autochess@V3_1_1 PYTHONUNBUFFERED=1
+export ECON_REAL=1 ECON_REAL_PICK=all ECON_PHI=0 ECON_SALT=0 ECON_NOHUNT=1 ECON_PICK_METRIC=mean
+export ECON_REAL_RW=1 ECON_COMP=0 ECON_REAL_TB_MODE=linear ECON_REAL_TB_FA=0.5 ECON_REAL_TB_HC=0.5
+export ECON_DIY=1 ECON_DIY_POOL=$SH_ROOT/data/pool/diy_pool.json SH_DIY=$SH_ROOT/engine/diy_v3_1_1.json ECON_MORPHFEAT=1 ECON_LINEUP14=1
+export SH_TABLES=$SH_ROOT/engine/tables_v3_1_1.json SH_LOADOUT=$SH_ROOT/data/loadout_v3_1_1.json
+export ECON_POTENTIAL=1 ECON_CULTIVATE="6=3,*=0" SH_SIMDATA=$SH_ROOT/data/simdata_v3_1_1_diy_p1.json
+export ECON_GEN_RS=${GENRS:-$SH_ROOT/models/t2g2.genrs} ECON_GEN_MODE=b; unset ECON_GEN
+# the official 规程20 per-round enemy buffs (SH_ENEMY_BUFFS= empty: the remake's own table); 选择自编 offers tier 5 only
+# (ECON_DIY_TIERS= empty: tiers 5 and 6)
+export SH_ENEMY_BUFFS=${SH_ENEMY_BUFFS-$SH_ROOT/training/econ/full/enemy_buffs_single20.json} ECON_DIY_TIERS=${ECON_DIY_TIERS-5}
+SH_BIN=${SH_BIN:-$SH_ROOT/engine/target/release/sh_env}
+NET=${NET:-$SH_ROOT/models/t5i481}

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>叠层估计审阅</title>
+<style>
+:root { --bg: #f6f7f9; --card: #fff; --ink: #1d2330; --mute: #6b7385; --line: #e3e6ec; --acc: #2f6fde; --warn: #b4531a; --low: #fdf0e6; --edit: #e8f0ff; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #14171d; --card: #1c2028; --ink: #e6e9ef; --mute: #98a0b0; --line: #2c323d; --acc: #6b9cff; --warn: #f0954f; --low: #3a2a1f; --edit: #1f2c48; } }
+:root[data-theme="dark"] { --bg: #14171d; --card: #1c2028; --ink: #e6e9ef; --mute: #98a0b0; --line: #2c323d; --acc: #6b9cff; --warn: #f0954f; --low: #3a2a1f; --edit: #1f2c48; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+header { position: sticky; top: 0; z-index: 2; background: var(--card); border-bottom: 1px solid var(--line); padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+header h1 { font-size: 16px; margin: 0; }
+main { padding: 12px 16px; max-width: 1500px; margin: 0 auto; }
+.note { color: var(--mute); font-size: 13px; margin: 0 0 10px; }
+table { border-collapse: collapse; width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--mute); font-weight: 500; font-size: 12px; position: sticky; top: 52px; background: var(--card); }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.trait { font-size: 12px; white-space: pre-wrap; max-width: 420px; }
+.mute { color: var(--mute); }
+tr.low td { background: var(--low); }
+input.r { width: 54px; font: inherit; font-variant-numeric: tabular-nums; padding: 1px 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--ink); }
+input.r.changed { background: var(--edit); border-color: var(--acc); }
+.btn { border: 1px solid var(--acc); background: var(--acc); color: #fff; padding: 5px 14px; border-radius: 6px; cursor: pointer; }
+label { font-size: 13px; }
+.scroll { overflow-x: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>叠层估计审阅</h1>
+  <label><input type="checkbox" id="onlyLow"> 只看偏低（后期估计 &lt; 上限的 60%）</label>
+  <input id="q" placeholder="搜索干员" style="padding:3px 8px;border:1px solid var(--line);border-radius:5px;background:var(--card);color:var(--ink)">
+  <button class="btn" id="save">保存修改</button>
+  <span class="mute" id="status"></span>
+</header>
+<main>
+  <p class="note">每格 = 该干员上场且该盟约激活时，一场战斗里它的特质给该盟约加的层数（训练在下回合开始时按此注入，只加到当回合激活的盟约，小数累计）。数值来自原版 AI 2000 局规程 20 对局的统计，括号里是样本回合数；「参考」只对按开技能叠层的干员给出：按你在技能页选的技能，单人对木桩打 60 秒实测的开技能次数 × 每次层数，受每场上限限制（治疗类技能对木桩不会开，参考值为 0 时以统计为准）。直接改格子里的数，点「保存修改」写入 rates_user.json，训练会以修改值为准。</p>
+  <div class="scroll"><table><thead><tr><th>干员</th><th>阶</th><th>技能</th><th>特质（战斗中）</th><th>每次 / 每场上限</th><th>盟约</th><th>前期 R1–5</th><th>中期 R6–9</th><th>后期 R10–13</th><th>参考（按技能）</th><th>训练实际使用（前 / 中 / 后期）</th></tr></thead><tbody id="tb"></tbody></table></div>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let ROWS = [], USER = {};
+async function load() {
+  const j = await (await fetch('/api/rates')).json(); ROWS = j.rows; USER = {};
+  for (const r of ROWS) for (const b of r.bonds) if (b.user) (USER[r.id] ??= {})[b.id] = b.user.slice();
+  render(); $('#status').textContent = `${ROWS.length} 个干员形态，统计自 ${j.games} 局`;
+}
+const LINKNAME = { prep: '休整期给身前/身后干员叠层（训练：模型选目标，再摆到它旁边）', grant: '让身前干员获得开技能叠层特质（训练：模型选目标）', amiya: '身前干员每次叠层额外加层（训练：模型选目标）', cap: '提高叠层上限（训练：模型选一个目标）', pepe: '给身后干员叠层（训练：模型选目标）' };
+function usedCell(r, b) {
+  const u = r.used; if (!u) return '<span class="mute">—</span>';
+  const f = (g) => (g && g[b] != null ? (+g[b]).toFixed(1) : '0');
+  let s = `${f(u.early)} / ${f(u.mid)} / ${f(u.late)}`;
+  if (u.deploy) s += `<div class="mute">后期 不屈100层 ${f(u.d100)} · 200层 ${f(u.d200)}</div>`;
+  return s;
+}
+function render() {
+  const q = $('#q').value.trim(), only = $('#onlyLow').checked;
+  const html = [];
+  for (const r of ROWS) {
+    if (q && !r.name.includes(q)) continue;
+    const late = Math.max(0, ...r.bonds.map((b) => (USER[r.id]?.[b.id] || b.rate)[2]));
+    const low = r.cap != null && late < 0.6 * r.cap;
+    if (only && !low) continue;
+    const nb = Math.max(1, r.bonds.length);
+    r.bonds.forEach((b, i) => {
+      const v = USER[r.id]?.[b.id] || b.rate;
+      html.push(`<tr class="${low ? 'low' : ''}">` + (i === 0 ? `<td rowspan="${nb}">${esc(r.name)}${r.elite ? '★' : ''}</td><td rowspan="${nb}" class="num">${r.tier}</td><td rowspan="${nb}">${esc(r.skill)}</td><td rowspan="${nb}" class="trait">${esc(r.trait)}</td><td rowspan="${nb}" class="num">${r.add ?? '—'} / ${r.cap ?? '—'}</td>` : '') +
+        `<td>${esc(b.name)}${b.member ? '' : '<div class="mute">（非成员）</div>'}</td>` +
+        [0, 1, 2].map((k) => `<td class="num"><input class="r ${USER[r.id]?.[b.id] ? 'changed' : ''}" data-id="${r.id}" data-b="${b.id}" data-k="${k}" value="${(+v[k]).toFixed(2)}"> <span class="mute">(${b.n[k]})</span></td>`).join('') +
+        (i === 0 ? `<td rowspan="${nb}" class="num">${r.skillRef ? `${r.skillRef.est.toFixed(1)}<div class="mute">60 秒开技能 ${r.skillRef.perMin} 次</div>` : '<span class="mute">—</span>'}</td>` : '') +
+        `<td class="num">${usedCell(r, b.id)}</td>` + '</tr>');
+    });
+    if (!r.bonds.length) html.push(`<tr><td>${esc(r.name)}${r.elite ? '★' : ''}</td><td class="num">${r.tier}</td><td>${esc(r.skill)}</td><td class="trait">${esc(r.trait)}</td><td class="num">${r.add ?? '—'} / ${r.cap ?? '—'}</td><td colspan="6" class="mute">${r.used?.link ? esc(LINKNAME[r.used.link.kind] || '') : '没有统计数据（原版 AI 从未让它叠过层）'}</td></tr>`);
+  }
+  $('#tb').innerHTML = html.join('');
+  for (const inp of document.querySelectorAll('input.r')) inp.onchange = () => {
+    const r = ROWS.find((x) => x.id === inp.dataset.id), b = r.bonds.find((x) => x.id === inp.dataset.b);
+    const cur = (USER[r.id]?.[b.id] || b.rate).slice(); cur[+inp.dataset.k] = Math.max(0, +inp.value || 0);
+    (USER[r.id] ??= {})[b.id] = cur; inp.classList.add('changed'); $('#status').textContent = '有未保存的修改';
+  };
+}
+$('#save').onclick = async () => { const j = await (await fetch('/api/rates', { method: 'POST', body: JSON.stringify(USER) })).json(); $('#status').textContent = `已保存（${j.n} 个干员有修改）`; };
+$('#q').oninput = render; $('#onlyLow').onchange = render;
+load();
+</script>
+</body>
+</html>

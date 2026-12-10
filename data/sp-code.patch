@@ -1,0 +1,1099 @@
+diff --git a/server/sim/attack/element.js b/server/sim/attack/element.js
+index f614b19d..fa41b8f9 100644
+--- a/server/sim/attack/element.js
++++ b/server/sim/attack/element.js
+@@ -216,9 +216,45 @@ function resolveBurst(battle, source, target, el, credit) {
+     lock(c.duration);
+     battle.addBuff(target, { key: 'erosionDown', refresh: 'stack', stacks: 1, maxStacks: 1e6, mods: { defFlat: -c.defDown }, visible: true });
+     if (enemy) hit(c.elemDamage, 'elemental'); else hit(c.damage, c.type);
++  } else if (el === 'rampage') {
++    // 狂躁 (constants.js ELEMENT.rampage, PRTS 元素): ASPD + for the burst and one hit a second, the first one second after
++    // the burst [ASSUMED: as 凋亡's]. Enemies: 元素伤害 rising by elemDpsStep before each hit, never 受击回复 (noSp).
++    // Operators: 真实伤害 X, X raised by dpsStep for every attack / skill of the unit during the burst (rampageCounter).
++    if (enemy) {
++      let x = c.elemDps;
++      lock(c.duration, {
++        mods: { aspd: c.aspd }, interval: 1,
++        onTick: () => { x += c.elemDpsStep; hit(x, 'elemental', { noSp: true, attackType: 'BUFF', tags: [...tags, 'dot'] }); },
++      });
++    } else {
++      rampageCounter(battle);
++      lock(c.duration, {
++        mods: { aspd: c.aspd }, interval: 1, data: { x: c.dps, step: c.dpsStep, max: c.dpsMax },
++        // [ASSUMED] the operators' hit keeps 受击回复: PRTS names 「不触发受击回复」 for the other units only
++        onTick: ({ buff }) => hit(Math.min(c.dpsMax, buff.data?.x ?? c.dps), c.type, { attackType: 'BUFF', tags: [...tags, 'dot'] }),
++      });
++    }
+   }
+ }
+ 
++/**
++ * 狂躁 on an operator: X grows by `step` (at most `max`) each time the bursting unit performs a normal attack or uses a
++ * skill — PRTS 元素 「每次触发狂躁单位使用普通攻击/技能的能力时…+50，上限为600」: one `attack` event (a multi-hit attack is
++ * one) or one `skillStart`. [ASSUMED] An attack a skill makes counts as an attack, its cast once more; the abilities that
++ * ignore 麻痹 interruption (which never count officially) are not told apart. Registered once per battle, on the first
++ * 狂躁 burst of an operator.
++ */
++function rampageCounter(battle) {
++  if (battle._rampageCounter) return;
++  battle._rampageCounter = true;
++  const bump = (u) => {
++    const b = u && u.findBuff ? u.findBuff('rampageBurst') : null;
++    if (b && b.data && Number.isFinite(b.data.x)) b.data.x = Math.min(b.data.max, b.data.x + b.data.step);
++  };
++  battle.on('attack', ({ attacker }) => bump(attacker));
++  battle.on('skillStart', ({ unit }) => bump(unit));
++}
++
+ /** Add `n` 麻痹 stacks (at most PALSY_MAX). */
+ export function palsyBuff(n) {
+   const stacks = Math.max(1, Math.min(PALSY_MAX, Math.floor(Number.isFinite(n) ? n : 1)));
+diff --git a/server/sim/battle/deploy.js b/server/sim/battle/deploy.js
+index c3d72476..6bea1271 100644
+--- a/server/sim/battle/deploy.js
++++ b/server/sim/battle/deploy.js
+@@ -50,7 +50,7 @@ export class BattleDeploy {
+     u.deployedAt = this.time;
+     u.atkCd = 0;
+     u.lastAttackAt = -Infinity;
+-    u.elem.burn = u.elem.neural = u.elem.necrosis = u.elem.apoptosis = u.elem.erosion = 0;
++    u.elem.burn = u.elem.neural = u.elem.necrosis = u.elem.apoptosis = u.elem.erosion = u.elem.rampage = 0;
+     u.ground = this.grid.isLow(R0, C0) && !this._elevated?.has(k);
+     u.markDirty();
+     u.hp = u.s.maxHp;
+diff --git a/server/sim/battle/queries.js b/server/sim/battle/queries.js
+index 183ef3d4..45d620fb 100644
+--- a/server/sim/battle/queries.js
++++ b/server/sim/battle/queries.js
+@@ -174,7 +174,7 @@ export class BattleQueries {
+       if (!set.has(a.tileR * COLS + a.tileC)) continue;
+       if (a !== healer && ((a.s.flags.noHeal && !(through && through(healer, a))) || (a.profile && a.profile.noHeal))) continue;
+       const injured = a.hp < a.s.maxHp - 1e-6;
+-      const elem = includeElement && (a.elem.burn + a.elem.neural + a.elem.necrosis + a.elem.apoptosis + a.elem.erosion) > 0;
++      const elem = includeElement && (a.elem.burn + a.elem.neural + a.elem.necrosis + a.elem.apoptosis + a.elem.erosion + (a.elem.rampage ?? 0)) > 0;
+       if (injured || elem) out.push(a);
+     }
+     out.sort((a, b) => a.hpRatio - b.hpRatio || a.deploySeq - b.deploySeq);
+diff --git a/server/sim/battle/tiles.js b/server/sim/battle/tiles.js
+index e9f4ea23..f10d46f7 100644
+--- a/server/sim/battle/tiles.js
++++ b/server/sim/battle/tiles.js
+@@ -50,7 +50,7 @@ export class BattleTiles {
+     // #903: a 【移动】 is a retreat and redeploy (PRTS 术语释义「移动」), so the element gauges reset like a real deployment
+     // (deploy.js) and an element burst's lock goes with them; the other buffs stay (DESIGN §22.3)
+     for (const b of unit.buffs.filter((x) => x.flags && x.flags.burstLock)) this.removeBuff(unit, b);
+-    unit.elem.burn = unit.elem.neural = unit.elem.necrosis = unit.elem.apoptosis = unit.elem.erosion = 0;
++    unit.elem.burn = unit.elem.neural = unit.elem.necrosis = unit.elem.apoptosis = unit.elem.erosion = unit.elem.rampage = 0;
+     unit.markDirty();
+     unit.deploySeq = ++this._deploySeq;
+     unit.aggroSeq = unit.deploySeq;
+diff --git a/server/sim/buffs.js b/server/sim/buffs.js
+index a3982716..26bc6739 100644
+--- a/server/sim/buffs.js
++++ b/server/sim/buffs.js
+@@ -129,6 +129,7 @@ export const STATUS = Object.freeze({
+   necrosisBurst: { flags: { burstLock: true } },
+   apoptosisBurst: { flags: { burstLock: true } },
+   erosionBurst: { flags: { burstLock: true } },
++  rampageBurst: { flags: { burstLock: true } },
+ });
+ 
+ /**
+diff --git a/server/sim/constants.js b/server/sim/constants.js
+index 63154f80..a660d1db 100644
+--- a/server/sim/constants.js
++++ b/server/sim/constants.js
+@@ -70,7 +70,10 @@ export const MIN_DAMAGE_RATIO = 0.05;
+ /** Element gauge capacity of operators and normal/elite enemies; leaders (rank BOSS) hold 2000 (ba.dt.*2). */
+ export const ELEMENT_GAUGE_MAX = 1000;
+ export const ELEMENT_GAUGE_MAX_LEADER = 2000;
+-/** Element names with a gauge on every unit. `necrosis` is a legacy spare gauge (凋亡 is `apoptosis`). */
++/**
++ * Element names a plugin trait condition may name (server/plugins/traitSchema.js). `necrosis` is a legacy spare gauge (凋亡 is
++ * `apoptosis`). Every unit also has the 狂躁 gauge `rampage` (规程 2026-12-02, ELEMENT_ORDER), not offered to plugins.
++ */
+ export const ELEMENTS = Object.freeze(['burn', 'neural', 'necrosis', 'apoptosis', 'erosion']);
+ /**
+  * Element bursts — official term table (gamedata_const termDescriptionDict):
+@@ -104,12 +107,23 @@ export const ELEMENT = Object.freeze({
+     enemy: Object.freeze({ elemDamage: 5000, defDown: 120, duration: 8 }),
+   }),
+   necrosis: Object.freeze({ dps: 100, duration: 12, atkDownPct: 0.2 }),
++  // 狂躁 (ANGER, official element id 5; ba.dt.rampage / rampage2), PRTS 元素 (2026-12-02): 15 s for every side.
++  //   operators: 攻击速度 +50 (直接加算) and one X 无来源无途径真实伤害 a second, X from 100, +50 every normal attack / skill the
++  //     unit uses meanwhile (the ability's ON_ABILITY_SPELL_ON; a multi-hit attack counts once), at most 600;
++  //   other units: 攻击速度 +20 and one X 无来源元素持续伤害 a second that does not trigger 受击回复, X from 160 and +130
++  //     before each instance, no cap (the first tick deals 290 [ASSUMED: the literal reading of 「每次产生上述伤害前+130」]).
++  rampage: Object.freeze({
++    duration: 15,
++    ally: Object.freeze({ aspd: 50, dps: 100, dpsStep: 50, dpsMax: 600, type: 'true', duration: 15 }),
++    enemy: Object.freeze({ aspd: 20, elemDps: 160, elemDpsStep: 130, duration: 15 }),
++  }),
+ });
+ /**
+- * Official element order (PRTS 元素: SANITY 1 神经, WATER 2 侵蚀, FIRE 3 灼燃, DARK 4 凋亡; the legacy `necrosis` last):
+- * the tie-break of the "当前损伤元素" a unit shows — the fullest gauge, then the lower id (attack/element.js elementView).
++ * Official element order (PRTS 元素: SANITY 1 神经, WATER 2 侵蚀, FIRE 3 灼燃, DARK 4 凋亡, ANGER 5 狂躁; the legacy `necrosis`
++ * last): the tie-break of the "当前损伤元素" a unit shows — the fullest gauge, then the lower id (attack/element.js
++ * elementView).
+  */
+-export const ELEMENT_ORDER = Object.freeze(['neural', 'erosion', 'burn', 'apoptosis', 'necrosis']);
++export const ELEMENT_ORDER = Object.freeze(['neural', 'erosion', 'burn', 'apoptosis', 'rampage', 'necrosis']);
+ /** 麻痹 (ba.palsy): each stack cancels one normal attack of an enemy; at most 3 stacks, lasts until consumed. */
+ export const PALSY_MAX = 3;
+ 
+diff --git a/server/sim/content/bonds/regulation.js b/server/sim/content/bonds/regulation.js
+index e5e46b5d..91c9b4ef 100644
+--- a/server/sim/content/bonds/regulation.js
++++ b/server/sim/content/bonds/regulation.js
+@@ -58,7 +58,8 @@ const SIRACUSA_STATUS = Object.freeze(['stun', 'fear', 'attract', 'cold', 'palsy
+ // computes min + (max − min) · NextDouble() and floors it (FP.AsInt), so 1..5 are equally likely; 6 comes up only when
+ // the float cast of NextDouble() rounds to 1 (about 3e-8), and 6 is E_NUM, not an element.
+ // Torappu.ElementType: 1 SANITY 神经, 2 WATER 侵蚀, 3 FIRE 灼燃, 4 DARK 凋亡, 5 ANGER 狂躁 (6 is E_NUM, the count).
+-// The engine has no 狂躁 gauge; necrosis stands in for it.
++// Its 狂躁 roll still fills the legacy necrosis gauge, the stand-in from before the engine had the 狂躁 one (`rampage`, 规程
++// V3_1_1, 镜匠): moving it there changes every recorded 规程 battle with 6 【炎】, so it waits for the maintainer.
+ const YAN_ELEMENTS = Object.freeze(['neural', 'erosion', 'burn', 'apoptosis', 'necrosis']);
+ 
+ let legacy = {};
+diff --git a/server/sim/content/enemies/regulation.js b/server/sim/content/enemies/regulation.js
+index 28684977..5a0a7a65 100644
+--- a/server/sim/content/enemies/regulation.js
++++ b/server/sim/content/enemies/regulation.js
+@@ -1319,7 +1319,14 @@ function kitDsdivi(ab) {
+ 
+ const same = (kit) => kit;
+ 
++/**
++ * 乌萨斯突击者队长 (规程 V3_1_1, 2026-12-02): handbook 「只能被阻挡数大于等于2的单位阻挡」 while its data blockCnt is 1 — block
++ * weight 2, as 狂暴凶豕兽. Its other line, 「可使用远程武器攻击<乌萨斯平民>与<斗士塔露拉>」, names units this mode never fields.
++ */
++const kitUcommd = () => [blockWeight(2)];
++
+ export const REGULATION_KITS = Object.freeze({
++  enemy_1111_ucommd_2: kitUcommd,
+   enemy_1406_chghmr: kitChghmr,
+   enemy_1375_ltnclr: kitLtnclr,
+   enemy_1375_ltnclr_2: same(kitLtnclr),
+diff --git a/server/sim/content/items/battle.js b/server/sim/content/items/battle.js
+index f48e52f0..f324dee3 100644
+--- a/server/sim/content/items/battle.js
++++ b/server/sim/content/items/battle.js
+@@ -856,7 +856,10 @@ const BY_BUFF = {
+     if (regen) S.stat('regen', { hpRegenRatio: regen });
+     if (!(sc > 0)) return;
+     onDamageEnemies(S, u, (t, c) => {
+-      if (isProc(c.dmg)) return;
++      // [ASSUMED] nor on an ADDITION hit, as 盟约's Pegasus (天马之枪 below) and the other 规程 procs here: 奥术's appended
++      // hit (bonds/regulation.js arcaneRider) answers this proc, and the two answered each other until the hook-depth
++      // guard (an 奥术 member carrying it; 规程 V3_1_1 golden roster-022, 夕).
++      if (isProc(c.dmg) || damageAttackType(c.dmg) === 'ADDITION') return;
+       battle.dealDamage(u, t, { amount: u.s.atk * sc, type: 'true', tags: procTags('pegasus') });
+     });
+   },
+diff --git a/server/sim/content/kits/README.md b/server/sim/content/kits/README.md
+index 3d91f73e..f188d400 100644
+--- a/server/sim/content/kits/README.md
++++ b/server/sim/content/kits/README.md
+@@ -9,7 +9,7 @@ operators, the self-select 6★ operators, contributions from GitHub issue #136
+ 
+ | path | what |
+ |---|---|
+-| `index.js` | the registry: `KIT_FILES` lists every kit file, grouped by tier, `STANDIN_KIT_FILES` the 补位 stand-in kits, `OPERATOR_KIT_FILES` the 自选 operator kits, `VERSION_KIT_FILES` the 第一期 charId kits and `DIY_BORROW_KIT_FILES` the borrowed 自选 kits (`ops/ver-diy.js`); `KITS` (base chess id → kit builder, then stand-in charId, then operator charId, then version charId, then borrowed 自选 charId), `TIER_KITS`, `STANDIN_KITS`, `OPERATOR_KITS`, `VERSION_KITS`, `DIY_BORROW_KITS` and `KITTED_CHARS` (who a 自选 slot may field) are built from them; `KIT_CHAR_IDS` names the charId each tier kit was written for (`TIER_KIT_KEYS_BY_CHAR` is its reverse). `PENDING_DIY_KIT_CHARS` is empty. `PENDING_KIT_CHARS` names the operators who still have no kit |
++| `index.js` | the registry: `KIT_FILES` lists every kit file, grouped by tier, `STANDIN_KIT_FILES` the 补位 stand-in kits, `OPERATOR_KIT_FILES` the 自选 operator kits, `VERSION_KIT_FILES` the 第一期 charId kits and `DIY_BORROW_KIT_FILES` the borrowed 自选 kits (`ops/ver-diy.js`); `KITS` (base chess id → kit builder, then stand-in charId, then operator charId, then version charId, then borrowed 自选 charId), `TIER_KITS`, `STANDIN_KITS`, `OPERATOR_KITS`, `VERSION_KITS`, `DIY_BORROW_KITS` and `KITTED_CHARS` (who a 自选 slot may field) are built from them; `KIT_CHAR_IDS` names the charId each tier kit was written for (`TIER_KIT_KEYS_BY_CHAR` is its reverse). `PENDING_DIY_KIT_CHARS` names the 自选 picks with no kit yet (莫菲丝, 规程 V3_1_1). `PENDING_KIT_CHARS` names the operators who still have no kit |
+ | `ops/<chessId>-<codename>.js` | one kit per file, with the helpers and constants only that kit uses |
+ | `ops/standin-<codename>.js` | one 补位 stand-in kit per file (below: "Stand-in kits") |
+ | `ops/op-<codename>.js` | one 自选 operator kit per file (below: "How to add an operator (自选)") |
+@@ -28,8 +28,8 @@ is then found by charId (`content/index.js officialKitKey`, docs/SIM.md §7.2).
+ A 自选 piece keeps `KITS[def.charId]` there too. The 35 picks whose hand-written kit is a tier kit (24 in 第一期, plus
+ 银灰, who is only in 第二期上半's pool, plus 规程·序列Ⅰ's 10 owned-6★ picks, each with one tier file that authors all
+ three skills) borrow that kit under the charId (`ops/ver-diy.js`, DESIGN §35.22.9). They are in
+-`KITTED_CHARS` and are not keys of `OPERATOR_KITS`. `PENDING_DIY_KIT_CHARS` is empty. A shop chess of the same operator
+-still takes the tier key.
++`KITTED_CHARS` and are not keys of `OPERATOR_KITS`. `PENDING_DIY_KIT_CHARS` is empty: 莫菲丝, 规程 V3_1_1's new pick, has
++`ops/op-morphs.js` (§37.415). A shop chess of the same operator still takes the tier key.
+ A kit that lists the members of a character_table group by charId (no built record carries `groupId` or `teamId`:
+ 深海猎人, 莱茵生命, `STUDENTS`, `SUI`) keeps the default list on data without `config.version`. A member that only another
+ official version brings in is added behind `isVersionData` (from `../../tokens.js`), as `shared/tier5.js abyssalOf` and
+@@ -195,7 +195,10 @@ const b = JSON.parse(readFileSync('data/backups.json', 'utf8')); for (const id o
+ 3. Append the file name to `OPERATOR_KIT_FILES` in `index.js`. The operator becomes a legal pick (`KITTED_CHARS`;
+    `shared/diy.js diyPool` / `validateDiyPicks` with `kitted`) — never register it under a chess or slot id. A version's
+    自选 pick whose only hand-written kit is a tier kit borrows it (`ops/ver-diy.js`, `DIY_BORROW_CHARS`) instead of an
+-   `op-*` file; `PENDING_DIY_KIT_CHARS` is empty after DESIGN §35.22.9 (`node --test test/versions-keying.test.js` checks it).
++   `op-*` file; `PENDING_DIY_KIT_CHARS` names a version's pick that has no kit yet — empty again since 莫菲丝 got `op-morphs.js`
++   (§37.415; `node --test test/versions-keying.test.js` checks it). An operator only a version's pool holds (莫菲丝: 规程 V3_1_1)
++   is an `op-*` file too; its tests and its golden scenarios run on that version's data (`test/content/op_morphs.test.js`, the
++   `diy` family of `node tools/golden.mjs --version act3autochess@V3_1_1`).
+ 4. `node --test test/content/kits_layout.test.js` checks the name, the key (an owned pick), the registry and that every
+    skill of every form is authored under `skills`.
+ 
+diff --git a/server/sim/content/kits/index.js b/server/sim/content/kits/index.js
+index 8b312126..2baf5f6f 100644
+--- a/server/sim/content/kits/index.js
++++ b/server/sim/content/kits/index.js
+@@ -16,7 +16,8 @@
+ // tier group: the chess keys keep their order, and `char_…` keys never meet `chess_char_…` ones.
+ //
+ // 自选 operator kits (DATA.md §18, README.md "How to add an operator (自选)"): OPERATOR_KIT_FILES lists
+-// `ops/op-<codename>.js`, one per owned-6★ pick of data/backups.json `diy.ownedPool` (codename = its charId without
++// `ops/op-<codename>.js`, one per owned-6★ pick of data/backups.json `diy.ownedPool` — or of an official version's pool only
++// (莫菲丝: act3autochess@V3_1_1) — (codename = its charId without
+ // `char_<n>_`: `op-siege.js` = 推进之王, char_112_siege), each registering exactly that charId and writing every skill under
+ // `skills`. A 自选 piece keeps its DIY slot's ids, so kitOf finds its kit by `def.charId` — a prototype pick runs its
+ // stand-in kit, a 4★ reserve the generic kit (GENERIC_KIT_CHARS). OPERATOR_KITS is merged after the stand-ins.
+@@ -27,8 +28,9 @@
+ // one charId each, merged into KITS after the 自选 operators and NOT added to KITTED_CHARS (they are shop chess). The 35
+ // 自选 picks whose hand-written kit is a tier kit (24 in 第一期, 银灰 who is only in V2_1's pool, and 10 in 规程·序列Ⅰ)
+ // live in one file, `ops/ver-diy.js` (DIY_BORROW_KIT_FILES): those charIds are in KITTED_CHARS (DIY_BORROW_CHARS, the
+-// ones whose file loaded) and are not keys of OPERATOR_KITS. PENDING_DIY_KIT_CHARS is empty. PENDING_KIT_CHARS is the
+-// 规程 operators who still have no kit.
++// ones whose file loaded) and are not keys of OPERATOR_KITS. PENDING_DIY_KIT_CHARS is empty (莫菲丝, 规程 V3_1_1's new pick, has
++// `op-morphs.js` since §37.415; her pick is in that version's pool only, so the default data's golden does not field her).
++// PENDING_KIT_CHARS is the 规程 operators who still have no kit.
+ //
+ // KIT_CHAR_IDS names the operator (charId) each tier kit was written for. Another official version (docs/SIM.md §7.2)
+ // reuses chess ids for other operators (上半's chess_char_1_02_a is 讯使, not 角峰), so content/index.js officialKitKey
+@@ -166,6 +168,7 @@ export const OPERATOR_KIT_FILES = Object.freeze([
+   'op-tocka.js',
+   'op-dminon.js',
+   'op-oxi.js',
++  'op-morphs.js', // 莫菲丝: a 自选 pick of 规程 V3_1_1 only (data/versions/act3autochess-v3_1_1)
+ ]);
+ 
+ /**
+@@ -379,6 +382,8 @@ export const VERSION_KIT_FILES = Object.freeze([
+   'ver-hbound.js', // 旅骨
+   'ver-fang2.js', // 历阵锐枪芬
+   'ver-acrbot.js', // “暴躁铁皮”
++  'ver-caledo.js', // 镜匠 (规程 2026-12-02)
++  'ver-bdhkgt.js', // 截云 (规程 2026-12-02)
+ ]);
+ 
+ /**
+@@ -438,10 +443,11 @@ export const DIY_BORROW_CHARS = Object.freeze([
+ export const PENDING_KIT_CHARS = Object.freeze([]);
+ 
+ /**
+- * 自选 picks of another official version that still have no charId kit. Empty: 第一期 and V2_1's 25, and 规程·序列Ⅰ's
+- * 10 owned-6★ picks whose only hand-written kit is a tier kit, are DIY_BORROW_CHARS. test/versions-keying.test.js
+- * accepts a 自选 pick without a kit only when its charId is a 预备干员 (GENERIC_KIT_CHARS) or listed here, and fails
+- * once a listed operator gets a 自选 kit or loses its tier kit.
++ * 自选 picks of another official version that still have no charId kit: the kitted gate (KITTED_CHARS) leaves them out of
++ * the 自选 pool. 第一期 and V2_1's 25, and 规程·序列Ⅰ's 10 owned-6★ picks whose only hand-written kit is a tier kit, are
++ * DIY_BORROW_CHARS. 莫菲丝 joined the 规程 pool with the 2026-12-02 adjustment (act3autochess@V3_1_1) and got her kit
++ * (`op-morphs.js`) in §37.415. test/versions-keying.test.js accepts a 自选 pick without a kit only when its charId is a 预备干员
++ * (GENERIC_KIT_CHARS) or listed here, and fails once a listed operator gets a 自选 kit.
+  */
+ export const PENDING_DIY_KIT_CHARS = Object.freeze([]);
+ 
+diff --git a/server/sim/content/kits/ops/chess_char_2_05-harold.js b/server/sim/content/kits/ops/chess_char_2_05-harold.js
+index bc53301a..0edbd676 100644
+--- a/server/sim/content/kits/ops/chess_char_2_05-harold.js
++++ b/server/sim/content/kits/ops/chess_char_2_05-harold.js
+@@ -6,7 +6,7 @@ import { num, talentBb, up } from '../shared/tier1.js';
+ import { onDefaultSkill } from '../shared/tier2.js';
+ 
+ /** Largest element gauge of a unit (every element — 侵蚀 included: the bosses' attacks fill it on operators). */
+-const elemLoad = (a) => Math.max(a.elem.burn, a.elem.neural, a.elem.necrosis, a.elem.apoptosis, a.elem.erosion ?? 0);
++const elemLoad = (a) => Math.max(a.elem.burn, a.elem.neural, a.elem.necrosis, a.elem.apoptosis, a.elem.erosion ?? 0, a.elem.rampage ?? 0);
+ 
+ export default {
+   // ---------------------------------------------------------------------------------------------------------------
+diff --git a/server/sim/content/kits/ops/chess_char_3_03-swire.js b/server/sim/content/kits/ops/chess_char_3_03-swire.js
+index 7c01c002..9e1c6fda 100644
+--- a/server/sim/content/kits/ops/chess_char_3_03-swire.js
++++ b/server/sim/content/kits/ops/chess_char_3_03-swire.js
+@@ -14,15 +14,19 @@ export default {
+     // "第一天赋生效范围扩大" (talent_range_flag): the selected skill's range replaces the talent's while it is active
+     const skillTGrid = num(bb.talent_range_flag) > 0 ? copyGrid(d.skill?.rangeGrid) : null;
+     const refresh = ({ unit }) => unit.mem.swireAura?.();
++    const s2 = (s) => ({
++      kind: 'duration',
++      mods: { atkPct: num(s.bb.atk) },
++      onStart: refresh,
++      onEnd: refresh,
++    });
+     return {
+-      skill: {
+-        kind: 'duration',
+-        mods: { atkPct: num(bb.atk) },
+-        onStart: refresh,
+-        onEnd: refresh,
+-      },
++      skill: s2({ bb }),
++      // S2 is authored under `skills` too: 规程·序列Ⅰ (V3_1_1, chess_char_3_27) makes S1 the default skill, so a picked S2
++      // is not the default there and would otherwise fall back to the generic spec
+       skills: altSkills(chess, d, bb, {
+         skchr_swire_1: () => ({ kind: 'duration', onStart: refresh, onEnd: refresh }),
++        skchr_swire_2: s2,
+       }),
+       talents: [{ install(battle, unit) {
+         unit.mem.swireAura = aura(battle, unit, {
+diff --git a/server/sim/content/kits/ops/chess_char_3_21-archet.js b/server/sim/content/kits/ops/chess_char_3_21-archet.js
+index 70a075eb..20473d6b 100644
+--- a/server/sim/content/kits/ops/chess_char_3_21-archet.js
++++ b/server/sim/content/kits/ops/chess_char_3_21-archet.js
+@@ -27,7 +27,8 @@ export default {
+   //      铁弦: one-hit shield at deployment, +7 SP when it breaks; 精锐 module MAR-Y: ASPD + with ground enemies in range
+   //      S1 箭矢·散逸: next attack ×atk_scale + up to max_target−1 other enemies around the target × atk_scale_2;
+   //      S2 箭矢·追猎 (charges): an arrow fired at once hits its target `times` times, then bounces to the nearest enemy
+-  //      around not hit yet with one hit fewer each bounce (5, 4, 3, 2, 1). 精锐 MAR-X: fly × (profession layer);
++  //      around not hit yet with one hit fewer each bounce (5, 4, 3, 2, 1), at the ATK cached at the cast, precomputed
++  //      (PRTS 备注: no MAR-X 空中 ×, no 弱点伤害). 精锐 MAR-X: fly × (profession layer);
+   //      ISW-A (集成战略 only): no range bonus here.
+   chess_char_3_21_a: (bb, chess, def) => {
+     const d = defOf(chess, def);
+@@ -71,13 +72,19 @@ export default {
+             onStart({ battle, unit }) {
+               const first = enemiesOn(battle, unit, unit.rangeKeys, 1, unit.profile)[0];
+               if (!first) return;
++              // PRTS 备注 "弹射弹道始终采用缓存攻击力" — "依缓存攻击力计算的伤害永远是预计算伤害，必定无法触发来源的伤害计算时
++              // 事件（包括大部分攻击力倍率提升/降低的效果、弱点伤害机制等）": the ATK as the arrow leaves, precomputed — no
++              // MAR-X 空中 ×1.1 (profileMul), no source damageCalculate. [ASSUMED] one cache for the whole chain, the first target's
++              // hits included (the arrow is the bouncing projectile from the start).
++              const amount = unit.s.atk * sc;
++              const pursuitHit = (t) => battle.dealDamage(unit, t, { amount, type: 'phys', isSkill: true, calculation: 'precomputed', tags: ['skill', 'archetPursuit'] });
+               const seen = new Set();
+               const fire = (from, target, n) => {
+                 seen.add(target);
+                 battle.addProjectile({
+                   from, target, speed: 16, visual: 'arrow', source: unit, hitDead: true,
+                   onHit: ({ target: t, x, y }) => {
+-                    if (t && t.alive) for (let i = 0; i < n && t.alive; i++) physHit(battle, unit, t, sc, 'archetPursuit');
++                    if (t && t.alive) for (let i = 0; i < n && t.alive; i++) pursuitHit(t);
+                     if (n <= 1) return;
+                     const next = enemiesAround(battle, unit, x, y, AROUND_R, seen)[0];
+                     if (next) fire({ x, y }, next, n - 1);
+diff --git a/server/sim/content/kits/ops/chess_char_6_20-agoat2.js b/server/sim/content/kits/ops/chess_char_6_20-agoat2.js
+index e86c5e5b..d1367ea7 100644
+--- a/server/sim/content/kits/ops/chess_char_6_20-agoat2.js
++++ b/server/sim/content/kits/ops/chess_char_6_20-agoat2.js
+@@ -11,7 +11,7 @@ function agoat2(bb, chess, def) {
+   const t0 = tbb(def, 0), t1 = tbb(def, 1), tb = def?.traitBb || {};
+   const hs = num(bb['attack@heal_scale'], 1);
+   const shots = Math.max(1, textCount(def?.skill?.description, /(\d+)连发/, 1, 'burst'));
+-  const elemLoad = (a) => (a.elem ? a.elem.burn + a.elem.neural + a.elem.necrosis + a.elem.apoptosis + a.elem.erosion : 0);
++  const elemLoad = (a) => (a.elem ? a.elem.burn + a.elem.neural + a.elem.necrosis + a.elem.apoptosis + a.elem.erosion + (a.elem.rampage ?? 0) : 0);
+   const skills = {
+     // S1 无声润物 (toggle, heal): ATK +atk, one extra heal target, every ally of her range recovers ep_heal_ratio × ATK
+     // 元素损伤 per second. 自动触发 with effects on allies only (nothing to target): on as soon as its SP is full (SP_FULL,
+diff --git a/server/sim/content/kits/ops/op-haruka.js b/server/sim/content/kits/ops/op-haruka.js
+index fe0a1ada..682b2145 100644
+--- a/server/sim/content/kits/ops/op-haruka.js
++++ b/server/sim/content/kits/ops/op-haruka.js
+@@ -39,8 +39,11 @@
+ //   bubbles per attack (rank 7: +1 / +1); every heal of hers meanwhile (the trait's and T2's — ON_AFTER_OUTPUT_HEAL, the heal's
+ //   value after the healing multipliers; none under 禁疗) deals that value × atk_scale_extra as arts damage to
+ //   max_target_extra enemies within ability_range_radius (1.7) of the healed unit, air units too — the nearest first
+-//   [ASSUMED: the ExtraSelect order]. "第二次及以后使用时攻击力+25%，且持续时间无限": the uses of the deployment are counted
+-//   (PRTS); from the second on ATK +atk and it never ends (haruka_s_2[first].atk = 0 for the first).
++//   [ASSUMED: the ExtraSelect order]. A self-heal (`opts.self`: 汲取者之喙 / 之镰's lifesteal and the like) is no heal of hers
++//   and deals none (a local rule of 2026-12-02, not upstream's; counted, 喙 + S2 was a heal → damage → lifesteal → heal cascade that only
++//   the hook depth guard ended: 2^16 calls per heal, 3^16 at rank 7). "第二次及以后使用时攻击力+25%，且持续时间无限": the uses
++//   of the deployment are counted (PRTS); from the second on ATK +atk and it never ends (haruka_s_2[first].atk = 0 for the
++//   first).
+ // - S3 夏末游鳞 (MANUAL, ACTIVE_RANGE, 40 s): ATK +atk, range y-8, attack interval +base_attack_time s (−0.4 / −0.6 on 1.6),
+ //   heals, her bubbles ×damage_resistance_scale; an enemy whose damage sets one of her bubbles off (the same test; also a
+ //   bubble already breaking) is 浮空 levitate_duration s (the catalogue status: immunity, 抵抗, half on 重量 > 3; not an
+@@ -217,7 +220,7 @@ export default {
+           const scale = num(b2.atk_scale_extra), n = Math.max(0, Math.floor(num(b2.max_target_extra)));
+           const r = num(b2.ability_range_radius, S2_RADIUS);
+           battle.on('heal', (c) => {
+-            if (c.source !== unit || c.opts?.regen || !skillOn(unit, S2) || !(c.amount > 0) || !(scale > 0) || !n) return;
++            if (c.source !== unit || c.opts?.regen || c.opts?.self || !skillOn(unit, S2) || !(c.amount > 0) || !(scale > 0) || !n) return;
+             const t = c.target;
+             const foes = battle.foesInRadius(t.x, t.y, r);
+             foes.sort((x, y) => hypot(x.x - t.x, x.y - t.y) - hypot(y.x - t.x, y.y - t.y) || x.spawnSeq - y.spawnSeq);
+diff --git a/server/sim/content/kits/ops/op-morphs.js b/server/sim/content/kits/ops/op-morphs.js
+new file mode 100644
+index 00000000..0b4edf3e
+--- /dev/null
++++ b/server/sim/content/kits/ops/op-morphs.js
+@@ -0,0 +1,424 @@
++// server/sim/content/kits/ops/op-morphs.js — 莫菲丝 (char_4152_morphs) 自选 operator kit: 6★ 塑灵术师 (术师), an owned-6★ pick of
++// the tier-5 and tier-6 自选 slots of 规程·序列Ⅰ after the 12-02 adjustment (act3autochess@V3_1_1; she is in no other version's
++// pool); every skill, both talents, the trait, the module SOC-X 低语时光 at every form, and the kit of her summon 卡尔顿
++// (token_10073_morphs_ghost). Kit contract and the 自选 rules: ../README.md ("How to add an operator (自选)").
++//
++// Forms (data/versions/act3autochess-v3_1_1/backups.json units.char_4152_morphs): normal = E2 Lv1, skills at rank 4, no module;
++// elite = E2 Lv60, rank 7, SOC-X at stage 1 (tier 5) or 3 (tier 6) — the owner's decision of 2026-10-05. Full potential (the
++// owner's decision of 2026-10-07). Sources: character_table / skill_table / battle_equip_table / the token row (zh_CN, Kengxxiao
++// 9a712102, as built into backups.json), PRTS 莫菲丝 (天赋 / 技能 备注, 分支特性信息 塑灵术师 "召唤物生成、上限等逻辑均由干员的天赋与技能
++// 控制。干员离场时，其附属的召唤物会随之退场"; 术语释义 噩梦) and PRTS 卡尔顿 (持有禁疗). No client battle data (charpack) was read for
++// her: what PRTS leaves open follows 死芒, the other 塑灵术师 (op-necras.js, read from her charpack), and is marked [ASSUMED].
++//
++// - Trait (塑灵术师) "攻击造成法术伤害，可以通过击倒敌人生成召唤物，可攻击到自身召唤物阻挡的敌人": ranged arts, 3-1, hits air; the tiles of
++//   the enemies her 卡尔顿 block are her targets too (Battle.setExtraRange, re-read every tick; the DEFAULT skills S1 / S2 also
++//   open on them at the attack opportunity), as 死芒. SOC-X adds "且攻击力提升至115%" (trait bb atk_scale): her damage on an enemy one
++//   of her 卡尔顿 blocks × atk_scale (死芒's reading of the same line, necras_e_002_tr AtkScaleUp).
++// - T1 卡尔顿一箩筐 "攻击范围内敌人被击倒时召唤一只卡尔顿，最多召唤4只；若无法再次召唤则使一只卡尔顿额外堆叠一只；卡尔顿被击倒后有68%概率重生
++//   （被莫菲丝击倒则必定重生）" (full potential): an enemy knocked out on her own attack range (by anyone; stealth ignored) summons one
++//   卡尔顿 — on its tile when that is a free low melee tile of her range, else on a random such tile (those with an enemy first)
++//   [ASSUMED: 死芒's NecrasTokenSelector]; at the cap (max_token_cnt, + the running skill's talent@skill_token_cnt_add) or with no
++//   tile, one 卡尔顿 not yet stacked (the lowest HP, then the higher 仇恨值 [ASSUMED: 死芒's TryUpgradeToken]) becomes stacked — every
++//   one stacked: nothing [ASSUMED]. PRTS 备注: a stack is ① 阻挡数 1+1, ② "每次攻击额外造成一次法术伤害（存疑）" — not modelled
++//   [ASSUMED: PRTS doubts it], ③ "被击倒后变回普通卡尔顿" — a lethal hit is cancelled, it is healed to full and loses the stack. "重生" is
++//   the same cancel + full heal (PRTS); a stacked 卡尔顿 that respawns keeps its stack. The respawn rolls first (spawn_prob; 1 —
++//   spawn_prob_morphs — for the attack damage of S1 and S3 of any 莫菲丝, "仅有依靠一技能与三技能的攻击伤害可触发必定重生（不论伤害/击杀来源）"),
++//   then the stack, then the 卡尔顿 is knocked out. A knock-out, a respawn and a stack lost are each a 「卡尔顿被击倒」 for T2, S1 and S3.
++// - T2 碰碰撞圆舞曲 "卡尔顿被击倒时撞向周围的随机敌人，使其每0.1秒受到莫菲丝攻击力14%的法术伤害（持续0.5秒，不可叠加）；卡尔顿对敌人造成伤害时，使
++//   莫菲丝无视其1法术抗性（最多叠加18层）" (full potential; SOC-X stage 3: 19 %, 1.2): each 「卡尔顿被击倒」 throws the 卡尔顿 at a random enemy
++//   of the twelve tiles around it (PRTS "索敌范围为周围十二格": Manhattan distance ≤ 2; its own tile counted [ASSUMED]; sleepers
++//   too), a projectile at 3.0 tiles/s; on impact that enemy takes her ATK × damage_scale arts (普通伤害, from her, through 沉睡)
++//   every interval s, damage_duration / interval times (the first interval s after the impact [ASSUMED]); a new collision on it
++//   restarts the series ("不可叠加" [ASSUMED: refresh]). Every damage instance of her 卡尔顿 on an enemy, and every collision tick
++//   that deals damage, gives that enemy one permanent 【圆舞曲】 of hers (≤ morphs_t_2[penetrate].max_stack_cnt; "多个莫菲丝间不通用");
++//   her damage on it ignores pen_per_stack × stacks RES (a flat 法术穿透 for that hit; PRTS: her base 法术穿透 raised while it is
++//   calculated). "被强制击倒时触发两次随机撞击": a 强制击倒 (an operator deployed onto a 卡尔顿) cannot happen in this mode's battles.
++// - 卡尔顿: the token's stats for her form; arts melee on its own tile, blocks 1 (stacked 2), 禁疗 (PRTS 卡尔顿; the data's `abnormal`
++//   is empty, so its kit sets the flags as 死芒's does). Her leaving withdraws them.
++// - S1 群星高高挂 (MANUAL, data DEFAULT; 2 charges): her ATK × base_atk_scale × (1 + extra_atk_scale × n) arts on every enemy of her
++//   own range and every 卡尔顿 of hers standing on it (sleepers too), n = the 【击倒的卡尔顿】 consumed: while she carries S1, each
++//   「卡尔顿被击倒」 gives one (≤ max_stack_cnt), and each cast spends them all. Enemies first, then her 卡尔顿 [ASSUMED].
++// - S2 闹钟静悄悄 (MANUAL, DEFAULT; `duration` s): ATK +atk, ASPD +attack_speed, attack@max_target targets; each damage instance she or
++//   her 卡尔顿 deal to an enemy (> 0) rolls attack@sleep_prob for 沉睡 attack@sleep s; 卡尔顿 cap +talent@skill_token_cnt_add. While it
++//   runs, every enemy's 沉睡 (whoever's: "可以影响场上所有敌方单位") becomes 噩梦 for the time the 沉睡 had: 无法行动 (the engine's stun
++//   flag [ASSUMED]), not invulnerable; it wakes once the damage it took since reaches NIGHTMARE_WAKE of its max HP at entry (术语释义
++//   噩梦), and cannot enter 噩梦 again meanwhile (the 沉睡 is dropped). Entering it summons a 卡尔顿 on its tile first (out of her range
++//   too, PRTS 备注), else as T1. Waking (by the damage only [ASSUMED]) deals her ATK × attack@wake_atk_scale arts to every enemy
++//   within WAKE_RADIUS of it, itself included [ASSUMED: no radius in the data]. She attacks enemies in 噩梦 first.
++// - S3 美梦无尽时 (MANUAL, data ACTIVE_RANGE on its 3-21; `duration` s): range 3-21, ATK +atk, attack@max_target targets for
++//   attack@atk_scale × ATK arts, splash radius 1.5 (PRTS) at attack@splash_atk_scale × ATK on the other enemies, plus an
++//   independent splash of the same radius on her own 卡尔顿 (PRTS 备注; 中点判定); sleepers too. At the cast 4 (spawn_cnt_start)
++//   summons through T1 with no tile [ASSUMED: random tiles of her range]; cap +talent@skill_token_cnt_add; each 「卡尔顿被击倒」 has
++//   talent@skill_spawn_prob for one more summon on another tile. 90 % (damage_morphs_resistance) of each physical / arts damage
++//   instance she takes moves to the lowest-HP 卡尔顿 on the field — any 莫菲丝's (PRTS; the higher 仇恨值 first on a tie) — as
++//   无来源 HP loss × damage_ghost_scale / damage_morphs_resistance (both 0.9), hook priority −4000 (PRTS); none on the field ⇒ none.
++//   "干员部署在卡尔顿所在位置时会将其击倒": no operator deploys during a battle of this mode.
++// [ASSUMED] the summons, collisions and S3's extra summon of a 「卡尔顿被击倒」 run on the next timer pass (after the hit that caused it).
++
++import { num, talentBb, traitBb, skillRec, up } from '../shared/tier1.js';
++import { absoluteRangeKeys, sortEnemyTargets, aggroCmp } from '../../../targeting.js';
++import { bodyInRange } from '../../../body.js';
++import { reserveTransfer } from '../../../attack.js';
++import { hypot } from '../../../detmath.js';
++import { COLS } from '../../../constants.js';
++
++const S1 = 'skchr_morphs_1';
++const S2 = 'skchr_morphs_2';
++const S3 = 'skchr_morphs_3';
++export const KALTON = 'token_10073_morphs_ghost';
++const STACK_KEY = 'morphs:stack';
++const NIGHTMARE_KEY = 'morphs:nightmare';
++/** Damage of S1 / S3 attacks on a 卡尔顿: its respawn is certain (T1 spawn_prob_morphs). */
++const SURE_TAG = 'morphs:sure';
++/** 术语释义 噩梦 "受到相当于最大生命值40%的伤害时会惊醒" (no blackboard key). */
++const NIGHTMARE_WAKE = 0.4;
++/** S2 wake burst "对其周围": no radius in the data [ASSUMED: 1.5, her other areas' radius]. */
++const WAKE_RADIUS = 1.5;
++/** S3 splash radius (PRTS 备注 "攻击溅射半径1.5"). */
++const S3_SPLASH_RADIUS = 1.5;
++/** T2 collision: PRTS "弹道飞行速度3.0"; "索敌范围为周围十二格" (Manhattan ≤ 2). */
++const CRASH_SPEED = 3;
++const CRASH_REACH = 2;
++
++const bbOf = (chess, id) => skillRec(chess, id)?.bb ?? {};
++const tileKey = (r, c) => r * COLS + c;
++/** Her state for the battle. */
++const stateOf = (unit) => unit.mem.morphs ?? (unit.mem.morphs = { ghosts: [], s1: 0, waltz: new Map(), crash: new Map(), nightmares: new Map() });
++const ghostsUp = (unit) => stateOf(unit).ghosts.filter((g) => up(g));
++/** Her own attack range (no extra keys): the live grid behind her rangeKeys. */
++const ownRange = (unit) => new Set(absoluteRangeKeys(unit.liveRangeGrid ?? unit.rangeGrid ?? [[0, 0]], unit.tileR, unit.tileC, unit.dir, 0));
++const skillOn = (unit, id) => !!unit.skill && unit.skill.id === id && unit.skill.active;
++
++export default {
++  char_4152_morphs: (bb, chess) => {
++    const t0 = talentBb(chess, 0);
++    const t1 = talentBb(chess, 1);
++    const maxCnt = Math.max(0, Math.floor(num(t0.max_token_cnt, 4)));
++    const respawnP = num(t0.spawn_prob), sureP = num(t0.spawn_prob_morphs, 1);
++    const crashScale = num(t1.damage_scale), crashEvery = num(t1.interval, 0.1), crashDur = num(t1.damage_duration, 0.5);
++    const penPer = num(t1.pen_per_stack), penMax = Math.max(0, Math.floor(num(t1['morphs_t_2[penetrate].max_stack_cnt'], 18)));
++    const traitScale = num(traitBb(chess).atk_scale, 1);
++    const b1 = bbOf(chess, S1), b2 = bbOf(chess, S2), b3 = bbOf(chess, S3);
++    const s1 = skillRec(chess, S1), s3 = skillRec(chess, S3);
++    const s1Max = Math.max(0, Math.floor(num(b1.max_stack_cnt, 5)));
++
++    /** The 卡尔顿 cap now: max_token_cnt + the running S2 / S3's talent@skill_token_cnt_add. */
++    const capOf = (unit) => maxCnt + (skillOn(unit, S2) ? num(b2['talent@skill_token_cnt_add']) : 0)
++      + (skillOn(unit, S3) ? num(b3['talent@skill_token_cnt_add']) : 0);
++    const tileFree = (battle, r, c) => Number.isInteger(r) && Number.isInteger(c) && battle.grid.inRect(r, c)
++      && !battle.isReservedTile(r, c) && battle.grid.canStand(r, c, { ranged: false });
++    /** Free low melee tiles of her range, those with an enemy first (死芒's selector [ASSUMED]); `avoid` = a tile to skip. */
++    const spawnTiles = (battle, unit, avoid) => {
++      const free = [], withEnemy = [];
++      for (const k of ownRange(unit)) {
++        const r = Math.floor(k / COLS), c = k % COLS;
++        if (avoid && avoid[0] === r && avoid[1] === c) continue;
++        if (!tileFree(battle, r, c)) continue;
++        free.push([r, c]);
++        if (battle.enemies.some((e) => e.alive && !e.hidden && Math.round(e.y) === r && Math.round(e.x) === c)) withEnemy.push([r, c]);
++      }
++      return withEnemy.length ? withEnemy : free;
++    };
++
++    /** T1's stack on one 卡尔顿 not yet stacked (the lowest HP, then the higher 仇恨值); false when every one is. */
++    const stackOne = (battle, unit) => {
++      const list = ghostsUp(unit).filter((g) => !g.findBuff(STACK_KEY)).sort((a, b) => a.hp - b.hp || aggroCmp(a, b));
++      const g = list[0];
++      if (!g) return false;
++      battle.addBuff(g, { key: STACK_KEY, mods: { blockCnt: 1 }, persist: true, allowDead: true, tags: ['talent'] });
++      battle.fx('grow', { x: g.x, y: g.y, id: g.id });
++      return true;
++    };
++
++    /** One summon (T1's logic): a new 卡尔顿 on `hint` (a free melee tile — of her range unless `anywhere`) or a random tile of her
++     *  range; at the cap or with no tile, the stack instead. */
++    const summon = (battle, unit, hint = null, { anywhere = false, avoid = null } = {}) => {
++      if (!up(unit)) return null;
++      if (ghostsUp(unit).length < capOf(unit)) {
++        let tile = hint && tileFree(battle, hint[0], hint[1]) && (anywhere || ownRange(unit).has(tileKey(hint[0], hint[1]))) ? hint : null;
++        if (!tile) { const opts = spawnTiles(battle, unit, avoid); tile = opts.length ? battle.rng.pick(opts) : null; }
++        if (tile) {
++          const g = battle.spawnToken(unit, KALTON, tile[0], tile[1], { kit: ghostKit(unit), dir: unit.dir, anySource: true });
++          if (g) {
++            const st = stateOf(unit);
++            st.ghosts = st.ghosts.filter((x) => up(x));
++            st.ghosts.push(g);
++            battle.fx('summon', { x: g.x, y: g.y, id: g.id, src: unit.id });
++            return g;
++          }
++        }
++      }
++      stackOne(battle, unit);
++      return null;
++    };
++
++    /** One 【圆舞曲】 of hers on `e`. */
++    const addWaltz = (unit, e) => {
++      const m = stateOf(unit).waltz;
++      m.set(e, Math.min(penMax, (m.get(e) ?? 0) + 1));
++    };
++
++    /** T2's damage series on `e` after a collision (a new one restarts it). */
++    const startCrash = (battle, unit, e) => {
++      if (!up(unit) || !e || !e.alive || !(crashScale > 0)) return;
++      const st = stateOf(unit);
++      st.crash.get(e)?.cancel();
++      const ticks = Math.max(1, Math.round(crashDur / crashEvery));
++      let n = 0;
++      const sc = battle.every(crashEvery, (b, s) => {
++        if (!e.alive || !up(unit)) { s.cancel(); if (st.crash.get(e) === sc) st.crash.delete(e); return; }
++        n++;
++        const d = b.dealDamage(unit, e, { amount: unit.s.atk * crashScale, type: 'arts', ignoreSleep: true, tags: ['talent', 'morphs:crash'] });
++        if (d > 0) addWaltz(unit, e);
++        if (n >= ticks) { s.cancel(); if (st.crash.get(e) === sc) st.crash.delete(e); }
++      }, { owner: unit });
++      st.crash.set(e, sc);
++    };
++
++    /** T2's collision from (x, y) on tile (r, c): a random enemy of the twelve tiles around it. */
++    const crash = (battle, unit, x, y, r, c) => {
++      if (!up(unit) || !(crashScale > 0)) return;
++      const keys = [];
++      for (let dr = -CRASH_REACH; dr <= CRASH_REACH; dr++) {
++        for (let dc = -CRASH_REACH; dc <= CRASH_REACH; dc++) {
++          if (Math.abs(dr) + Math.abs(dc) > CRASH_REACH || !battle.grid.inRect(r + dr, c + dc)) continue;
++          keys.push(tileKey(r + dr, c + dc));
++        }
++      }
++      const list = battle.enemiesInKeys(keys, unit, { ...unit.profile, canHitFly: true, hitSleep: true });
++      if (!list.length) return;
++      const e = battle.rng.pick(list);
++      battle.addProjectile({ from: { x, y }, target: e, speed: CRASH_SPEED, visual: 'bolt', source: unit,
++        onHit: ({ target }) => { if (target && target.alive) startCrash(battle, unit, target); } });
++    };
++
++    /** 「卡尔顿被击倒」 (a knock-out, a respawn or a stack lost) of `g`, hers: T2's collision, S1's 【击倒的卡尔顿】, S3's extra summon. */
++    const knocked = (battle, unit, g) => {
++      if (!up(unit)) return;
++      const st = stateOf(unit);
++      if (unit.skill?.id === S1) st.s1 = Math.min(s1Max, st.s1 + 1);
++      // its position at the knock-out (a knocked-out unit's tile fields are cleared: read the position)
++      const x = g.x, y = g.y, r = Math.round(g.y), c = Math.round(g.x);
++      battle.after(0, () => {
++        if (!up(unit)) return;
++        crash(battle, unit, x, y, r, c);
++        const p = num(b3['talent@skill_spawn_prob']);
++        if (skillOn(unit, S3) && p > 0 && battle.rng.chance(p)) summon(battle, unit, null, { avoid: [r, c] });
++      }, { owner: unit });
++    };
++
++    /** 卡尔顿 kit: 禁疗; its respawn / stack loss on a lethal hit (the knock-out itself: T1's death hook). */
++    const ghostKit = (owner) => ({
++      skill: null,
++      trait: {},
++      talents: [],
++      install(battle, me) {
++        battle.addBuff(me, { key: 'morphs:healFree', flags: { noHeal: true, healFree: true }, persist: true, allowDead: true });
++        battle.on('fatal', (ctx) => {
++          if (ctx.unit !== me || ctx.prevented) return;
++          const p = ctx.dmg?.tags?.includes(SURE_TAG) ? sureP : respawnP;
++          if (p >= 1 || (p > 0 && battle.rng.chance(p))) {
++            ctx.prevented = true;
++            me.hp = me.s.maxHp;
++            battle.fx('undying', { x: me.x, y: me.y, id: me.id });
++            knocked(battle, owner, me);
++          } else if (me.findBuff(STACK_KEY)) {
++            ctx.prevented = true;
++            battle.removeBuff(me, STACK_KEY);
++            me.hp = me.s.maxHp;
++            battle.fx('undying', { x: me.x, y: me.y, id: me.id });
++            knocked(battle, owner, me);
++          }
++        }, { owner: me, priority: -20 });
++      },
++    });
++
++    /** S2's 噩梦 on `e` for `duration` s (whoever's 沉睡 it replaces), owned by `unit`. */
++    const enterNightmare = (battle, unit, e, duration) => {
++      const st = stateOf(unit);
++      battle.addBuff(e, { key: NIGHTMARE_KEY, duration, flags: { stun: true }, tags: ['skill'] });
++      st.nightmares.set(e, { taken: 0, wake: e.s.maxHp * NIGHTMARE_WAKE });
++      battle.fx('sleep', { x: e.x, y: e.y, id: e.id });
++      const tile = [Math.round(e.y), Math.round(e.x)];
++      battle.after(0, () => summon(battle, unit, tile, { anywhere: true }), { owner: unit });
++    };
++    /** 惊醒: the 噩梦 ends; her burst around it on the next timer pass (not inside the damage that woke it). */
++    const wake = (battle, unit, e) => {
++      stateOf(unit).nightmares.delete(e);
++      battle.removeBuff(e, NIGHTMARE_KEY);
++      const x = e.x, y = e.y;
++      battle.after(0, () => {
++        if (!up(unit)) return;
++        const amount = unit.s.atk * num(b2['attack@wake_atk_scale']) * unit.s.atkScaleMul;
++        for (const v of battle.foesInRadius(x, y, WAKE_RADIUS, true)) {
++          if (v.alive) battle.dealDamage(unit, v, { amount, type: 'arts', isSkill: true, tags: ['skill', 'morphs:wake'] });
++        }
++        battle.fx('aoe', { x, y, radius: WAKE_RADIUS, id: unit.id, skill: 'morphs:s2' });
++      }, { owner: unit });
++    };
++
++    return {
++      skills: {
++        [S1]: {
++          kind: num(s1?.maxChargeTime, 1) > 1 ? 'charges' : 'instant',
++          onStart({ battle, unit }) {
++            const st = stateOf(unit);
++            const amount = unit.s.atk * num(b1.base_atk_scale) * (1 + num(b1.extra_atk_scale) * st.s1) * unit.s.atkScaleMul;
++            st.s1 = 0;
++            const keys = ownRange(unit);
++            for (const e of battle.enemiesInKeys([...keys], unit, { ...unit.profile, hitSleep: true })) {
++              if (e.alive) battle.dealDamage(unit, e, { amount, type: 'arts', isSkill: true, ignoreSleep: true, tags: ['skill', 'morphs:s1'] });
++            }
++            for (const g of ghostsUp(unit)) {
++              if (keys.has(tileKey(g.tileR, g.tileC))) battle.dealDamage(unit, g, { amount, type: 'arts', isSkill: true, tags: ['skill', SURE_TAG] });
++            }
++            battle.fx('aoe', { x: unit.x, y: unit.y, radius: 2, id: unit.id, skill: 'morphs:s1' });
++          },
++        },
++        [S2]: {
++          kind: 'duration',
++          mods: { atkPct: num(b2.atk), aspd: num(b2.attack_speed) },
++          targeting: { maxTargets: Math.max(1, Math.floor(num(b2['attack@max_target'], 4))) },
++        },
++        [S3]: {
++          kind: 'duration',
++          mods: { atkPct: num(b3.atk) },
++          targeting: { rangeGrid: s3?.rangeGrid ?? null, maxTargets: Math.max(1, Math.floor(num(b3['attack@max_target'], 2))) },
++          attack: {
++            atkScale: num(b3['attack@atk_scale'], 1),
++            splashRadius: S3_SPLASH_RADIUS,
++            // the engine's splash is atk × atkScale × splashScale: attack@splash_atk_scale of ATK
++            splashScale: num(b3['attack@splash_atk_scale']) / num(b3['attack@atk_scale'], 1),
++            hitSleep: true,
++            onHit({ battle, unit, x, y }) {
++              // the independent splash on her own 卡尔顿 (中点判定)
++              const amount = unit.s.atk * num(b3['attack@splash_atk_scale']) * unit.s.atkScaleMul;
++              for (const g of ghostsUp(unit)) {
++                if (hypot(g.x - x, g.y - y) <= S3_SPLASH_RADIUS + 1e-9) {
++                  battle.dealDamage(unit, g, { amount, type: 'arts', isAttack: true, isSplash: true, isSkill: true, tags: ['skill', SURE_TAG] });
++                }
++              }
++            },
++          },
++          onStart({ battle, unit }) {
++            unit.mem.morphsHitSleep ??= !!unit.profile.hitSleep;
++            unit.profile.hitSleep = true;   // "可以攻击沉睡的敌人": its attacks reach sleepers while it runs
++            const n = Math.max(0, Math.floor(num(b3.spawn_cnt_start)));
++            for (let i = 0; i < n; i++) summon(battle, unit, null);
++          },
++          onEnd({ unit }) {
++            unit.profile.hitSleep = !!unit.mem.morphsHitSleep;
++          },
++        },
++      },
++      talents: [
++        { install(battle, unit) {
++          // 卡尔顿一箩筐: a knock-out on her range ⇒ a summon (its tile first)
++          battle.on('death', (ctx) => {
++            const e = ctx.unit;
++            if (!e || e.side !== 'enemy' || ctx.reason !== 'killed' || !up(unit)) return;
++            if (!bodyInRange(e, ownRange(unit))) return;
++            const tile = [Math.round(e.y), Math.round(e.x)];
++            battle.after(0, () => summon(battle, unit, tile), { owner: unit });
++          }, { owner: unit });
++          // a 卡尔顿 of hers knocked out (no respawn, no stack left); her 卡尔顿 leave with her
++          battle.on('death', (ctx) => {
++            const st = stateOf(unit);
++            if (ctx.unit === unit) {
++              for (const g of ghostsUp(unit)) battle.retreat(g, { reason: 'expired', permanent: true });
++              return;
++            }
++            if (ctx.reason === 'killed' && st.ghosts.includes(ctx.unit)) knocked(battle, unit, ctx.unit);
++          }, { owner: unit });
++        } },
++        { install(battle, unit) {
++          // 碰碰撞圆舞曲: her 卡尔顿's damage gives 【圆舞曲】; her damage ignores pen_per_stack RES per stack; SOC-X ×atk_scale on an
++          // enemy her 卡尔顿 blocks
++          battle.on('damaged', (ctx) => {
++            const e = ctx.target;
++            if (!e || e.side !== 'enemy' || !ctx.source || !stateOf(unit).ghosts.includes(ctx.source)) return;
++            addWaltz(unit, e);
++          }, { owner: unit });
++          battle.on('hit', (ctx) => {
++            const e = ctx.target;
++            if (ctx.source !== unit || !e || e.side !== 'enemy') return;
++            if (traitScale !== 1 && e.blockedBy && stateOf(unit).ghosts.includes(e.blockedBy)) ctx.dmg.amount *= traitScale;
++            const n = stateOf(unit).waltz.get(e) ?? 0;
++            if (n > 0 && penPer > 0) ctx.dmg.resIgnoreFlat = (ctx.dmg.resIgnoreFlat || 0) + penPer * n;
++          }, { owner: unit });
++        } },
++      ],
++      install(battle, unit) {
++        const sid = unit.skill?.id;
++        // trait: the enemies her 卡尔顿 block are her targets too (as 死芒, PRTS 卫戍协议/帮助 for the DEFAULT skills, #440)
++        const blockedKeys = () => {
++          if (!up(unit)) return [];
++          const keys = [];
++          for (const g of ghostsUp(unit)) for (const e of g.blocking) if (e.alive && e.blockedBy === g) keys.push(tileKey(Math.round(e.y), Math.round(e.x)));
++          return [...new Set(keys)].sort((a, b) => a - b);
++        };
++        if (sid === S1 || sid === S2) unit.skill.addTriggerRange(() => [{ keys: blockedKeys(), profile: unit.profile }], { attackOnly: true });
++        battle.on('tick', () => {
++          if (!up(unit)) return;
++          const uniq = blockedKeys();
++          const cur = unit.extraRangeKeys ?? [];
++          if (uniq.length === cur.length && uniq.every((k, i) => k === cur[i])) return;
++          battle.setExtraRange(unit, uniq.length ? uniq : null);
++        }, { owner: unit });
++        if (sid === S2) {
++          // her and her 卡尔顿's damage: attack@sleep_prob 沉睡
++          const prob = num(b2['attack@sleep_prob']), dur = num(b2['attack@sleep']);
++          battle.on('damaged', (ctx) => {
++            const e = ctx.target;
++            if (!skillOn(unit, S2) || !(prob > 0) || !(ctx.amount > 0) || !e || e.side !== 'enemy' || !e.alive) return;
++            if (ctx.source !== unit && !(ctx.source && stateOf(unit).ghosts.includes(ctx.source))) return;
++            if (battle.rng.chance(prob)) battle.applyStatus(e, 'sleep', { duration: dur, source: unit });
++          }, { owner: unit });
++          // while it runs, every enemy's 沉睡 becomes 噩梦 (one 噩梦 at a time)
++          battle.on('statusApplied', (ctx) => {
++            const e = ctx.target;
++            if (ctx.status !== 'sleep' || !e || e.side !== 'enemy' || !skillOn(unit, S2) || ctx.morphsNightmare) return;
++            ctx.morphsNightmare = true;
++            const fresh = !e.findBuff(NIGHTMARE_KEY);
++            battle.removeStatus(e, 'sleep');
++            if (fresh && e.alive) enterNightmare(battle, unit, e, ctx.duration);
++          }, { owner: unit });
++          // the damage taken in 噩梦 (from its entry's max HP) wakes it
++          battle.on('damaged', (ctx) => {
++            const e = ctx.target;
++            const n = e && stateOf(unit).nightmares.get(e);
++            if (!n) return;
++            if (!e.alive || !e.findBuff(NIGHTMARE_KEY)) { stateOf(unit).nightmares.delete(e); return; }
++            n.taken += e.s.flags.hitCount || e.s.flags.hitCountArts ? (ctx.amount > 0 ? 1 : 0) : Math.max(0, ctx.amount || 0);
++            if (n.taken + 1e-9 >= n.wake) wake(battle, unit, e);
++          }, { owner: unit, priority: -2000 });
++          // she attacks the enemies in 噩梦 first
++          battle.on('beforeAttack', (ctx) => {
++            if (ctx.attacker !== unit || !skillOn(unit, S2) || !Array.isArray(ctx.targets)) return;
++            const prof = ctx.profile ?? unit.profile;
++            const nm = battle.enemiesInKeys(unit.rangeKeys ?? [], unit, prof).filter((e) => e.findBuff(NIGHTMARE_KEY));
++            if (!nm.length) return;
++            sortEnemyTargets(battle, unit, nm, prof?.priority ?? null);
++            const max = Math.max(1, Math.floor(num(b2['attack@max_target'], 4)));
++            ctx.targets = [...nm, ...ctx.targets.filter((t) => !nm.includes(t))].slice(0, max);
++          }, { owner: unit });
++        }
++        if (sid === S3) {
++          // 90 % of a physical / arts damage instance she takes → the lowest-HP 卡尔顿 on the field (any 莫菲丝's), 无来源 HP loss
++          const res = num(b3.damage_morphs_resistance), ghostScale = num(b3.damage_ghost_scale, res);
++          battle.on('hpDamage', (ctx) => {
++            if (ctx.target !== unit || !(ctx.amount > 0) || !skillOn(unit, S3) || !(res > 0)) return;
++            const type = ctx.dmg?.type;
++            if (type !== 'phys' && type !== 'arts') return;
++            const list = battle.allyUnits.filter((g) => up(g) && g.defId === KALTON).sort((a, b) => a.hp - b.hp || aggroCmp(a, b));
++            const g = list[0];
++            if (!g) return;
++            reserveTransfer(ctx, res, 'morphs:transfer', (amount, tags) => {
++              battle.dealHPLose({ source: null, credit: null, target: g, amount: amount * ghostScale / res, type: 'true', origin: ctx.dmg, tags });
++            });
++          }, { owner: unit, priority: -4000 });
++        }
++      },
++    };
++  },
++};
+diff --git a/server/sim/content/kits/ops/ver-bdhkgt.js b/server/sim/content/kits/ops/ver-bdhkgt.js
+new file mode 100644
+index 00000000..0b8fd3ad
+--- /dev/null
++++ b/server/sim/content/kits/ops/ver-bdhkgt.js
+@@ -0,0 +1,100 @@
++// server/sim/content/kits/ops/ver-bdhkgt.js — 截云 (char_4078_bdhkgt), 规程·序列Ⅰ (V3_1_1, 2026-12-02: chess_char_2_24).
++// 5★ 炮手. Sources: character_table / skill_table / battle_equip_table at 9a712102 (as built into
++// data/versions/act3autochess-v3_1_1/chess.json) and PRTS 截云 (S2 备注).
++// - Trait 炮手 "攻击造成群体物理伤害": the profession default (aoesniper splash). Module ART-Y 小石头 (elite) "攻击时无视敌人100点
++//   的防御力" (trait bb def_penetrate_fixed): her attacks ignore that much DEF; the S2 flywheel is no attack and keeps it
++//   off [ASSUMED].
++// - Talent 初出荒野 "首次部署时，攻击力+X%，费用-N": at her first deployment of the battle, ATK +atk (an atkPct talent
++//   bonus, PRTS: "直接乘算里属于叠加，并非叠乘") for as long as that deployment lasts [ASSUMED: a later redeployment does not
++//   get it again]. runtime_cost has no effect: the first deployment of a battle is free in this mode (as 德克萨斯's 战术快递,
++//   推进之王's SOL-Y).
++// - S1 探前路 (MANUAL): duration — ATK +atk, ASPD +attack_speed.
++// - S2 掷旧尘 (MANUAL, attack SP): duration — she stops attacking (PRTS: "技能期间，自身丢失全部视野") and throws the flywheel
++//   at the centre of the 3rd tile straight ahead of her, nearer when the field ends first (PRTS: "飞轮始终以截云正前方第3格
++//   地块（因靠近地图边界而距离不足时相应缩进）中心为目标被掷出，并停留在该格中心"), flying at 11 tiles/s. Once it lands, every
++//   `interval` s until the skill ends, each enemy within projectile_range (1.3) of it takes atk_scale × ATK physical and
++//   move speed move_speed for slow_down_duration s (PRTS: "飞轮会每秒对敌人施加持续1秒的减速BUFF与伤害").
++//   [ASSUMED] the first pulse at the landing; flying enemies are hit too ("周围所有敌人"); her ATK at each pulse.
++
++import { num, onHitBy, talentBb, traitBb } from '../shared/tier1.js';
++import { offsetTile } from '../../../dir.js';
++import { hypot } from '../../../detmath.js';
++import { kitSkills, posDur } from '../shared/version.js';
++
++const S1 = 'skchr_bdhkgt_1';
++const S2 = 'skchr_bdhkgt_2';
++/** PRTS S2 备注: the flywheel lands on the 3rd tile ahead … */
++const WHEEL_TILES = 3;
++/** … flying at 11 tiles a second. */
++const WHEEL_SPEED = 11;
++const FIRST_DEPLOY = 'talent:bdhkgt:first';
++
++/** The flywheel's tile: the 3rd tile straight ahead, or the farthest of the 2nd / 1st still inside the field. */
++function wheelTile(battle, unit) {
++  for (let n = WHEEL_TILES; n >= 1; n--) {
++    const [r, c] = offsetTile(unit.tileR, unit.tileC, 0, n, unit.dir);
++    if (battle.grid.inRect(r, c)) return [r, c];
++  }
++  return [unit.tileR, unit.tileC];
++}
++
++function wheelPulse(battle, unit, w) {
++  for (const e of battle.foesInRadius(w.x, w.y, w.radius, true)) {
++    if (!e.alive) continue;
++    battle.dealDamage(unit, e, { amount: unit.s.atk * w.scale, type: 'phys', isSkill: true, tags: ['skill', 'bdhkgt:wheel'] });
++    if (e.alive && w.slow > 0) battle.applyStatus(e, 'slow', { value: w.slow, duration: w.slowFor, source: unit });
++  }
++}
++
++function bdhkgt(_bb, chess, def) {
++  const t0 = talentBb(chess, 0);
++  const pen = num(traitBb(chess).def_penetrate_fixed);
++  const { skills, skill } = kitSkills(chess, def, (id, rec, sbb) => {
++    if (id === S1) return {
++      id, kind: 'duration', duration: posDur(rec),
++      mods: { atkPct: num(sbb.atk), aspd: num(sbb.attack_speed) },
++    };
++    if (id === S2) return {
++      id, kind: 'duration', duration: posDur(rec),
++      attack: { noAttack: true },
++      onStart({ battle, unit }) {
++        const [r, c] = wheelTile(battle, unit);
++        const dist = hypot(c - unit.x, r - unit.y);
++        unit.mem.bdhkgtWheel = {
++          x: c, y: r, radius: num(sbb.projectile_range, 1.3), scale: num(sbb.atk_scale, 1),
++          slow: Math.abs(num(sbb.move_speed)), slowFor: num(sbb.slow_down_duration, 1), interval: Math.max(0.05, num(sbb.interval, 1)),
++          next: battle.time + dist / WHEEL_SPEED,
++        };
++        battle.fx('zone', { x: c, y: r, radius: unit.mem.bdhkgtWheel.radius, dur: posDur(rec) ?? 0, id: unit.id, skill: id });
++      },
++      onTick({ battle, unit }) {
++        const w = unit.mem.bdhkgtWheel;
++        if (!w) return;
++        let guard = 0;
++        while (battle.time + 1e-9 >= w.next && guard++ < 8) { // loop-cap: one pulse per interval, at most 8 a tick
++          w.next += w.interval;
++          wheelPulse(battle, unit, w);
++        }
++      },
++      onEnd({ unit }) { unit.mem.bdhkgtWheel = null; },
++    };
++    return { id, kind: 'instant' };
++  });
++  return {
++    skills, skill,
++    talents: [{ install(battle, unit) {
++      const atk = num(t0.atk);
++      if (!(atk > 0)) return;
++      battle.on('deploy', (ctx) => {
++        if (ctx.unit !== unit || unit.mem.bdhkgtDeployed) return;
++        unit.mem.bdhkgtDeployed = true;
++        battle.addBuff(unit, { key: FIRST_DEPLOY, mods: { atkPct: atk }, visible: true });
++      }, { owner: unit });
++    } }],
++    install(battle, unit) {
++      if (pen > 0) onHitBy(battle, unit, ({ dmg }) => { if (dmg.isAttack) dmg.defIgnoreFlat = (dmg.defIgnoreFlat ?? 0) + pen; });
++    },
++  };
++}
++
++export default { char_4078_bdhkgt: bdhkgt };
+diff --git a/server/sim/content/kits/ops/ver-caledo.js b/server/sim/content/kits/ops/ver-caledo.js
+new file mode 100644
+index 00000000..c03168cc
+--- /dev/null
++++ b/server/sim/content/kits/ops/ver-caledo.js
+@@ -0,0 +1,98 @@
++// server/sim/content/kits/ops/ver-caledo.js — 镜匠 (char_4169_caledo), 规程·序列Ⅰ (V3_1_1, 2026-12-02: chess_char_1_20).
++// 5★ 本源铁卫. Sources: character_table / skill_table / battle_equip_table at 9a712102 (as built into
++// data/versions/act3autochess-v3_1_1/chess.json), PRTS 元素 for 狂躁损伤 (the engine's `rampage` gauge, constants.js
++// ELEMENT.rampage).
++// - Trait 本源铁卫 "能够阻挡三个敌人，可以造成元素损伤": the profession default (block 3, ground-only melee on his own tile).
++//   Module PRP-X “啊哈！” (elite) "阻挡敌人时，自身造成的元素损伤提升15%" (trait bb ep_damage_scale): his element fills on
++//   enemies × ep_damage_scale while he blocks — an `elementHit` multiplier, the 菲莱 / 余 / 珊比 convention.
++// - Talent 工匠的素养 "自身处于元素损伤爆发期间，每秒回复自身2%的最大生命值，若为狂躁损伤爆发，则改为5% / 8%" (hp_ratio_1 /
++//   hp_ratio_2): a heal of the ratio × max HP once a second while any burst cooldown of his runs (the 狂躁 one: hp_ratio_2).
++//   No hp_recovery_per_sec key, so a heal, not 生命回复速度 (kits/README.md item 11). [ASSUMED] The second is his own
++//   one-second clock from the battle start, not the burst's.
++// - S1 无公差切割 (AUTO, 受击回复): the next attack strikes every enemy he blocks (up to his block count) for atk_scale × ATK
++//   physical and adds ep_damage_ratio × ATK 狂躁损伤 to each.
++// - S2 “多面镜” (MANUAL, data TAKE_DAMAGE): duration — ATK +atk, max HP +max_hp; strikes every blocked enemy; every attack
++//   adds attack@ep_damage_ratio × ATK 狂躁损伤 to each enemy it strikes; damage_resistance of each physical / arts damage
++//   he takes is taken off ("将受到的物理与法术伤害的30%转化为一半的狂躁损伤") and ep_damage_ratio (= half that share) × the
++//   damage fills his own 狂躁 gauge — the damage after DEF / RES, before the taken multipliers (`damageApplying`)
++//   [ASSUMED: the share of the damage as it reaches him]. The fill is 无来源, credited to him [ASSUMED].
++
++import { hasHp } from '../../../attack.js';
++import { num, talentBb, traitBb, up } from '../shared/tier1.js';
++import { chargeKind, kitSkills, posDur } from '../shared/version.js';
++
++const S1 = 'skchr_caledo_1';
++const S2 = 'skchr_caledo_2';
++const RAMPAGE = 'rampage';
++
++/** ratio × ATK 狂躁损伤 from `unit` on `target` (nothing on a target at 0 HP). */
++function rampage(battle, unit, target, ratio, tags) {
++  if (!(ratio > 0) || !target || target.side !== 'enemy' || !hasHp(target)) return;
++  battle.dealElementDamage({ source: unit, target, element: RAMPAGE, amount: unit.s.atk * ratio, tags });
++}
++
++function caledo(_bb, chess, def) {
++  const t0 = talentBb(chess, 0);
++  const epScale = num(traitBb(chess).ep_damage_scale, 1);
++  const { skills, skill } = kitSkills(chess, def, (id, rec, sbb) => {
++    if (id === S1) {
++      const ep = num(sbb.ep_damage_ratio);
++      return {
++        id, kind: chargeKind(rec),
++        attack: {
++          atkScale: num(sbb.atk_scale, 1), hitAllBlocked: true,
++          onEachHit({ battle, unit, target }) { rampage(battle, unit, target, ep, ['skill', 'caledo:cut']); },
++        },
++      };
++    }
++    if (id === S2) {
++      const ep = num(sbb['attack@ep_damage_ratio']);
++      return {
++        id, kind: 'duration', duration: posDur(rec),
++        mods: { atkPct: num(sbb.atk), hpPct: num(sbb.max_hp) },
++        attack: {
++          hitAllBlocked: true,
++          onEachHit({ battle, unit, target }) { rampage(battle, unit, target, ep, ['skill', 'caledo:mirror']); },
++        },
++      };
++    }
++    return { id, kind: 'instant' };
++  });
++  const s2bb = chess?.skills?.find((s) => s?.skillId === S2)?.bb ?? {};
++  const cut = Math.max(0, Math.min(1, num(s2bb.damage_resistance)));
++  const selfFill = num(s2bb.ep_damage_ratio);
++  return {
++    skills, skill,
++    talents: [{ install(battle, unit) {
++      const low = num(t0.hp_ratio_1), high = num(t0.hp_ratio_2, low);
++      if (!(low > 0) && !(high > 0)) return;
++      battle.every(1, () => {
++        if (!up(unit) || !unit.s.flags.burstLock) return;
++        const ratio = unit.findBuff('rampageBurst') ? high : low;
++        if (ratio > 0) battle.heal({ source: unit, target: unit, amount: unit.s.maxHp * ratio, self: true });
++      }, { owner: unit });
++    } }],
++    install(battle, unit) {
++      if (epScale !== 1) {
++        battle.on('elementHit', (c) => {
++          if (c.source === unit && c.dmg?.type === 'element' && c.target?.side === 'enemy' && unit.blocking.length > 0) c.dmg.mul *= epScale;
++        }, { owner: unit });
++      }
++      if (cut > 0 || selfFill > 0) {
++        battle.on('damageApplying', (ctx) => {
++          const d = ctx.dmg;
++          if (ctx.target !== unit || !d || d.cancel || !up(unit)) return;
++          if (d.type !== 'phys' && d.type !== 'arts') return;
++          const sk = unit.skill;
++          if (!sk || sk.id !== S2 || !sk.active) return;
++          const amount = Number.isFinite(ctx.amount) ? ctx.amount : 0;
++          if (!(amount > 0)) return;
++          ctx.amount = amount * (1 - cut);
++          if (selfFill > 0) battle.dealElementDamage({ source: null, credit: unit, target: unit, element: RAMPAGE, amount: amount * selfFill, tags: ['skill', 'caledo:mirror'] });
++        }, { owner: unit });
++      }
++    },
++  };
++}
++
++export default { char_4169_caledo: caledo };
+diff --git a/server/sim/content/kits/ops/ver-kaitou.js b/server/sim/content/kits/ops/ver-kaitou.js
+index 0c8d8425..cf8d8798 100644
+--- a/server/sim/content/kits/ops/ver-kaitou.js
++++ b/server/sim/content/kits/ops/ver-kaitou.js
+@@ -8,7 +8,7 @@ import { descOf, extraTargets, kitSkills, posDur } from '../shared/version.js';
+ 
+ const S1 = 'skchr_kaitou_1';
+ const S2 = 'skchr_kaitou_2';
+-const BURST = ['burnBurst', 'neuralBurst', 'necrosisBurst', 'apoptosisBurst', 'erosionBurst'];
++const BURST = ['burnBurst', 'neuralBurst', 'necrosisBurst', 'apoptosisBurst', 'erosionBurst', 'rampageBurst'];
+ const inApoptosis = (e) => !!e?.findBuff?.('apoptosisBurst');
+ const anyBurst = (e) => BURST.some((k) => e.findBuff(k));
+ 
+diff --git a/server/sim/content/kits/shared/version.js b/server/sim/content/kits/shared/version.js
+index 9d548e9b..f435261e 100644
+--- a/server/sim/content/kits/shared/version.js
++++ b/server/sim/content/kits/shared/version.js
+@@ -28,8 +28,8 @@ export function frontAlly(battle, unit) {
+   return a && a.side === 'ally' && a !== unit ? a : null;
+ }
+ 
+-/** Largest element gauge (灼燃 / 神经 / 凋亡 / 坏死 / 侵蚀). */
+-export const elemLoad = (a) => Math.max(a?.elem?.burn ?? 0, a?.elem?.neural ?? 0, a?.elem?.necrosis ?? 0, a?.elem?.apoptosis ?? 0, a?.elem?.erosion ?? 0);
++/** Largest element gauge (灼燃 / 神经 / 凋亡 / 坏死 / 侵蚀 / 狂躁). */
++export const elemLoad = (a) => Math.max(a?.elem?.burn ?? 0, a?.elem?.neural ?? 0, a?.elem?.necrosis ?? 0, a?.elem?.apoptosis ?? 0, a?.elem?.erosion ?? 0, a?.elem?.rampage ?? 0);
+ 
+ /** Magazine written in a skill text ("装有9发子弹") when the flattened blackboard has no ammo key. 0 when the text has none. */
+ export function ammoInText(desc) {
+diff --git a/server/sim/units.js b/server/sim/units.js
+index d3f3447c..571baa2c 100644
+--- a/server/sim/units.js
++++ b/server/sim/units.js
+@@ -91,7 +91,7 @@ export class Unit {
+     this.deploySeq = 0;         // deployment counter; also the identity of one deployment (content: `seq === u.deploySeq`)
+     this.aggroSeq = 0;          // 仇恨 order: usually deploySeq; initial summons and prepared map characters are exceptions
+     this.spawnSeq = 0;
+-    this.elem = { burn: 0, neural: 0, necrosis: 0, apoptosis: 0, erosion: 0 };
++    this.elem = { burn: 0, neural: 0, necrosis: 0, apoptosis: 0, erosion: 0, rampage: 0 };
+     this.burstPending = null;   // { [element]: true } while that element's burst resolves (attack/element.js burstLocked)
+     this.tags = new Set(init.tags || []);
+     this.mem = {};              // free scratch space for content (per unit)
+diff --git a/shared/versions.js b/shared/versions.js
+index 645ca110..523cc238 100644
+--- a/shared/versions.js
++++ b/shared/versions.js
+@@ -51,6 +51,7 @@ export const VERSIONS = Object.freeze([
+   { id: 'act1autochess', season: 'act1autochess', family: 'covenant', label: N_('第一期下半'), roomModes: ['solo', 'coop'], dir: 'versions/act1autochess/' },
+   { id: 'act1autochess@V1_1', season: 'act1autochess', family: 'covenant', label: N_('第一期上半'), roomModes: ['solo', 'coop'], dir: 'versions/act1autochess-v1_1/' },
+   { id: 'act3autochess@V3_1', season: 'act3autochess', family: 'regulation', label: N_('规程·序列Ⅰ'), roomModes: ['solo', 'coop'], dir: 'versions/act3autochess-v3_1/' },
++  { id: 'act3autochess@V3_1_1', season: 'act3autochess', family: 'regulation', label: N_('规程·序列Ⅰ（12-02 调整）'), roomModes: ['solo', 'coop'], dir: 'versions/act3autochess-v3_1_1/' },
+ ].map((v) => /** @type {OfficialVersion} */ (Object.freeze({ ...v, roomModes: Object.freeze(v.roomModes) }))));
+ 
+ /**

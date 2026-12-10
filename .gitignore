@@ -1,0 +1,28 @@
+# Rust build output
+target/
+# the upstream remake: fetched and patched by scripts/fetch_upstream.sh, not committed
+third_party/
+# model weights (downloaded separately into models/)
+models/
+*.pt
+*.genrs
+# run outputs (formal_test.sh writes runs/formal/<tag>/ by default; training runs write training/econ/runs/)
+runs/
+training/econ/runs/
+training/econ/bin/
+training/econ/manual/logs/
+engine/scratch/
+# rollout arrays, backups, caches
+*.f16
+*.f32
+*.i16
+*.i32
+*.u8
+*.u16
+*.npz
+*.bak*
+*.tmp
+__pycache__/
+.venv/
+node_modules/
+.DS_Store

@@ -1,0 +1,31 @@
+//! Rust port of the battle-free 规程 economy environment (stronghold-rl/econ/full/env_full.mjs, policy mode).
+//! Everything here must reproduce the JS reference bit for bit; see DESIGN.md.
+pub mod jsmath;
+pub mod rng;
+pub mod jsv;
+pub mod version;
+pub mod data;
+pub mod waves;
+pub mod pool;
+pub mod game;
+pub mod ev;
+pub mod player;
+pub mod bonds;
+pub mod board;
+pub mod effects;
+pub mod choices;
+pub mod bot;
+pub mod grid;
+pub mod detmath;
+pub mod sim;
+pub mod botsell;
+pub mod env;
+pub mod trace;
+pub mod econ;
+pub mod diy;
+pub mod teach;
+pub mod serve;
+pub mod tprof;
+pub mod gen;
+pub mod fachain;
+pub mod layercap;

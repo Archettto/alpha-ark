@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>规程经济面板</title>
+<style>
+:root { --bg: #f6f7f9; --card: #fff; --ink: #1d2330; --mute: #6b7385; --line: #e3e6ec; --acc: #2f6fde; --good: #1f8a4c; --warn: #b4531a; --chip: #eef2fa; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #14171d; --card: #1c2028; --ink: #e6e9ef; --mute: #98a0b0; --line: #2c323d; --acc: #6b9cff; --good: #4cc27f; --warn: #f0954f; --chip: #252b36; } }
+:root[data-theme="dark"] { --bg: #14171d; --card: #1c2028; --ink: #e6e9ef; --mute: #98a0b0; --line: #2c323d; --acc: #6b9cff; --good: #4cc27f; --warn: #f0954f; --chip: #252b36; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+header { position: sticky; top: 0; background: var(--card); border-bottom: 1px solid var(--line); padding: 10px 16px; display: flex; gap: 16px; align-items: center; z-index: 2; }
+header h1 { font-size: 16px; margin: 0; }
+nav button { border: 1px solid var(--line); background: transparent; color: var(--ink); padding: 4px 12px; border-radius: 6px; cursor: pointer; }
+nav button.on { background: var(--acc); color: #fff; border-color: var(--acc); }
+main { padding: 12px 16px; max-width: 1400px; margin: 0 auto; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+.kv b { font-variant-numeric: tabular-nums; }
+.mute { color: var(--mute); }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--mute); font-weight: 500; font-size: 12px; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chip { display: inline-block; background: var(--chip); border-radius: 6px; padding: 1px 7px; margin: 2px 4px 2px 0; font-size: 12px; white-space: nowrap; }
+.chip b { font-weight: 600; margin-right: 4px; }
+.bond.on { color: var(--good); font-weight: 600; }
+.log { font-size: 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; }
+.scroll { overflow-x: auto; }
+select { max-width: 260px; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 5px; padding: 2px 4px; }
+.btn { border: 1px solid var(--acc); background: var(--acc); color: #fff; padding: 5px 14px; border-radius: 6px; cursor: pointer; }
+.btn.ghost { background: transparent; color: var(--acc); }
+.changed td { background: color-mix(in srgb, var(--acc) 10%, transparent); }
+.err { color: var(--warn); white-space: pre-wrap; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>规程经济面板</h1>
+  <nav><button id="tState" class="on">局面</button> <button id="tSkills">技能</button></nav>
+  <span class="mute" id="status"></span>
+</header>
+<main>
+  <section id="vState"><div class="card mute">等待一局规程对局开始（单人、规程等级 20、复奏）。开局后这里每 2 秒刷新。</div></section>
+  <section id="vSkills" hidden></section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const pct = (x) => (x >= 0 ? '+' : '') + Math.round(x * 100) + '%';
+function chip(s) {
+  const p = [];
+  if (s.atk) p.push('攻' + pct(s.atk));
+  if (s.flat) p.push('基础攻+' + Math.round(s.flat));
+  if (s.atkX && s.atkX !== 1) p.push('攻×' + s.atkX.toFixed(2));
+  if (s.aspd) p.push('攻速' + (s.aspd > 0 ? '+' : '') + Math.round(s.aspd));
+  if (s.amp && Math.abs(s.amp - 1) > 0.004) p.push('伤害×' + s.amp.toFixed(2));
+  if (s.rider) p.push('附伤 ' + s.rider.toFixed(2) + '×攻/秒');
+  if (s.dot) p.push('持续 ' + s.dot.toFixed(2) + '×攻/秒');
+  if (s.pen) p.push('无视防御/法抗 ' + Math.round(s.pen * 100) + '%');
+  if (s.hp) p.push('生命' + pct(s.hp));
+  if (s.def) p.push('防御' + pct(s.def));
+  if (s.red) p.push('减伤 ' + Math.round(s.red * 100) + '%');
+  return `<span class="chip"><b>${esc(s.k)}</b>${esc(p.join(' '))}</span>`;
+}
+let VIEW = null;            // { pid, round } when looking at a saved round
+async function viewRound(pid, round) {
+  if (!round) { VIEW = null; return poll(); }
+  VIEW = { pid, round };
+  const st = await (await fetch(`/api/history?pid=${encodeURIComponent(pid)}&round=${round}`)).json();
+  if (st) renderState([{ ...st, pid, rounds: LAST.find((x) => x.pid === pid)?.rounds || [] }], true);
+}
+let LAST = [];
+function renderState(list, saved = false) {
+  if (!list.length) return;
+  $('#vState').innerHTML = list.map((s) => `
+  <div class="card">
+    <div class="row">
+      <span class="kv">${saved ? '<b style="color:var(--warn)">回看：' + esc(s.snapshot || '') + '</b>' : (s.ended ? '<b style="color:var(--warn)">对局已结束（最后状态）</b>' : '实时')}</span>
+      <span class="kv">回看 <select onchange="viewRound('${esc(s.pid)}', this.value)"><option value="">实时</option>${(s.rounds || []).map((r) => `<option value="${r}" ${VIEW && VIEW.round == r ? 'selected' : ''}>第 ${r} 回合结束</option>`).join('')}</select></span>
+      <span class="kv">第 <b>${s.round}</b> 回合 · ${esc(s.phase)}</span>
+      <span class="kv">资金 <b>${s.funds}</b></span><span class="kv">商店 <b>${s.shop}</b> 级</span><span class="kv">上场 <b>${s.deploy}</b></span><span class="kv">生命 <b>${s.lp}</b></span>
+      <span class="kv">领袖 <b>${esc(s.boss || '-')}</b> <span class="mute">${esc(s.bossPair || '')}</span></span>
+      <span class="kv">悬赏累计 <b>${s.bounty}</b></span>
+    </div>
+    ${s.err ? `<div class="err">${esc(s.err)}</div>` : ''}
+    ${s.score ? `<div class="row" style="margin-top:6px"><span class="kv">打分 <b>${s.score.total}</b> = 伤害 ${s.score.dmg} + 生存 ${s.score.surv} − 后期惩罚 ${s.score.pen}</span>
+      <span class="kv mute">乌萨斯临时层（本回合估计平均）${s.score.ursusTemp}</span>
+      <span class="kv mute">坦度 ${Math.round(s.score.sRaw?.tank || 0)} · 治疗 ${Math.round(s.score.sRaw?.heal || 0)}/秒 · 召唤 ${s.score.sRaw?.summons || 0} · 复活 ${s.score.sRaw?.revives || 0}</span></div>` : ''}
+  </div>
+  <div class="card">
+    <div class="mute" style="margin-bottom:4px">盟约（绿色 = 已激活）</div>
+    <div class="row">${s.bonds.map((b) => `<span class="bond ${b.active ? 'on' : ''}">${esc(b.name)} ${b.count}人${b.tier ? ' ' + b.tier + '档' : ''} ${b.layers}层</span>`).join('')}</div>
+  </div>
+  <div class="card scroll">
+    <table><thead><tr><th>干员</th><th>格子</th><th>装备</th><th>DPS（对领袖）</th><th>伤害分</th><th>合计</th><th>每项加成（来源 → 乘区）</th></tr></thead><tbody>
+    ${s.ops.map((o) => `<tr><td>${esc(o.name)}${o.elite ? '★' : ''}<div class="mute">${esc(o.type || '')}</div></td><td class="num">${esc(o.tile)}</td><td>${esc(o.items.join('、'))}</td>
+      <td class="num">${o.dps}<div class="mute">单人 ${o.cyc}</div></td><td class="num">${o.dmg}</td>
+      <td class="num">攻×${o.atkMul}<br>攻速+${o.aspd}<br>伤害×${o.amp}</td><td>${(o.src || []).map(chip).join('') || '<span class="mute">无</span>'}</td></tr>`).join('')}
+    </tbody></table>
+  </div>
+  <div class="card row"><span><span class="mute">备战区：</span>${esc(s.bench.join('、') || '无')}</span><span><span class="mute">手里的装备：</span>${esc(s.handItems.join('、') || '无')}</span></div>
+  <div class="card"><div class="mute">上回合估计叠层：${s.lastGain ? esc(JSON.stringify(s.lastGain.gains)) + (s.lastGain.ursus ? '，乌萨斯临时层转化 +' + s.lastGain.ursus : '') : '无'}</div>
+    <div class="log">${esc(s.log.join('\n'))}</div></div>`).join('');
+}
+async function poll() {
+  if (VIEW) return;
+  try { const r = await fetch('/api/state'); const j = await r.json(); LAST = j; renderState(j); $('#status').textContent = j.length ? '已连接' : '暂无规程对局'; }
+  catch { $('#status').textContent = '连接中断'; }
+}
+let SK = null, LO = {};
+async function loadSkills() {
+  const r = await fetch('/api/skills'); const j = await r.json(); SK = j.ops; LO = j.loadout || {};
+  renderSkills();
+}
+function renderSkills() {
+  $('#vSkills').innerHTML = `<div class="card"><div class="row"><span>共 ${SK.length} 名可选技能/模组的干员。改动后点「保存」，再点「重新测量」（约 3 分钟）让 DPS 表和乘区公式按新技能更新；训练会用保存的技能。</span>
+    <button class="btn" id="save">保存</button><button class="btn ghost" id="remeasure">重新测量</button><span class="mute" id="rmStatus"></span></div></div>
+  <div class="card scroll"><table><thead><tr><th>阶</th><th>干员</th><th>技能</th><th>精锐模组</th></tr></thead><tbody>
+  ${SK.map((o) => { const cur = LO[o.id] || {}; const s = cur.skill ?? o.defaultSkill, m = cur.module ?? o.defaultModule;
+    const changed = s !== o.defaultSkill || (o.modules.length > 1 && m !== o.defaultModule);
+    return `<tr data-id="${o.id}" class="${changed ? 'changed' : ''}"><td>${o.tier}</td><td>${esc(o.name)}</td>
+    <td><select data-k="skill">${o.skills.map((k) => `<option value="${k.index}" ${k.index === s ? 'selected' : ''} title="${esc(k.desc)}">${esc(k.name)}${k.index === o.defaultSkill ? '（默认）' : ''}</option>`).join('')}</select></td>
+    <td>${o.modules.length > 1 ? `<select data-k="module">${o.modules.map((md) => `<option value="${esc(md.id)}" ${md.id === m ? 'selected' : ''}>${esc(md.name)}${md.id === o.defaultModule ? '（默认）' : ''}</option>`).join('')}</select>` : '<span class="mute">—</span>'}</td></tr>`; }).join('')}
+  </tbody></table></div>`;
+  $('#save').onclick = async () => {
+    const out = {};
+    for (const tr of document.querySelectorAll('#vSkills tr[data-id]')) {
+      const o = SK.find((x) => x.id === tr.dataset.id);
+      const s = +tr.querySelector('[data-k=skill]').value; const ms = tr.querySelector('[data-k=module]'); const m = ms ? ms.value : o.defaultModule;
+      if (s !== o.defaultSkill || (ms && m !== o.defaultModule)) out[o.id] = { skill: s, module: ms ? m : null };
+    }
+    const r = await fetch('/api/skills', { method: 'POST', body: JSON.stringify(out) }); const j = await r.json();
+    LO = out; renderSkills(); $('#rmStatus').textContent = `已保存 ${j.n} 项改动`;
+  };
+  $('#remeasure').onclick = async () => { await fetch('/api/remeasure', { method: 'POST' }); pollRm(); };
+}
+async function pollRm() {
+  const j = await (await fetch('/api/remeasure')).json();
+  $('#rmStatus').textContent = j.running ? `测量中… ${((Date.now() - j.started) / 1000) | 0} 秒` : (j.ended ? `测量完成（退出码 ${j.code}）` : '');
+  if (j.running) setTimeout(pollRm, 3000);
+}
+$('#tState').onclick = () => { $('#vState').hidden = false; $('#vSkills').hidden = true; $('#tState').classList.add('on'); $('#tSkills').classList.remove('on'); };
+$('#tSkills').onclick = () => { $('#vState').hidden = true; $('#vSkills').hidden = false; $('#tSkills').classList.add('on'); $('#tState').classList.remove('on'); if (!SK) loadSkills(); };
+poll(); setInterval(poll, 2000);
+</script>
+</body>
+</html>
