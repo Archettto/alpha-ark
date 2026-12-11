@@ -94,14 +94,17 @@ English summary: [below](#english).
 
 ## 结果
 
-模型 v0.1.0（见 Releases）：经济模型加站位生成器，实机敌人强度。正式测试规则见 [`training/econ/full/formal/README.md`](training/econ/full/formal/README.md)：贪心决策，固定种子，每局到隐藏核心回合时 6 个隐藏核心都打；下表每组 10000 局，标准误约 0.2–0.3 个点。
+模型 v0.1.0（见 Releases）：经济模型加站位生成器。测试条件是单人难度 20（规程 20），实机敌人强度，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。标准误约 0.2 个点。
 
-| | A 自然禁用 · 模型选组 | C 关键副盟约多禁 · 模型选组 |
-|---|---|---|
-| 6 个隐藏核心平均通过率（全部对局） | 95.1% | 93.6% |
-| 突袭前阵亡 | 2.1% | 2.9% |
-| 打到隐藏核心后，6 个全清 | 91.4% | 88.6% |
-| 茧（最难的隐藏核心），打到后 | 92.2% | 89.6% |
+| 指标 | 结果 |
+|---|---|
+| 6 个隐藏核心的平均通过率（全部对局） | 95.1% |
+| 突袭前阵亡 | 2.1% |
+| 突袭通过 | 97.5% |
+| 打到隐藏核心后，6 个全清 | 91.4% |
+| 茧（最难的隐藏核心），打到后 | 92.2% |
+
+正式测试的完整规则见 [`training/econ/full/formal/README.md`](training/econ/full/formal/README.md)。
 
 ### 训练范围
 
@@ -117,7 +120,7 @@ English summary: [below](#english).
 scripts/fetch_upstream.sh                  # 上游复刻版 → third_party/，并打上 data/ 里的补丁
 (cd engine && cargo build --release --bin sh_env)
 # 从 Releases 下载 econ-v0.1.0、econ-v0.1.0.json、placement-v0.1.0.genrs 到 models/
-RUNS="A C" bash training/econ/full/formal/formal_test.sh models/econ-v0.1.0 v0.1.0   # 结果在 runs/formal/v0.1.0/
+RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.1.0 v0.1.0 10000   # 结果在 runs/formal/v0.1.0/
 ```
 
 JS 参考环境（`training/econ/env.mjs`、`econ/full/env_full.mjs`、`engine/tools/jsref.mjs`）还依赖 [GarrisonFarm](https://github.com/UnknownGlyph/GarrisonFarm) 的 `garrison_sim`：它没有许可证文件，所以不随本仓库分发，用 `scripts/fetch_upstream.sh --garrisonfarm` 从原仓库拉取。`sh_env` 和正式测试不需要它。
@@ -143,9 +146,9 @@ by Hypergryph or Yostar; non-commercial use only.**
   full games per PPO iteration; reproducible game by game.
 - `training/`: the attention-based economy policy (PPO), the placement generator (imitation, then RL on real battles), the JS reference
   environment and the formal test protocol.
-- Results above: model v0.1.0 (release assets), formal test groups A and C, 10,000 games each, real-game enemy scaling (per-round
-  HP / ATK multipliers in the table above). Skills are fixed by hand per operator; only the 复奏 strategy was trained.
+- Results above: model v0.1.0 (release assets) on solo difficulty 20 (规程 20), 10,000 games, real-game enemy scaling
+  (per-round HP / ATK multipliers in the table above). Skills are fixed by hand per operator; only the 复奏 strategy was trained.
 - Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.1.0 release assets in `models/`, then
-  `RUNS="A C" bash training/econ/full/formal/formal_test.sh models/econ-v0.1.0 v0.1.0`.
+  `RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.1.0 v0.1.0 10000`.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its
   rights holders and is not covered by either licence.
