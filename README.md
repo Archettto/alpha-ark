@@ -56,10 +56,37 @@ English summary: [below](#english).
 
 | 开关 | 内容 |
 |---|---|
-| `SH_ENEMY_BUFFS` | **实机敌人强度。** 复刻版「规程 20」的敌人加成表比实机弱很多，第 13 回合敌人血量是原始的 2.99 倍，实机是 7.73 倍。这里按实机每回合的增益效果逐个敌人计算，每个效果有自己的排除名单。用它重放 99 个实机回合，损失的总生命值是 88，实机是 86；用原表只有 31。 |
+| `SH_ENEMY_BUFFS` | **实机敌人强度**：按实机每回合下发的增益计算敌人属性，系数见下表。复刻版「规程 20」的原表弱得多。 |
 | `ECON_OFFER_WAIT` | 整备区满时，奖励三选一不再直接丢掉，而是保留到休整期结束，等腾出位置再领，和游戏一致。 |
 | `ECON_NO_ITEM_SELL` | 去掉经济环境里"卖装备"这个游戏里没有的操作。 |
 | `ECON_DIY_TIERS` | 选择自编只开放 5 阶。 |
+
+### 敌人属性系数（规程 20，单人）
+
+实机每回合给敌人叠加的增益是固定的（对照 134 个实机回合，全部一致）；同一回合的增益相乘。表中是普通敌人的血量和攻击倍数：
+
+| 回合 | 这一回合新增的增益 | 实机：血量 / 攻击 | 复刻版原表：血量 / 攻击 |
+|---|---|---|---|
+| 1 | 攻坚装备XIV（攻 +10%，血 +20%） | ×1.20 / ×1.10 | ×1.20 / ×1.11 |
+| 2 | 攻坚装备XIV | ×1.44 / ×1.21 | ×1.44 / ×1.23 |
+| 3 | — | ×1.44 / ×1.21 | ×1.44 / ×1.23 |
+| 4 | 攻坚装备XIV | ×1.73 / ×1.33 | ×1.44 / ×1.23 |
+| 5 | 补给线VI（血 +20%） | ×2.07 / ×1.33 | ×1.44 / ×1.23 |
+| 6 | 攻坚装备XIV | ×2.49 / ×1.46 | ×1.73 / ×1.37 |
+| 7 | 攻坚装备XXV（血 +20%） | ×2.99 / ×1.46 | ×1.73 / ×1.37 |
+| 8 | — | ×2.99 / ×1.46 | ×1.73 / ×1.37 |
+| 9 | 攻坚装备XXXVII（血 +25%） | ×3.73 / ×1.46 | ×1.73 / ×1.37 |
+| 10 | 攻坚装备LIX（攻 +10%，血 +25%） | ×4.67 / ×1.61 | ×2.07 / ×1.52 |
+| 11 | 攻坚装备XIV | ×5.60 / ×1.77 | ×2.49 / ×1.69 |
+| 12 | 补给线VI | ×6.72 / ×1.77 | ×2.49 / ×1.69 |
+| 13 | 攻坚装备XLVIII（攻 +10%，血 +15%） | ×7.73 / ×1.95 | ×2.99 / ×1.87 |
+| 14 突袭 | 攻坚装备XLVIII | ×8.89 / ×2.14 | ×3.58 / ×2.08 |
+| 15 隐藏核心 | 补给线（血 +8%） | ×9.60 / ×2.14 | ×3.58 / ×2.08 |
+
+- 每个增益有自己的排除名单：攻坚装备不作用于 5 个事件敌人；补给线、攻坚装备XXXVII 和攻坚装备LIX 的血量部分除了这 5 个，还不作用于 16 个器物类目标。
+- 移动速度两边相同（第 3 回合起 ×1.3）。
+- 用实机系数重放 99 个实机回合，损失的总生命值是 88，实机是 86；用复刻版原表只有 31。
+- 增益列表在 `training/econ/full/enemy_buffs_single20.json`，数值取自游戏数据里的效果定义。
 
 ### 一致性
 
@@ -67,18 +94,20 @@ English summary: [below](#english).
 
 ## 结果
 
-正式测试的规则见 [`training/econ/full/formal/README.md`](training/econ/full/formal/README.md)：三组各 1000 局，贪心决策，固定种子，每局到隐藏核心回合时 6 个隐藏核心都打。
+模型 v0.1.0（见 Releases）：经济模型加站位生成器，实机敌人强度。正式测试规则见 [`training/econ/full/formal/README.md`](training/econ/full/formal/README.md)：贪心决策，固定种子，每局到隐藏核心回合时 6 个隐藏核心都打；下表每组 10000 局，标准误约 0.2–0.3 个点。
 
-| | A 自然禁用 · 模型选组 | B 关键盟约多禁 · 固定第一组 | C 副盟约多禁 · 模型选组 |
-|---|---|---|---|
-| 6 个隐藏核心平均通过率（全部对局） | 93.6% | 77.8% | 91.1% |
-| 突袭前阵亡 | 3.4% | 7.2% | 4.7% |
-| 打到隐藏核心后，6 个全清 | 91.3% | 55.5% | 85.7% |
-| 茧（最难的隐藏核心），打到后 | 92.2% | 57.9% | 87.1% |
+| | A 自然禁用 · 模型选组 | C 关键副盟约多禁 · 模型选组 |
+|---|---|---|
+| 6 个隐藏核心平均通过率（全部对局） | 95.1% | 93.6% |
+| 突袭前阵亡 | 2.1% | 2.9% |
+| 打到隐藏核心后，6 个全清 | 91.4% | 88.6% |
+| 茧（最难的隐藏核心），打到后 | 92.2% | 89.6% |
 
-模型：经济模型 T5 第 481 轮，站位生成器 t2g2；实机敌人增益。在突袭和隐藏核心战前，从生成器的 32 个候选站位里用真实战斗挑选，B 组平均通过率还能再高 4.3 ± 0.4 个点（`FORMAL_GEN_SEARCH=32:4`）。
+### 训练范围
 
-模型权重会放在 Releases，每个模型附训练设置和正式测试成绩。
+- **技能是人工指定的**：每个干员固定一个技能和一个模组（`data/loadout_v3_1_1.json`），模型不选技能。
+- **策略只训练了「复奏」**：其他策略模型没有见过，直接使用效果没有保证。
+- **选择自编**：自选池只有莫菲丝和赤刃明霄陈，只开放 5 阶。
 
 ## 快速开始
 
@@ -87,8 +116,8 @@ English summary: [below](#english).
 ```bash
 scripts/fetch_upstream.sh                  # 上游复刻版 → third_party/，并打上 data/ 里的补丁
 (cd engine && cargo build --release --bin sh_env)
-# 从 Releases 下载模型到 models/（例如 t5i481、t5i481.json、t2g2.genrs）
-RUNS="A B C" bash training/econ/full/formal/formal_test.sh models/t5i481 t5i481   # 结果在 runs/formal/t5i481/
+# 从 Releases 下载 econ-v0.1.0、econ-v0.1.0.json、placement-v0.1.0.genrs 到 models/
+RUNS="A C" bash training/econ/full/formal/formal_test.sh models/econ-v0.1.0 v0.1.0   # 结果在 runs/formal/v0.1.0/
 ```
 
 JS 参考环境（`training/econ/env.mjs`、`econ/full/env_full.mjs`、`engine/tools/jsref.mjs`）还依赖 [GarrisonFarm](https://github.com/UnknownGlyph/GarrisonFarm) 的 `garrison_sim`：它没有许可证文件，所以不随本仓库分发，用 `scripts/fetch_upstream.sh --garrisonfarm` 从原仓库拉取。`sh_env` 和正式测试不需要它。
@@ -114,8 +143,9 @@ by Hypergryph or Yostar; non-commercial use only.**
   full games per PPO iteration; reproducible game by game.
 - `training/`: the attention-based economy policy (PPO), the placement generator (imitation, then RL on real battles), the JS reference
   environment and the formal test protocol.
-- Results above (formal test, real-game enemy scaling); weights will be published as release assets.
-- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the released models in `models/`, then
-  `RUNS="A B C" bash training/econ/full/formal/formal_test.sh models/<net> <tag>`.
+- Results above: model v0.1.0 (release assets), formal test groups A and C, 10,000 games each, real-game enemy scaling (per-round
+  HP / ATK multipliers in the table above). Skills are fixed by hand per operator; only the 复奏 strategy was trained.
+- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.1.0 release assets in `models/`, then
+  `RUNS="A C" bash training/econ/full/formal/formal_test.sh models/econ-v0.1.0 v0.1.0`.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its
   rights holders and is not covered by either licence.

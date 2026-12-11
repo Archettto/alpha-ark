@@ -18,7 +18,7 @@ set -uo pipefail
 NET=$1; TAG=$2; GAMES=${3:-1000}
 case $NET in /*) ;; *) NET=$PWD/$NET ;; esac   # sh_env runs in econ/full
 FULL=$(cd "$(dirname "$0")/.." && pwd); ROOT=$(cd "$FULL/../../.." && pwd)
-WHERE=${FORMAL_WHERE:-local}; export GENRS=${GENRS:-$ROOT/models/t2g2.genrs}
+WHERE=${FORMAL_WHERE:-local}; export GENRS=${GENRS:-$ROOT/models/placement-v0.1.0.genrs}
 source "$ROOT/env.sh"; OUT=${FORMAL_OUT:-$ROOT/runs/formal/$TAG}; PYS=${PY:-python3}; JOBS=${4:-10}
 mkdir -p $OUT; OUT=$(cd "$OUT" && pwd)
 if [[ "$NET" == *.pt ]]; then $PYS $FULL/attn/export.py "$NET" $OUT/net > $OUT/export.log && NET=$OUT/net; fi
