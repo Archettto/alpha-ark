@@ -20,7 +20,7 @@
 ```
 
 - 输出：`<输出目录>/{A,B,C}/run`（SH_LITE：games.json + 小数组）、`<输出目录>/{A,B,C}.json`（formal_stats.py）、`meta.json`（设置与每组用时）；输出目录默认 `runs/formal/<标签>/`（`FORMAL_OUT` 可改）。`RUNS="C"` 只补跑一组，meta.json 保留其他组的用时。
-- 用时：每组 1000 局在 Mac Studio（10 线程）约 170 秒，三组约 8.5 分钟。
+- 用时：每组 1000 局用 10 个线程约 170 秒，三组约 8.5 分钟。
 - 环境程序要有 SH_CORE_CHOICE / SH_CORE_BAN_W / SH_HC_BRANCH / SH_LITE / ECON_NO_ITEM_SELL / ECON_OFFER_WAIT（stronghold-rs ≥ a7a534b）。
 - 2026-12-07 起默认 `ECON_NO_ITEM_SELL=1`：去掉「卖装备」这个游戏不允许的空操作（模型曾拿它当结束回合用）。第 9、39 轮的报告是在旧候选集下测的，要和它们严格对比时加 `ECON_NO_ITEM_SELL=0`。
 - 2026-12-07 起默认 `ECON_OFFER_WAIT=1`（stronghold-rs ≥ a7a534b）：整备区满时奖励三选一不再直接丢掉，先腾位置再领，和游戏一致。到 T4 第 197 轮为止的报告是在旧行为下测的（200 局约丢 4 次 5/6 阶奖励），严格对比时加 `ECON_OFFER_WAIT=0`。
@@ -43,7 +43,7 @@
 ## 工具与耗时
 
 - `report_data.py <输出目录>`：把 A.json / B.json / meta.json 摘成报告要用的数字；`report_charts.py <输出目录> <hc6|k6|keyban|ops|medic>`：生成对应图表的组件代码（数据行来自 JSON），用于文档里的图。
-- 耗时（2026-12-06，T4 第 9 轮）：Mac Studio 10 线程、nice 5、其他程序照开：A 169 s、B 171 s、C 见 meta.json，统计约 1 s；A + B 输出 321 MB（SH_LITE）。
+- 耗时（2026-12-06）：10 个线程、nice 5、同时运行其他程序：A 169 s、B 171 s、C 见 meta.json，统计约 1 s；A + B 输出 321 MB（SH_LITE）。
 
 - 2026-12-09 起默认 `SH_ENEMY_BUFFS`（stronghold-rs 加了它的提交起）：敌人加成用官方游戏的规程20 每回合增益（`econ/full/enemy_buffs_single20.json`），不再用复刻版偏弱的配置表；第 13 回合敌人血量约为原表的 2.6 倍。到 T4 第 349 轮、T4h 第 349 轮为止的报告是在原表下测的，严格对比时设 `SH_ENEMY_BUFFS=`（空）。
 - meta.json 记下 `enemy_buffs`（这次用的增益文件；空 = 复刻版原表）和 `infer_sock`（走 GPU 推理服务时的 socket）。2026-12-09 起默认用和实机一样的增益。

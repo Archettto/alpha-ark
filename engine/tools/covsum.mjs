@@ -57,7 +57,7 @@ for (const [path, e] of files) {
   rows.push({ path, nLines, execLines, nFuncs: e.funcs.size, funcs: e.funcs });
 }
 rows.sort((a, b) => b.execLines - a.execLines);
-const short = (p) => p.replace(/.*\/b-tool\//, '');
+const short = (p) => p.replace(/.*\/(Stronghold-Protocol|engine|training)\//, '$1/');
 let tot = 0, totAll = 0;
 for (const r of rows) {
   tot += r.execLines; totAll += r.nLines;
