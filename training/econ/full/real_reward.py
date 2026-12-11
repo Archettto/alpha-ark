@@ -14,6 +14,12 @@ fight (win / hcl), ECON_REAL_TB_MODE:
            2026-12-02, which training uses (run_real.sh sets linear 0.5 with ECON_REAL_RW=1); max 5 + 15 + 22.5 = 42.5)
            rem = max(0, 1 − t / 120): the share of the in-game countdown (levelMaxPlayTime 120 s) still left at the kill;
            0 for a kill after it (= in the overtime drain on solo)
+           ECON_REAL_TB_CAP=<s> (2026-12-11, training uses 20): a kill in <s> seconds or faster earns the full
+           bonus, slower ones fall linearly to 0 at 120 s — rem becomes min(1, rem / (1 − s / 120)); unset / 0 = as above
+           ECON_REAL_TB_K=<k> (2026-12-11, training uses 1 — a reciprocal curve instead of the line: slow at first, steep
+           near the limit): with u the rem above (1 at the cap, 0 at 120 s), the bonus share is (1 + k)·u / (1 + k·u)
+           = (1 + k)/k · (1 − 1 / (1 + k·u)); k = 1: 0.95 at 30 s, 0.82 at 50 s, 0.67 at 70 s, 0.46 at 90 s, 0.18 at 110 s;
+           unset / 0 = the line
   inverse  + (FA_MAX − FA) · min(1, T0 / t_fa) + (HC_MAX − HC) · min(1, T0 / t_hc)   (an alternative: a kill in T0
            seconds or faster earns the stage's maximum; ECON_REAL_TB_T0 15, ECON_REAL_TB_FA_MAX 30, ECON_REAL_TB_HC_MAX 50;
            max 5 + 30 + 50 = 85); no countdown cut-off (a kill at 130 s still earns T0 / 130 of the bonus)
@@ -37,11 +43,13 @@ TB_MODE = (os.environ.get('ECON_REAL_TB_MODE') or 'off').strip().lower()
 if TB_MODE not in ('off', 'linear', 'inverse'): raise SystemExit(f'ECON_REAL_TB_MODE={TB_MODE}: off | linear | inverse')
 TB_FA = float(os.environ.get('ECON_REAL_TB_FA') or 0.5)            # linear: the k of each fight
 TB_HC = float(os.environ.get('ECON_REAL_TB_HC') or 0.5)
+TB_CAP = float(os.environ.get('ECON_REAL_TB_CAP') or 0)           # linear: kills this fast or faster earn the full bonus
+TB_K = float(os.environ.get('ECON_REAL_TB_K') or 0)               # linear: the reciprocal curve's bend (0 = a straight line)
 TB_T0 = float(os.environ.get('ECON_REAL_TB_T0') or 15)             # inverse: kills in T0 in-game seconds or faster earn the maximum
 TB_FA_MAX = float(os.environ.get('ECON_REAL_TB_FA_MAX') or 30)     # inverse: the stage's total (clear value + full bonus)
 TB_HC_MAX = float(os.environ.get('ECON_REAL_TB_HC_MAX') or 50)
 TB_ON = TB_MODE != 'off'
-TB_DESC = {'off': 'off', 'linear': f'linear k {TB_FA:g} / {TB_HC:g}', 'inverse': f'inverse T0 {TB_T0:g} s, max {TB_FA_MAX:g} / {TB_HC_MAX:g}'}[TB_MODE]
+TB_DESC = {'off': 'off', 'linear': f'linear k {TB_FA:g} / {TB_HC:g}' + (f', full at ≤ {TB_CAP:g} s' if TB_CAP > 0 else '') + (f', reciprocal k {TB_K:g}' if TB_K > 0 else ''), 'inverse': f'inverse T0 {TB_T0:g} s, max {TB_FA_MAX:g} / {TB_HC_MAX:g}'}[TB_MODE]
 
 def survived(real):
     """normal rounds survived: a game eliminated in round r survived r − 1 of them; one that reached the leader all 13"""
@@ -56,7 +64,11 @@ def stage_bonus(real, k, mode=None):
     """the time bonus of one fight ('fa' / 'hc') under `mode` (default ECON_REAL_TB_MODE), in reward units"""
     mode = mode or TB_MODE
     if mode == 'off' or not real or not _kill(real, k): return 0.0
-    if mode == 'linear': return (FA * TB_FA if k == 'fa' else HC * TB_HC) * (real.get(k + 'Rem') or 0.0)
+    if mode == 'linear':
+        rem = real.get(k + 'Rem') or 0.0
+        if 0 < TB_CAP < 120: rem = min(1.0, rem / (1.0 - TB_CAP / 120.0))
+        if TB_K > 0: rem = (1.0 + TB_K) * rem / (1.0 + TB_K * rem)
+        return (FA * TB_FA if k == 'fa' else HC * TB_HC) * rem
     t = real[k + 'Sec']
     return ((TB_FA_MAX - FA) if k == 'fa' else (TB_HC_MAX - HC)) * (min(1.0, TB_T0 / t) if t > 0 else 1.0)
 
