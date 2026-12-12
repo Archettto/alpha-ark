@@ -393,13 +393,15 @@ pub fn vulpis(b: &mut Battle, u: UId) -> Kit {
                     let elem = c.extra.get("type").and_then(|x| x.as_str()) == Some("element");
                     let hunt = c.info.as_ref().map(|d| d.borrow().tags.iter().any(|t| t == "vulpisHunt")).unwrap_or(false);
                     if busy.get() || c.source != Some(unit) || b2.units[e].side != Side::Enemy || elem || hunt { return; }
+                    // vulpis_t_1 filters incoming ADDITION (upstream 517917c2)
+                    if c.info.as_ref().map(|d| d.borrow().attack_type == "ADDITION").unwrap_or(false) { return; }
                     let eid = b2.units[e].id;
                     let prev = marks.borrow().iter().find(|x| x.0 == eid).map(|x| x.1);
                     let t = match prev { Some(t) => t, None => { let t = b2.time; marks.borrow_mut().push((eid, t)); t } };
                     if b2.time - t <= iv0 + 1e-9 && b2.units[e].alive {
                         busy.set(true);
                         let atk = b2.units[unit].s().atk;
-                        b2.deal_damage(Some(unit), e, crate::sim::attack::DmgOpts { amount: atk * sc0, typ: "arts".into(), can_dodge: Some(false), tags: vec!["talent".into(), "vulpisHunt".into(), "addition".into()], ..Default::default() });
+                        b2.deal_damage(Some(unit), e, crate::sim::attack::DmgOpts { amount: atk * sc0, typ: "arts".into(), can_dodge: Some(false), attack_type: Some("ADDITION".into()), apply_way: Some("NONE".into()), tags: vec!["talent".into(), "vulpisHunt".into(), "addition".into()], ..Default::default() });
                         busy.set(false);
                     }
                 }), 0.0, Owner::Unit(unit), false);

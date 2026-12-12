@@ -16,4 +16,4 @@ export ECON_GEN_RS=${GENRS:-$SH_ROOT/models/placement-v0.1.0.genrs} ECON_GEN_MOD
 # (ECON_DIY_TIERS= empty: tiers 5 and 6)
 export SH_ENEMY_BUFFS=${SH_ENEMY_BUFFS-$SH_ROOT/training/econ/full/enemy_buffs_single20.json} ECON_DIY_TIERS=${ECON_DIY_TIERS-5}
 SH_BIN=${SH_BIN:-$SH_ROOT/engine/target/release/sh_env}
-NET=${NET:-$SH_ROOT/models/econ-v0.1.0}
+NET=${NET:-$SH_ROOT/models/econ-v0.2.0}

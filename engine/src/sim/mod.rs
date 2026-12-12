@@ -81,6 +81,9 @@ pub struct Pending {
 pub struct BattleFlags { pub layer_gains_enabled: bool, pub dp_init: f64, pub dp_per_sec: f64, pub dp_max: f64, pub start_op_cooldown: f64, pub raw: Value }
 
 pub struct Battle {
+    /// leader-pool damage per credited unit (SH_FASTBOSS triage, 2026-12-11; read-only): (unit, dealt, hits, last time,
+    /// hits at that time, most hits at one time)
+    pub leader_tally: Vec<(UId, f64, u32, f64, u32, u32)>,
     pub data: Rc<SimData>,
     pub opts: Value,
     pub seed: u32,
@@ -205,7 +208,7 @@ impl Battle {
             hook_seq: 0, sched_seq: 0, enemies_dirty: false, killed: 0.0, total: 0.0, leaked_count: 0.0, killed_in_total: 0.0, leaked_in_total: 0.0,
             error_count: 0, errors: vec![], err_keys: Default::default(), result: None, players: vec![], per_player: vec![], pending: vec![], content_mode: "full".into(),
             stepping: false, end_req: None, unspawned: vec![], attack_commit: None, def_route: None, mem: mem::Mem::new(), mem_bits: 0, lc_on: false, opts,
-            ext: Default::default(), buff_scratch: vec![], eb_used: vec![], eb: vec![vec![]; (ROWS * COLS) as usize], et: vec![vec![]; (ROWS * COLS) as usize], projectiles: vec![], proj_seq: 0, shared_boss,
+            ext: Default::default(), buff_scratch: vec![], eb_used: vec![], eb: vec![vec![]; (ROWS * COLS) as usize], et: vec![vec![]; (ROWS * COLS) as usize], projectiles: vec![], proj_seq: 0, shared_boss, leader_tally: vec![],
         };
         for p in b.opts.get("players").and_then(|x| x.as_array()).cloned().unwrap_or_default() { if p.is_object() { b.add_player(&p); } }
         for s in b.opts.get("spawns").and_then(|x| x.as_array()).cloned().unwrap_or_default() { if s.is_object() { b.queue_spawn(&s, true); } }

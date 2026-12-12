@@ -78,6 +78,18 @@ export function loadPoolConfig(spec = process.env.ECON_DIY_POOL) {
   return { file, entries };
 }
 export const DIY_TIERS = [5, 6];
+/**
+ * ECON_DIY_TIERS=<comma list> (stronghold-rs 9f87549): bring() offers only
+ * these tiers; unset = every tier. A left-out tier gets no decision, as a full one.
+ */
+const TIERS_ON = (() => {
+  const v = (process.env.ECON_DIY_TIERS || '').trim();
+  if (!v) return null;
+  const l = v.split(',').map((x) => Number(x.trim()));
+  if (l.some((x) => !Number.isInteger(x))) throw new Error(`ECON_DIY_TIERS=${v}: comma list of tiers`);
+  return l;
+})();
+export const tierOn = (tier) => !TIERS_ON || TIERS_ON.includes(tier);
 const BI = new Map(BONDS.map((b, i) => [b, i]));
 const MISC = 2 * 8 + BONDS.length;   // 42
 
@@ -207,6 +219,7 @@ export async function makeDiy({ REPO, data, pool = loadPoolConfig() }) {
     const st = { tier: 5, picks: [], usedOwned: new Set(), off, limits };
     const steps = [];
     for (const tier of DIY_TIERS) {
+      if (!tierOn(tier)) continue;                                       // ECON_DIY_TIERS
       st.tier = tier;
       for (;;) {
         const cands = candidates(m, ps, V, st);

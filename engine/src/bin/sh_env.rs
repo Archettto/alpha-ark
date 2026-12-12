@@ -232,6 +232,8 @@ fn main() {
     let mut rows: Vec<Row> = vec![];
     let mut pdata_lines: Vec<String> = vec![];
     let mut w = 0usize;
+    // SH_DETAIL=1: <out>/detail.jsonl, one line per game in seed order: {seed, rounds, br: [{hc, rounds}]} (env::round_detail)
+    let mut detf: Option<std::io::BufWriter<std::fs::File>> = if stronghold_rs::env::detail_on() { Some(std::io::BufWriter::new(std::fs::File::create(format!("{}/detail.jsonl", out)).unwrap())) } else { None };
     let mut flush = |upto_all: bool, w: &mut usize, rows: &mut Vec<Row>| {
         loop {
             if *w >= games { break; }
@@ -259,6 +261,11 @@ fn main() {
                             for (f, b) in tfds.iter_mut().zip(tb.iter()) { f.write_all(b).unwrap(); }
                         }
                     }
+                    if let Some(df) = detf.as_mut() {
+                        let br: Vec<serde_json::Value> = o.branches.as_ref().map(|b| b.extra.iter().map(|x| serde_json::json!({ "hc": x.hc, "rounds": x.detail })).collect()).unwrap_or_default();
+                        let hc0 = o.branches.as_ref().map(|b| serde_json::json!(b.hc0)).unwrap_or(serde_json::Value::Null);
+                        writeln!(df, "{}", serde_json::json!({ "seed": o.seed, "hc": hc0, "rounds": o.detail, "br": br })).unwrap();
+                    }
                     rows.push(game_json(&o, n_tot, k_tot, n, k));
                     n_tot += n; k_tot += k;
                 }
@@ -274,6 +281,7 @@ fn main() {
     for h in hs { h.join().unwrap(); }
     if teach { std::fs::write(format!("{}/pdata.jsonl", out), pdata_lines.iter().map(|l| format!("{}\n", l)).collect::<String>()).unwrap(); }
     for f in fds.iter_mut().chain(tfds.iter_mut()) { f.flush().unwrap(); }
+    if let Some(df) = detf.as_mut() { df.flush().unwrap(); }
     if tok { std::fs::write(format!("{}/tok.json", out), format!("{{\"TI\":{},\"TF\":{},\"T\":{},\"N\":{},\"K\":{},\"ext\":{},\"ban\":{},\"diy\":{}}}", stronghold_rs::econ::tokens::TI, stronghold_rs::econ::tokens::TF, t_tot, n_tot, k_tot,
         stronghold_rs::game::Game::extra_size(&sh.tabs), stronghold_rs::game::Game::ban_size(&sh.tabs), stronghold_rs::diy::DIY_OBS)).unwrap(); }
     let gj = format!("{{\"N\":{},\"K\":{},\"D\":{},\"DYN\":{},\"mode\":{},\"games\":[{}]}}", n_tot, k_tot, d_dim, stronghold_rs::econ::cands::dyn_w(), jstr(&mode), rows.iter().map(|r| r.json.as_str()).collect::<Vec<_>>().join(","));

@@ -1,3 +1,154 @@
+diff --git a/server/match/bot.js b/server/match/bot.js
+index a85b60fa..fa9e4820 100644
+--- a/server/match/bot.js
++++ b/server/match/bot.js
+@@ -460,7 +460,8 @@ export function bountyKillChance(m, ps, card) {
+   const e = card && gd.enemy(card.enemyKey);
+   if (!e || !e.stats) return 0.5;
+   const model = fieldModel(m, ps);
+-  const sc = gd.enemyScale(m.round);
++  // SH_ENEMY_BUFFS: the bot's estimates keep the mode table (stronghold-rs bot.rs reads it), so a replayed game keeps its picks
++  const sc = gd.realEnemyMul?.(m.round) ? gd.baseEnemyScale(m.round) : gd.enemyScale(m.round);
+   const hp = Math.max(1, (e.stats.maxHp || 1000) * sc.hpMul);
+   const def = e.stats.def || 0;
+   const res = e.stats.res || 0;
+@@ -1431,6 +1432,8 @@ export function fieldModel(m, ps = null, body = false) {
+     return { ...rt, start: mc(rt.start), end: mc(rt.end), checkpoints: Array.isArray(rt.checkpoints) ? rt.checkpoints.map(mc) : [] };
+   };
+   const foes = new Map(); // DEF|RES → HP share of the round's enemies (effDps)
++  // SH_ENEMY_BUFFS: HP from the mode table, not the spawn's real multiplier (stronghold-rs bot.rs spawn_mods reads the table)
++  const tblHp = gd.realEnemyMul?.(m.round) ? gd.baseEnemyScale(m.round).hpMul : null;
+   const leadTiles = new Set();
+   const strikeTiles = new Set();
+   if (routes.length && spawns.length) {
+@@ -1445,7 +1448,7 @@ export function fieldModel(m, ps = null, body = false) {
+         foes.set(k, (foes.get(k) || 0) + (isLeader ? LEADER_HP * LEADER_WEIGHT : (e.stats.maxHp || 1000) * n));
+       }
+       // the leader counts like LEADER_WEIGHT tough enemies: its huge pool makes damage on it worth a lot everywhere
+-      const hp = isLeader ? LEADER_HP : ((e && e.stats && e.stats.maxHp) || 1000) * ((s.mods && s.mods.hpMul) || 1);
++      const hp = isLeader ? LEADER_HP : ((e && e.stats && e.stats.maxHp) || 1000) * (tblHp != null ? tblHp : ((s.mods && s.mods.hpMul) || 1));
+       const spd = ((e && e.stats && e.stats.moveSpeed) || 1) * ((s.mods && s.mods.speedMul) || 1);
+       const air = HOVER.has(s.enemyKey);
+       const key = `${s.routeIndex}|${isLeader ? 'boss' : ''}|${air ? 'air' : ''}`;
+diff --git a/server/match/gamedata.js b/server/match/gamedata.js
+index 1e1f344d..1d101d02 100644
+--- a/server/match/gamedata.js
++++ b/server/match/gamedata.js
+@@ -11,6 +11,7 @@
+ // (the former enemyHpMul / enemyAtkMul / enemySpeedMul / bossHpMul / flyPlaceholders knobs were removed; a tuning file
+ // that still carries them is ignored).
+ 
++import fs from 'node:fs';
+ import { getConfig, getMode } from '../data.js';
+ import { isShopItem } from '../sim/simdata.js';
+ import { mergeData } from '../../shared/plugins/dataUtils.js';
+@@ -19,6 +20,18 @@ import { MAX_OFFER_SLOTS } from './player/common.js';
+ import { diyBringLimitsOf } from '../../shared/diyBring.js';
+ import { equipmentCapacity } from '../../shared/itemRules.js';
+ 
++/** SH_ENEMY_BUFFS schedule: [[round, effect ids]…] sorted by round, null when unset (read once) */
++let REAL_BUFFS;
++function realBuffs() {
++  if (REAL_BUFFS !== undefined) return REAL_BUFFS;
++  const p = process.env.SH_ENEMY_BUFFS;
++  if (!p) return (REAL_BUFFS = null);
++  const v = JSON.parse(fs.readFileSync(p, 'utf8'));
++  if (!v || typeof v.rounds !== 'object') throw new Error(`SH_ENEMY_BUFFS ${p}: no rounds`);
++  REAL_BUFFS = Object.entries(v.rounds).map(([k, l]) => [Number(k), l.map(String)]).sort((a, b) => a[0] - b[0]);
++  return REAL_BUFFS;
++}
++
+ const own = (map, id) => (map && typeof map === 'object' && typeof id === 'string' && Object.hasOwn(map, id) && map[id] && typeof map[id] === 'object' ? map[id] : null);
+ const numOr = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+ const posIntOr = (v, d) => (Number.isInteger(v) && v > 0 ? v : d);
+@@ -480,9 +493,46 @@ export class GameData {
+     };
+   }
+ 
+-  /** Enemy multipliers of round r = the official table (baseEnemyScale; no custom multiplier). */
++  /**
++   * Enemy multipliers of round r = the official table (baseEnemyScale; no custom multiplier) — or, with SH_ENEMY_BUFFS on
++   * mode_single_20, the real game's buffs (realEnemyMul with no enemy key) with the table's move speed only (no supply
++   * share, no attack speed, no exclusion list: each spawn gets its own key's multipliers in waves.js realOverride).
++   */
+   enemyScale(r) {
+-    return this.baseEnemyScale(r);
++    const base = this.baseEnemyScale(r);
++    const e = this.mode.enemyScale && this.mode.enemyScale[String(r)];
++    const real = e && typeof e === 'object' ? this.realEnemyMul(r) : null;
++    return real ? { hpMul: real.hpMul, atkMul: real.atkMul, speedMul: base.speedMul } : base;
++  }
++
++  /**
++   * SH_ENEMY_BUFFS=<file> (stronghold-rs 374934f): the real
++   * game's 规程20 enemy buffs. The file maps each round to its cumulative global effect list as the real game's 302 packets
++   * carry it ({"rounds": {"1": ["aceffect_enemy_7"], …}}; a later round without an entry keeps the last listed). Enemy `key`'s
++   * HP / ATK multiplier is the product of the listed effects' enemy_attribute_mul buffs whose enemy_exclude does not name it
++   * (each effect has its own exclusion: 攻坚装备 spares five event enemies, 补给线 also the 器物); '' = an enemy none excludes.
++   * Only on mode_single_20 (the mode the buffs were recorded on); null when off.
++   * @returns {{hpMul:number, atkMul:number}|null}
++   */
++  realEnemyMul(r, key = '') {
++    const sched = realBuffs();
++    if (!sched || this.modeId !== 'mode_single_20') return null;
++    let list = null;
++    for (const [k, l] of sched) if (k <= r) list = l;
++    if (!list) return { hpMul: 1, atkMul: 1 };
++    let hp = 1, atk = 1;
++    for (const id of list) {
++      const rec = this.effect(id);
++      if (!rec) throw new Error(`SH_ENEMY_BUFFS: unknown effect ${id}`);
++      for (const b of rec.buffs || []) {
++        if (b.key !== 'enemy_attribute_mul') throw new Error(`SH_ENEMY_BUFFS: ${id} has an unsupported buff ${b.key}`);
++        const excl = (b.bbStr && typeof b.bbStr.enemy_exclude === 'string') ? b.bbStr.enemy_exclude : '';
++        if (key && excl.split('|').includes(key)) continue;
++        hp *= b.bb && typeof b.bb.max_hp === 'number' ? b.bb.max_hp : 1;
++        atk *= b.bb && typeof b.bb.atk === 'number' ? b.bb.atk : 1;
++      }
++    }
++    return { hpMul: hp, atkMul: atk };
+   }
+ 
+   timer(key) {
+diff --git a/server/match/waves.js b/server/match/waves.js
+index 3828854e..6d02f8e3 100644
+--- a/server/match/waves.js
++++ b/server/match/waves.js
+@@ -262,6 +262,16 @@ export function roundMods(scale, isBoss = false) {
+   return isBoss ? mods : { hpMul, ...mods, ...(supplyHpMul != null ? { supplyHpMul } : {}) };
+ }
+ 
++/**
++ * SH_ENEMY_BUFFS (gamedata realEnemyMul): a spawn's own HP / ATK multipliers from its key's exclusions; the leader keeps its
++ * pool (ATK only). {} when off.
++ */
++function realOverride(gd, round, key, isBoss) {
++  const m = typeof gd.realEnemyMul === 'function' ? gd.realEnemyMul(round, key) : null;
++  if (!m) return {};
++  return isBoss ? { atkMul: m.atkMul } : { hpMul: m.hpMul, atkMul: m.atkMul };
++}
++
+ /** Slot class of an enemy that has no placeholder slot (literal template keys, bounty adds). */
+ export function classOf(gd, enemyKey) {
+   const e = gd.enemy(enemyKey);
+@@ -337,7 +347,7 @@ function templateSpawns(gd, tpl, round, pick) {
+       // enemy_exclude = enemy_9012_acloon): leader parts take them all; the leader takes ATK / speed but not HP — its HP
+       // is the server pool, "领袖单位于服务器的生命值加成不受上述加成影响" (PRTS 下半). `supplyHpMul` (roundMods) rides along for
+       // the 器物 hit-count units, which 补给线 / 补给线II leave out (archetypes.js `times`; also a 频次 enemy's death spawn)
+-      mods: { ...roundMods(scale, isBoss), slot },
++      mods: { ...roundMods(scale, isBoss), ...realOverride(gd, round, key, isBoss), slot },
+       actionIndex: i,
+       preview: previewInfo(gd, key, routes[routeIndex], isBoss, leader),
+     };
+@@ -537,7 +547,7 @@ function bountyPlan(gd, round, wave, bounties, playerId, side) {
+         routeIndex,
+         count: run.len,
+         interval: run.len > 1 ? step : 0,
+-        mods: { ...roundMods(scale), slot: classOf(gd, c.enemyKey), bountyId: b.id },
++        mods: { ...roundMods(scale), ...realOverride(gd, round, c.enemyKey, false), slot: classOf(gd, c.enemyKey), bountyId: b.id },
+         tag: 'bounty',
+         ownerPlayerId: playerId,
+         preview: previewInfo(gd, c.enemyKey, routes[routeIndex], false, leader),
 diff --git a/server/sim/attack/element.js b/server/sim/attack/element.js
 index f614b19d..fa41b8f9 100644
 --- a/server/sim/attack/element.js
@@ -176,21 +327,35 @@ index 28684977..5a0a7a65 100644
    enemy_1375_ltnclr: kitLtnclr,
    enemy_1375_ltnclr_2: same(kitLtnclr),
 diff --git a/server/sim/content/items/battle.js b/server/sim/content/items/battle.js
-index f48e52f0..f324dee3 100644
+index f48e52f0..e91c2c7e 100644
 --- a/server/sim/content/items/battle.js
 +++ b/server/sim/content/items/battle.js
-@@ -856,7 +856,10 @@ const BY_BUFF = {
+@@ -668,7 +668,9 @@ const BY_BUFF = {
+       // not on an addition either (a module's arts rider such as 棘刺's LOR-X): the two would feed each other
+       if (isProc(c.dmg) || damageAttackType(c.dmg) === 'ADDITION') return;
+       for (let i = 0; i < hits && t.alive; i++) {
+-        battle.dealDamage(u, t, { amount: u.s.atk * sc, type: 'arts', tags: procTags('bone') });
++        // upstream 517917c2 (#1063 sweep): the template's nodes are MAGICAL, _attackType ADDITION, _applyWay ALL — the riders that
++        // skip ADDITION (奥术, 卡西米尔, 忍冬's 追凶, the knife itself) do not answer these hits
++        battle.dealDamage(u, t, { amount: u.s.atk * sc, type: 'arts', attackType: 'ADDITION', applyWay: 'ALL', tags: procTags('bone') });
+       }
+     });
+   },
+@@ -856,8 +858,12 @@ const BY_BUFF = {
      if (regen) S.stat('regen', { hpRegenRatio: regen });
      if (!(sc > 0)) return;
      onDamageEnemies(S, u, (t, c) => {
 -      if (isProc(c.dmg)) return;
+-      battle.dealDamage(u, t, { amount: u.s.atk * sc, type: 'true', tags: procTags('pegasus') });
 +      // [ASSUMED] nor on an ADDITION hit, as 盟约's Pegasus (天马之枪 below) and the other 规程 procs here: 奥术's appended
 +      // hit (bonds/regulation.js arcaneRider) answers this proc, and the two answered each other until the hook-depth
 +      // guard (an 奥术 member carrying it; 规程 V3_1_1 golden roster-022, 夕).
 +      if (isProc(c.dmg) || damageAttackType(c.dmg) === 'ADDITION') return;
-       battle.dealDamage(u, t, { amount: u.s.atk * sc, type: 'true', tags: procTags('pegasus') });
++      // the extra hit is ADDITION too, as its 天马之枪 half (upstream b8a6347b): 奥术 / 卡西米尔 / 追凶 do not answer it
++      battle.dealDamage(u, t, { amount: u.s.atk * sc, type: 'true', attackType: 'ADDITION', tags: procTags('pegasus') });
      });
    },
+   // 不退者之盾 / 浓缩嗅盐 share this key. hp_ratio 0 cancels the CC list whenever the carrier is alive. A second
 diff --git a/server/sim/content/kits/README.md b/server/sim/content/kits/README.md
 index 3d91f73e..f188d400 100644
 --- a/server/sim/content/kits/README.md
@@ -329,6 +494,36 @@ index 7c01c002..9e1c6fda 100644
        }),
        talents: [{ install(battle, unit) {
          unit.mem.swireAura = aura(battle, unit, {
+diff --git a/server/sim/content/kits/ops/chess_char_3_18-vulpis.js b/server/sim/content/kits/ops/chess_char_3_18-vulpis.js
+index 3fdfefd8..e10e4c59 100644
+--- a/server/sim/content/kits/ops/chess_char_3_18-vulpis.js
++++ b/server/sim/content/kits/ops/chess_char_3_18-vulpis.js
+@@ -5,6 +5,7 @@ import {
+   num, defOf, talentBb, traitBb, altSkills, instantKindOf, alive, gridKeys, fx, copyGrid, enemiesOn, whileTrue,
+   isLeader,
+ } from '../shared/tier3.js';
++import { damageAttackType } from '../../../attack.js';
+ 
+ /** 忍冬 S3's 迷彩 (until her next cast): its own buff key, never merged with another unit status. */
+ const CAMOU_KEY = 'vulpis:camou';
+@@ -94,13 +95,16 @@ export default {
+           battle.on('damaged', (ctx) => {
+             const e = ctx.target;
+             if (busy || ctx.source !== unit || e.side !== 'enemy' || ctx.type === 'element' || ctx.dmg?.tags?.includes('vulpisHunt')) return;
++            // vulpis_t_1 filters incoming ADDITION (upstream 517917c2): a rider's hit of hers does not raise the bonus
++            if (damageAttackType(ctx.dmg) === 'ADDITION') return;
+             let t = marks.get(e.id);
+             // PRTS talent remarks: the first damage instance also receives the arts addition.
+             if (t == null) { t = battle.time; marks.set(e.id, t); }
+             if (battle.time - t <= num(t0.interval, 10) + 1e-9 && e.alive) {
+               busy = true;
+               // PRTS 备注 "伤害类型为法术附加伤害": tag addition (no 叙拉古 6 roll)
+-              try { battle.dealDamage(unit, e, { amount: unit.s.atk * num(t0.atk_scale), type: 'arts', canDodge: false, tags: ['talent', 'vulpisHunt', 'addition'] }); } finally { busy = false; }
++              // vulpis_t_1's AdvancedApplyDamage: MAGICAL, _attackType ADDITION, _applyWay NONE (upstream 517917c2)
++              try { battle.dealDamage(unit, e, { amount: unit.s.atk * num(t0.atk_scale), type: 'arts', canDodge: false, attackType: 'ADDITION', applyWay: 'NONE', tags: ['talent', 'vulpisHunt', 'addition'] }); } finally { busy = false; }
+             }
+           }, { owner: unit });
+           battle.on('kill', (ctx) => { if (ctx.killer === unit && unit.skill?.active) unit.mem.vulpisKill = true; }, { owner: unit });
 diff --git a/server/sim/content/kits/ops/chess_char_3_21-archet.js b/server/sim/content/kits/ops/chess_char_3_21-archet.js
 index 70a075eb..20473d6b 100644
 --- a/server/sim/content/kits/ops/chess_char_3_21-archet.js
@@ -834,6 +1029,23 @@ index 00000000..0b4edf3e
 +    };
 +  },
 +};
+diff --git a/server/sim/content/kits/ops/op-vvana.js b/server/sim/content/kits/ops/op-vvana.js
+index ef50ccbb..c91fd759 100644
+--- a/server/sim/content/kits/ops/op-vvana.js
++++ b/server/sim/content/kits/ops/op-vvana.js
+@@ -268,7 +268,11 @@ export default {
+           battle.on('hit', (c) => {
+             const t = c.target;
+             if (c.source !== unit || !t || t.side !== 'enemy' || tagged(c.dmg, AFTD_TAG) || !hasHp(t) || !t.findBuff('burnBurst')) return;
+-            battle.dealDamage(unit, t, { amount: unit.s.atk * er, type: 'elemental', element: 'burn', canDodge: false, tags: [AFTD_TAG, 'dot'] });
++            // ADDITION (2026-12-11): the rider is an appended hit, so it feeds no output riders — 奥术's (arcaneRiderSkips) and
++            // 伊比利亚骨刺刀's skip ADDITION, as for 棘刺's LOR-X. Typed BUFF (the 'dot' tag) it fed both: AFT-D on their hits, they
++            // on its, a loop to the hook-depth cap in one tick (骨刺刀) or one more pair every tick (奥术, deferred) — solo
++            // leaders of 4–7 M HP fell in under a second
++            battle.dealDamage(unit, t, { amount: unit.s.atk * er, type: 'elemental', element: 'burn', canDodge: false, attackType: 'ADDITION', applyWay: 'NONE', tags: [AFTD_TAG, 'addition'] });   // as upstream febfd553 (#1063): not a 'dot'
+           }, { owner: unit, priority: OUTPUT_PRIORITY });
+         }
+         // AFT-Y: 自身阻挡的敌人受到10%的法术脆弱效果
 diff --git a/server/sim/content/kits/ops/ver-bdhkgt.js b/server/sim/content/kits/ops/ver-bdhkgt.js
 new file mode 100644
 index 00000000..0b8fd3ad

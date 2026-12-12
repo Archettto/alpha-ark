@@ -108,6 +108,13 @@ impl Battle {
         let mut dealt = jsmath::max(0.0, before - self.pool_hp());
         if !dealt.is_finite() { dealt = 0.0; }
         if pid.is_some() { if let Some(pp) = self.pp(pid.as_deref()) { pp.boss_damage += dealt; } }
+        if dealt > 0.0 { if let Some(c) = credit {
+            let t = self.time;
+            match self.leader_tally.iter_mut().find(|x| x.0 == c) {
+                Some(x) => { x.1 += dealt; x.2 += 1; if x.3 == t { x.4 += 1; } else { x.3 = t; x.4 = 1; } if x.4 > x.5 { x.5 = x.4; } }
+                None => self.leader_tally.push((c, dealt, 1, t, 1, 1)),
+            }
+        } }
         self.sync_boss_hp(target);
         dealt
     }

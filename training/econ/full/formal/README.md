@@ -20,6 +20,7 @@
 ```
 
 - 输出：`<输出目录>/{A,B,C}/run`（SH_LITE：games.json + 小数组）、`<输出目录>/{A,B,C}.json`（formal_stats.py）、`meta.json`（设置与每组用时）；输出目录默认 `runs/formal/<标签>/`（`FORMAL_OUT` 可改）。`RUNS="C"` 只补跑一组，meta.json 保留其他组的用时。
+- `SH_DETAIL=1`（stronghold-rs 2026-12-11 起）：另写 `<组>/run/detail.jsonl`，每局一行（按种子顺序）：`{seed, hc, rounds:[…], br:[{hc, rounds}]}`；每个真实战斗回合记 LP、资金、等级、上场数/上限、场上干员（名字、是否金色、行、列、朝向、装备）、整备区、盟约（人数、档位、层数）、本回合的操作（买/卖/升级/上下场/选牌/装备）、战后 LP 与层数，领袖战另记胜负、份额、用时；分支只保留隐藏核心那一回合。不改变对局（50 局开/关逐字节相同）。约 26 KB/局，gzip 后约 2.1 KB/局（每 1000 局约 2 MB）。
 - 用时：每组 1000 局用 10 个线程约 170 秒，三组约 8.5 分钟。
 - 环境程序要有 SH_CORE_CHOICE / SH_CORE_BAN_W / SH_HC_BRANCH / SH_LITE / ECON_NO_ITEM_SELL / ECON_OFFER_WAIT（stronghold-rs ≥ a7a534b）。
 - 2026-12-07 起默认 `ECON_NO_ITEM_SELL=1`：去掉「卖装备」这个游戏不允许的空操作（模型曾拿它当结束回合用）。第 9、39 轮的报告是在旧候选集下测的，要和它们严格对比时加 `ECON_NO_ITEM_SELL=0`。

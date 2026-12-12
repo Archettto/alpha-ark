@@ -39,8 +39,6 @@ English summary: [below](#english).
 
 **战斗 bug 修复**
 
-- **遥 S2「幽隙栖萤」**：自身回血不再触发"治疗 → 伤害 → 吸血"的连锁。原来汲取者之喙 / 之镰的吸血会被反复结算。
-- **规程「天马之耀」**：附加攻击不再追加真实伤害，和盟约的天马、伊比利亚骨刺刀一致。原来它和【奥术】的追加攻击会互相触发，直到触发深度上限才停下。
 - **空弦 S2「箭矢·追猎」**：箭矢伤害按释放技能时缓存的攻击力结算（PRTS 备注：弹射弹道始终采用缓存攻击力），不再吃"空中"的 ×1.1，也不再触发伤害来源计算。
 
 **新增内容**
@@ -49,6 +47,7 @@ English summary: [below](#english).
 - **狂躁元素损伤**（镜匠需要）：按 PRTS 记载的官方数值实现。
 - **莫菲丝的自选技能组**：特质、两个天赋、三个技能和召唤物。
 - **回归测试**：V3_1_1 的 256 个场景，包括 14 局机器人对局。
+- **实机敌人强度开关**（`SH_ENEMY_BUFFS`）：复刻版服务器也支持同一个开关，用来和引擎逐局对照。
 
 ### 训练环境与复刻版默认规则的不同
 
@@ -94,15 +93,15 @@ English summary: [below](#english).
 
 ## 结果
 
-模型 v0.1.0（见 Releases）：经济模型加站位生成器。测试条件是单人难度 20（规程 20），实机敌人强度，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。标准误约 0.2 个点。
+模型 v0.2.0（见 Releases）：经济模型加站位生成器。测试条件是单人难度 20（规程 20），实机敌人强度，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。标准误约 0.2 个点。
 
 | 指标 | 结果 |
 |---|---|
-| 6 个隐藏核心的平均通过率（全部对局） | 95.1% |
-| 突袭前阵亡 | 2.1% |
-| 突袭通过 | 97.5% |
-| 打到隐藏核心后，6 个全清 | 91.4% |
-| 茧（最难的隐藏核心），打到后 | 92.2% |
+| 6 个隐藏核心的平均通过率（全部对局） | 95.2% |
+| 突袭前阵亡 | 1.9% |
+| 突袭通过 | 97.8% |
+| 打到隐藏核心后，6 个全清 | 89.6% |
+| 茧（最难的隐藏核心），打到后 | 90.7% |
 
 正式测试的完整规则见 [`training/econ/full/formal/README.md`](training/econ/full/formal/README.md)。
 
@@ -119,8 +118,8 @@ English summary: [below](#english).
 ```bash
 scripts/fetch_upstream.sh                  # 上游复刻版 → third_party/，并打上 data/ 里的补丁
 (cd engine && cargo build --release --bin sh_env)
-# 从 Releases 下载 econ-v0.1.0、econ-v0.1.0.json、placement-v0.1.0.genrs 到 models/
-RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.1.0 v0.1.0 10000   # 结果在 runs/formal/v0.1.0/
+# 从 Releases 下载 econ-v0.2.0、econ-v0.2.0.json、placement-v0.1.0.genrs 到 models/
+RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.2.0 v0.2.0 10000   # 结果在 runs/formal/v0.2.0/
 ```
 
 JS 参考环境（`training/econ/env.mjs`、`econ/full/env_full.mjs`、`engine/tools/jsref.mjs`）还依赖 [GarrisonFarm](https://github.com/UnknownGlyph/GarrisonFarm) 的 `garrison_sim`：它没有许可证文件，所以不随本仓库分发，用 `scripts/fetch_upstream.sh --garrisonfarm` 从原仓库拉取。`sh_env` 和正式测试不需要它。
@@ -146,9 +145,9 @@ by Hypergryph or Yostar; non-commercial use only.**
   full games per PPO iteration; reproducible game by game.
 - `training/`: the attention-based economy policy (PPO), the placement generator (imitation, then RL on real battles), the JS reference
   environment and the formal test protocol.
-- Results above: model v0.1.0 (release assets) on solo difficulty 20 (规程 20), 10,000 games, real-game enemy scaling
+- Results above: model v0.2.0 (release assets) on solo difficulty 20 (规程 20), 10,000 games, real-game enemy scaling
   (per-round HP / ATK multipliers in the table above). Skills are fixed by hand per operator; only the 复奏 strategy was trained.
-- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.1.0 release assets in `models/`, then
-  `RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.1.0 v0.1.0 10000`.
+- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.2.0 release assets in `models/`, then
+  `RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.2.0 v0.2.0 10000`.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its
   rights holders and is not covered by either licence.

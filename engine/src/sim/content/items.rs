@@ -472,7 +472,8 @@ fn install_item(b: &mut Battle, u: UId, id: &str, own: &mut Vec<String>, copy_se
                     let mut i = 0.0;
                     while i < hits && bt.units[t].alive {
                         let amt = bt.units[u].s().atk * sc;
-                        bt.deal_damage(Some(u), t, crate::sim::attack::DmgOpts { amount: amt, typ: "arts".into(), tags: vec!["item".into(), "item:bone".into()], ..Default::default() });
+                        // upstream 517917c2: MAGICAL, _attackType ADDITION, _applyWay ALL — 奥术 / 卡西米尔 / 追凶 / the knife skip it
+                        bt.deal_damage(Some(u), t, crate::sim::attack::DmgOpts { amount: amt, typ: "arts".into(), attack_type: Some("ADDITION".into()), apply_way: Some("ALL".into()), tags: vec!["item".into(), "item:bone".into()], ..Default::default() });
                         i += 1.0;
                     }
                 }));
@@ -552,7 +553,8 @@ fn install_item(b: &mut Battle, u: UId, id: &str, own: &mut Vec<String>, copy_se
                     // 977fc2a0: nor on an ADDITION hit (奥术's appended hit answered this proc and the two answered each other)
                     if c.info.as_ref().map(|d| { let d = d.borrow(); is_proc(&d) || d.attack_type == "ADDITION" }).unwrap_or(false) { return; }
                     let amt = bt.units[u].s().atk * sc;
-                    bt.deal_damage(Some(u), t, crate::sim::attack::DmgOpts { amount: amt, typ: "true".into(), tags: vec!["item".into(), "item:pegasus".into()], ..Default::default() });
+                    // the extra hit is ADDITION too (upstream b8a6347b): 奥术 / 卡西米尔 / 追凶 do not answer it
+                    bt.deal_damage(Some(u), t, crate::sim::attack::DmgOpts { amount: amt, typ: "true".into(), attack_type: Some("ADDITION".into()), tags: vec!["item".into(), "item:pegasus".into()], ..Default::default() });
                 }));
             }
             "act3autochess_equip_acarm145_ability" => { // 驱逐者防暴装备: in the skill a fresh stun / freeze / fear on an enemy of the range ⇒ prob: passed on

@@ -1084,6 +1084,8 @@ impl Nan0 for f64 { fn nan0(self) -> f64 { if self.is_nan() { 0.0 } else { self 
 
 /// the outcome of one live boss field: (victory, the player's perPlayer result, the battle's reason)
 pub struct FinalOut { pub victory: bool, pub pp: Value, pub reason: Option<String>, pub ticks: usize, pub spec: Value,
+    /// the field's battle seed and the leader-pool damage per unit [name, dealt, hits, most hits at one time] (SH_FASTBOSS)
+    pub bseed: u32, pub tally: Vec<Value>,
     /// the field's countdown (levelTime[round], else overtimeAfterReal) and combatTimeScale (the time bonus)
     pub lt: f64, pub scale: f64,
     /// the leader pool at the field's end: (hp, maxHp) (env_full ECON_REAL: the share of the pool depleted)
@@ -1186,7 +1188,9 @@ pub fn run_final(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mut f64) ->
     let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get("ai_0")).cloned().unwrap_or(Value::Null);
     let pool = (pool_hp(&b), b.shared_boss.as_ref().map(|p| p.max_hp()).unwrap_or(max_hp));
     if let Some(l) = lc { let ph = pool_hp(&b); crate::layercap::live_fight(&mut b, &l, steps, g, if hidden { "hidden" } else { "final" }, &pp, &json!({ "victory": ph <= 0.0, "share": jn(if pool.1 > 0.0 { 1.0 - ph / pool.1 } else { 0.0 }) })); }
-    FinalOut { victory: pool_hp(&b) <= 0.0, pp, reason: b.reason.clone(), ticks: steps, spec, pool, lt: start_real, scale }
+    let mut tl = b.leader_tally.clone(); tl.sort_by(|a, c| c.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let tally: Vec<Value> = tl.iter().map(|x| json!([b.units[x.0].name.clone(), jn(x.1.round()), x.2, x.5])).collect();
+    FinalOut { victory: pool_hp(&b) <= 0.0, pp, reason: b.reason.clone(), ticks: steps, spec, pool, lt: start_real, scale, bseed: seed, tally }
 }
 
 /// _finishFinal for the solo bot seat (after its field): stats, the boss bounties, onBattleResult, the team LP share;

@@ -79,18 +79,20 @@ pub struct GameOut {
     pub diy: Option<Value>,
     /// SH_HC_BRANCH: the Hidden Core branches (None: the game did not reach that round's start, or no branching)
     pub branches: Option<Branches>,
+    /// SH_DETAIL=1: the per-round records (round_detail + the fight's outcome) of the game's own path
+    pub detail: Vec<Value>,
 }
 /// SH_HC_BRANCH: the match copied at the Hidden Core round's start and played on against other hidden cores. `steps` holds the
 /// trunk (`trunk_n` steps), the game's own hidden core to the end (through `prim_n`), then each extra branch's steps.
 pub struct Branches { pub trunk_n: usize, pub prim_n: usize, pub hc0: String, pub w0: f64, pub extra: Vec<BranchOut> }
 /// one extra branch: its hidden core, weight, first step (index into GameOut.steps), steps and `real` record (the whole
 /// match's, as if this had been the game's hidden core)
-pub struct BranchOut { pub hc: String, pub w: f64, pub start: usize, pub n: usize, pub real: String }
+pub struct BranchOut { pub hc: String, pub w: f64, pub start: usize, pub n: usize, pub real: String, pub detail: Vec<Value> }
 /// the round loop's state at the Hidden Core round's start (SH_HC_BRANCH)
 struct Snap<'d> { g: Game<'d>, wrs: ImulLcg, rs: DoubleLcg, trnd_s: u32, lp_real: Vec<Vec<Value>>, fa_lp: Option<f64>, share_fa: Option<(f64, f64)>,
     share_hc: Option<f64>, tb_fa: Option<(f64, f64)>, tb_hc: Option<(f64, f64)>, l14: Option<Value>, st_fight: Vec<(i64, Value)>, picks: Vec<Value>,
     pick_ms: f64, probes: Vec<Value>, probe_ms: f64, scores: Vec<(i64, f64, f64, f64, f64)>, phi: f64, st: St, last_score: Option<ScoreOut>,
-    dec_n: usize, layout_n: usize, team_lp: f64, outcome: Option<(bool, bool, bool)> }
+    dec_n: usize, layout_n: usize, team_lp: f64, outcome: Option<(bool, bool, bool)>, det: Vec<Value> }
 thread_local! {
     /// the battle data of this thread (SH_SIMDATA, default scratch/simdata.json): the sim's defs are not Send
     static SIM: std::cell::RefCell<Option<std::rc::Rc<crate::teach::SimCtx>>> = const { std::cell::RefCell::new(None) };
@@ -263,6 +265,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     // ECON_REAL: [round, LP at prep start, shop level, fielded, deploy cap] per prep; LP at the end of the Final Assault prep;
     // the leader pool share depleted and the team LP when each boss field ends (the wrapped _finishFinal)
     let mut lp_real: Vec<Vec<Value>> = vec![];
+    let mut det: Vec<Value> = vec![]; let mut det_acts: Vec<Value> = vec![]; // SH_DETAIL
     let mut fa_lp: Option<f64> = None;
     let (mut share_fa, mut share_hc): (Option<(f64, f64)>, Option<f64>) = (None, None);
     // the time bonus's (sec, rem) per leader fight, set with its share (env_full's _finishFinal wrapper, W.realTime)
@@ -474,7 +477,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     let mut br_todo: Vec<(String, f64)> = vec![];
     let mut br_out: Vec<BranchOut> = vec![];
     let mut br_cur: Option<(String, f64, usize)> = None;   // the extra branch being played: (hidden core, weight, its first step)
-    let mut br_prim: Option<(Game<'d>, Vec<(i64, f64, f64, f64, f64)>, Option<String>, Option<f64>, usize)> = None;
+    let mut br_prim: Option<(Game<'d>, Vec<(i64, f64, f64, f64, f64)>, Option<String>, Option<f64>, usize, Vec<Value>)> = None;
     let (mut br_hc0, mut br_trunk_n) = (None::<(String, f64)>, 0usize);
     let mut r0 = 1;
     loop {
@@ -494,7 +497,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
                 br_trunk_n = steps.len();
                 snap = Some(Snap { g: g.clone(), wrs: wrs.clone(), rs: rs.clone(), trnd_s: trnd.s, lp_real: lp_real.clone(), fa_lp, share_fa, share_hc, tb_fa, tb_hc,
                     l14: l14.clone(), st_fight: st_fight.clone(), picks: picks.clone(), pick_ms, probes: probes.clone(), probe_ms, scores: scores.clone(), phi, st,
-                    last_score: last_score.clone(), dec_n, layout_n, team_lp, outcome });
+                    last_score: last_score.clone(), dec_n, layout_n, team_lp, outcome, det: det.clone() });
             }
         }
         // ---- ROUND_START
@@ -525,6 +528,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
                         match cands[a].act { Act::Card(i) => i, _ => available[0] }
                     };
                     let card = cards[pick].clone();
+                    if detail_on() { det_acts.push(json!(["card", card.get("id").cloned().unwrap_or(Value::Null)])); }
                     g.apply_card(&card);
                 }
             }
@@ -555,7 +559,9 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             let act = cands[k].act.clone();
             steps_n += 1; st.steps += 1;
             if act == Act::End { break; }
+            let ad = if detail_on() { act_detail(&g, &act) } else { None };
             let ok = g.apply_cand(&act);
+            if ok { if let Some(a) = ad { det_acts.push(a); } }
             if act == Act::SkipOffer || (!ok && phase == "offer") { if !g.offers.is_empty() { g.offers.remove(0); } }
             if ok {
                 match act { Act::Freeze => froze = true, Act::Field(u) => fielded.push(u), Act::Bench(u) => benched.push(u), Act::Link(s, _) => linked.push(s),
@@ -689,6 +695,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         let mut ev = Ev { round: Some(r), ..Default::default() };
         g.dispatch(Hook::PrepEnd, &mut ev);
         g.ps_end_prep();
+        if detail_on() && real { det.push(round_detail(&g, r, std::mem::take(&mut det_acts))); }
         if let Some(pre) = lc_pre { crate::layercap::live_push(json!({ "line": "prepEnd", "round": r, "before": pre, "after": crate::layercap::layers_of(&g) })); }
         // ECON_LINEUP14=1: real.lp's sixth column, the active bonds' layers the round's fight starts with (after onPrepEnd;
         // at the Final Assault the start of hidSum, which then adds the fight's layer gains (teach::finish_final); at the
@@ -725,7 +732,18 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
                 }
                 if hidden { share_hc.get_or_insert(sh); } else { share_fa.get_or_insert((sh, team_lp)); }
             }
+            if let Some((path, lim)) = fastboss_cfg().as_ref() {
+                let sec = out.ticks as f64 * crate::sim::TICK / out.scale;
+                if sec < *lim { fastboss_note(path, &g, seed, r, hidden, sec, out.victory, &out.tally, out.bseed, &out.spec); }
+            }
             let eligible = crate::teach::finish_final(&mut g, sim, hidden, &out, team_lp);
+            if detail_on() && real { if let Some(o) = det.last_mut().and_then(|v| v.as_object_mut()) { if o.get("r") == Some(&json!(r)) {
+                let (hp, mx) = out.pool;
+                let share = if mx > 0.0 { crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - hp / mx)) } else { 0.0 };
+                let sec = out.ticks as f64 * crate::sim::TICK / out.scale;
+                o.insert("fight".into(), json!({ "win": out.victory, "share": crate::teach::jn(crate::jsmath::fixed_num(share, 4)), "sec": crate::teach::jn(crate::jsmath::fixed_num(sec, 2)) }));
+                o.insert("lpAfter".into(), crate::teach::jn(g.lp)); o.insert("layersAfter".into(), crate::teach::jn(active_layers(&g)));
+            } } }
             if hidden { outcome = Some((true, true, out.victory)); break; }
             if !eligible { outcome = Some((out.victory, false, false)); break; }
             continue;
@@ -743,6 +761,9 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             // BOND_LAYER_CAP's room, onBattleResult)
             let lc_pre = if crate::layercap::live_on() { Some(crate::layercap::layers_of(&g)) } else { None };
             crate::teach::settle_normal(&mut g, &pp);
+            if detail_on() { if let Some(o) = det.last_mut().and_then(|v| v.as_object_mut()) { if o.get("r") == Some(&json!(r)) {
+                o.insert("lpAfter".into(), crate::teach::jn(g.lp)); o.insert("layersAfter".into(), crate::teach::jn(active_layers(&g)));
+            } } }
             if let Some(pre) = lc_pre { crate::layercap::live_push(json!({ "line": "settle", "round": r, "before": pre, "after": crate::layercap::layers_of(&g), "battle": pp.get("layerGains").cloned().unwrap_or(Value::Null) })); }
             if !g.alive { outcome = Some((false, false, false)); break; }
             continue;
@@ -814,22 +835,23 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     // SH_HC_BRANCH: the branch that just ended, then the next one from the kept state, or the game's own outcome back
     if snap.is_none() { break; }
     match br_cur.take() {
-        None => br_prim = Some((g.clone(), scores.clone(), real_json.clone(), r_real, steps.len())),
-        Some((hc, w, s0)) => br_out.push(BranchOut { hc, w, start: s0, n: steps.len() - s0, real: real_json.clone().unwrap_or_else(|| "null".into()) }),
+        None => br_prim = Some((g.clone(), scores.clone(), real_json.clone(), r_real, steps.len(), std::mem::take(&mut det))),
+        Some((hc, w, s0)) => { let hr = d.hidden_round().unwrap_or(i64::MAX); br_out.push(BranchOut { hc, w, start: s0, n: steps.len() - s0, real: real_json.clone().unwrap_or_else(|| "null".into()),
+            detail: det.iter().filter(|v| v.get("r").and_then(|x| x.as_i64()).unwrap_or(0) >= hr).cloned().collect() }) }
     }
     if let Some((hc, w)) = br_todo.pop() {
         let sn = snap.as_ref().unwrap();
         g = sn.g.clone(); wrs = sn.wrs.clone(); rs = sn.rs.clone(); trnd.s = sn.trnd_s; lp_real = sn.lp_real.clone(); fa_lp = sn.fa_lp; share_fa = sn.share_fa;
         share_hc = sn.share_hc; tb_fa = sn.tb_fa; tb_hc = sn.tb_hc; l14 = sn.l14.clone(); st_fight = sn.st_fight.clone(); picks = sn.picks.clone(); pick_ms = sn.pick_ms;
         probes = sn.probes.clone(); probe_ms = sn.probe_ms; scores = sn.scores.clone(); phi = sn.phi; st = sn.st; last_score = sn.last_score.clone(); dec_n = sn.dec_n;
-        layout_n = sn.layout_n; team_lp = sn.team_lp; outcome = sn.outcome;
+        layout_n = sn.layout_n; team_lp = sn.team_lp; outcome = sn.outcome; det = sn.det.clone(); det_acts.clear();
         g.setup.hidden_boss_id = Some(hc.clone());
         br_cur = Some((hc, w, steps.len()));
         r0 = d.hidden_round().unwrap();
         continue;
     }
-    let (pg, ps, pr, prr, _) = br_prim.take().unwrap();
-    g = pg; scores = ps; real_json = pr; r_real = prr;
+    let (pg, ps, pr, prr, _, pdet) = br_prim.take().unwrap();
+    g = pg; scores = ps; real_json = pr; r_real = prr; det = pdet;
     break;
     }
     let branches = match (snap.is_some(), br_hc0) {
@@ -850,7 +872,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         o.insert("stock".into(), g.diy_stock_json());
         Value::Object(o)
     });
-    GameOut { seed, hard_ban, rounds: g.round, scores, err, bounty: g.econ_bounty, steps, trace: tr, obs_dim, pdata, lp_track, teach, fin: fin_json, score_cut, real: real_json, r_real, diy, band: g.band_id.clone().unwrap_or_default(), branches }
+    GameOut { seed, hard_ban, rounds: g.round, scores, err, bounty: g.econ_bounty, steps, trace: tr, obs_dim, pdata, lp_track, teach, fin: fin_json, score_cut, real: real_json, r_real, diy, band: g.band_id.clone().unwrap_or_default(), branches, detail: det }
 }
 
 fn enemies_now(g: &Game) -> f64 { match (&g.wave, &g.boss_wave) { (Some(w), _) => w.enemies(), (None, Some(b)) => b.enemies(), _ => 0.0 } }
@@ -918,6 +940,78 @@ fn lineup_json(g: &Game) -> Value {
     let board: Vec<Value> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| json!([d.ch(x.1.id).id, x.1.items.iter().map(|i| json!(d.it(i.id).id)).collect::<Vec<_>>()])).collect();
     json!({ "bonds": bonds, "board": board })
 }
+
+/// SH_DETAIL=1 (2026-12-11, for test analysis: each round's lineup, items, placement, layers and purchases): the per-round
+/// records of every game go to <out>/detail.jsonl (sh_env), one line per game, with each Hidden Core branch's own last round.
+/// Recording only reads the match: games are identical with or without it.
+/// SH_FASTBOSS=<file> (2026-12-11, after the 薇薇安娜 AFT-D loop): every Final
+/// Assault / Hidden Core fight (the HC branches too) that ends within SH_FASTBOSS_SEC (default 3) game seconds appends one JSON
+/// line to that file — seed, round, leader, seconds, cleared, the board's operators with their items. Only writes; games unchanged.
+fn fastboss_cfg() -> &'static Option<(String, f64)> {
+    static C: std::sync::OnceLock<Option<(String, f64)>> = std::sync::OnceLock::new();
+    C.get_or_init(|| {
+        let p = std::env::var("SH_FASTBOSS").ok().filter(|s| !s.is_empty())?;
+        let lim = std::env::var("SH_FASTBOSS_SEC").ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(3.0);
+        Some((p, lim))
+    })
+}
+fn fastboss_note(path: &str, g: &Game, seed: u32, r: i64, hidden: bool, sec: f64, win: bool, tally: &[Value], bseed: u32, spec: &Value) {
+    use std::io::Write;
+    let d = g.d;
+    let board: Vec<Value> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess)
+        .map(|(_, p)| json!([piece_name(d, p.kind, p.id), p.items.iter().map(|i| d.it(i.id).id.clone()).collect::<Vec<_>>()])).collect();
+    let boss = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() };
+    // tally: the leader-pool damage per unit [name, dealt, hits, most hits at one time] (a loop shows as thousands at one time);
+    // spec + bseed: the field as fought, to replay it (sim spec, e.g. the remake's createBattleFromSpec with a damage trace)
+    let line = json!({ "seed": seed, "r": r, "hidden": hidden, "boss": boss, "sec": crate::teach::jn(crate::jsmath::fixed_num(sec, 2)), "win": win, "board": board,
+        "tally": tally, "bseed": bseed, "spec": spec }).to_string() + "\n";
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) { let _ = f.write_all(line.as_bytes()); }
+}
+
+pub fn detail_on() -> bool {
+    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var("SH_DETAIL").map(|v| v == "1").unwrap_or(false))
+}
+fn piece_name(d: &crate::data::Data, kind: Kind, id: u16) -> String {
+    match kind { Kind::Chess => d.ch(id).id.clone(), Kind::Item => d.it(id).id.clone(), Kind::Token => d.token_ids.get(id as usize).cloned().unwrap_or_default() }
+}
+/// one action of the prep as [kind, the piece / slot it names …] (the names read before the action is applied)
+fn act_detail(g: &Game, act: &Act) -> Option<Value> {
+    let d = g.d;
+    let pn = |u: u32| g.piece(u).map(|p| piece_name(d, p.kind, p.id));
+    Some(match act {
+        Act::End => return None,
+        Act::Buy(i) => json!(["buy", g.shop.slots.get(*i).and_then(|s| s.as_ref()).map(|s| piece_name(d, s.kind, s.id))]),
+        Act::Offer(i) => json!(["offer", g.offers.first().and_then(|o| o.slots.get(*i)).map(|s| piece_name(d, s.kind, s.id))]),
+        Act::Sell(u) => json!(["sell", pn(*u)]),
+        Act::Field(u) => json!(["field", pn(*u)]),
+        Act::Bench(u) => json!(["bench", pn(*u)]),
+        Act::Equip(a, b) => json!(["equip", pn(*a), pn(*b)]),
+        Act::Link(a, b) => json!(["link", pn(*a), pn(*b)]),
+        a => json!([a.kind()]),
+    })
+}
+/// a round as its fight starts (after the prep end): LP, funds, shop level, the board (operator, golden, row, column, facing,
+/// items), the 整备区, the bonds (count, tier, layers; active or with layers) and the prep's actions
+fn round_detail(g: &Game, r: i64, acts: Vec<Value>) -> Value {
+    let d = g.d;
+    let items = |p: &Piece| p.items.iter().map(|i| json!(d.it(i.id).id)).collect::<Vec<_>>();
+    let board: Vec<Value> = g.board.v.iter().filter(|x| x.1.kind != Kind::Item).map(|(k, p)| {
+        let golden = p.kind == Kind::Chess && d.ch(p.id).is_golden;
+        json!([piece_name(d, p.kind, p.id), if golden { 1 } else { 0 }, k.0, k.1, p.dir.map(|x| x.as_str()), items(p)])
+    }).collect();
+    let hand: Vec<Value> = g.hand.iter().flatten().map(|p| {
+        let golden = p.kind == Kind::Chess && d.ch(p.id).is_golden;
+        json!([piece_name(d, p.kind, p.id), if golden { 1 } else { 0 }, items(p)])
+    }).collect();
+    let mut bonds = serde_json::Map::new();
+    for (i, b) in g.bonds.iter().enumerate() {
+        if let Some(s) = b { if s.active || (s.layers != 0.0 && !s.layers.is_nan()) { bonds.insert(d.bond(i as crate::data::BId).id.clone(), json!([crate::teach::jn(s.count), s.tier, crate::teach::jn(s.layers)])); } }
+    }
+    json!({ "r": r, "lp": crate::teach::jn(g.lp), "funds": crate::teach::jn(g.funds), "lvl": g.shop.level, "deploy": [g.deploy_count(), g.deploy_cap()],
+            "board": board, "hand": hand, "bonds": bonds, "acts": acts })
+}
+fn active_layers(g: &Game) -> f64 { g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum() }
 
 /// ECON_LAYOUT14=1 (with ECON_LINEUP14=1; real battles): real.st14 / real.st15, the leader fights' layouts (env_full has none)
 fn layout14_on() -> bool {

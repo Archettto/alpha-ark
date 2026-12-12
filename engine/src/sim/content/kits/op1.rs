@@ -243,7 +243,9 @@ pub fn vvana(b: &mut Battle, u: UId) -> Kit {
                     let t = match c.target { Some(t) => t, None => return };
                     if c.source != Some(unit) || b2.units[t].side != Side::Enemy || c.info.as_ref().map(|d| tagged(&d.borrow(), AFTD_TAG)).unwrap_or(false) || !has_hp(b2, t) || b2.units[t].find_buff("burnBurst").is_none() { return; }
                     let atk = b2.units[unit].s().atk;
-                    b2.deal_damage(Some(unit), t, DmgOpts { amount: atk * er, typ: "elemental".into(), element: Some("burn".into()), can_dodge: Some(false), tags: vec![AFTD_TAG.into(), "dot".into()], ..Default::default() });
+                    // ADDITION (2026-12-11, op-vvana.js): an appended hit feeds no output riders (奥术, 伊比利亚骨刺刀 skip ADDITION);
+                    // typed BUFF it fed both in a loop and solo leaders fell in under a second
+                    b2.deal_damage(Some(unit), t, DmgOpts { amount: atk * er, typ: "elemental".into(), element: Some("burn".into()), can_dodge: Some(false), attack_type: Some("ADDITION".into()), apply_way: Some("NONE".into()), tags: vec![AFTD_TAG.into(), "addition".into()], ..Default::default() }); // upstream febfd553: not a dot
                 }), 50.0, Owner::Unit(unit), false);
             }
             if fragile > 0.0 {
