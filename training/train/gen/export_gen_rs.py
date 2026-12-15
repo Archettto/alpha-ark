@@ -11,7 +11,12 @@ export  one binary file: the checkpoint's weights (float32; the id embedding wid
         tables (SH_TABLES) — so sh_env builds the same inputs from the same state (teacher2 stateOf / teach.rs state_of).
         Format: b'SHGENRS1', u64 LE header length, the header (UTF-8 JSON: cfg, tensors [[name, shape, offset]], tab), then
         the float32 data (LE; offsets in floats). The tables depend on ECON_VERSION / SP_REPO / SH_TABLES: export with the
-        environment the servers would run with.
+        environment the servers would run with. Terrain (2026-12-15): tab.terrain = train/terrain.py's table (ids, the stage
+        names of its rows = stages_idx, per stage [[board index, id], …]); a checkpoint from before it is exported with the
+        zero teremb tensor online.load_gen adds (the same layouts); sh_env adds the terrain embedding when the tensor is there.
+        A bundle whose terrain weights are not all zero starts with b'SHGENRS2' instead, so an sh_env from before the terrain
+        input (which would ignore them and decode other layouts than this generator) refuses it; one with zero terrain
+        weights keeps b'SHGENRS1' (any sh_env decodes the same layouts from it).
 ref     serve_gen.py's own responses to recorded requests (serve_gen.py --dump): its process() run in this process on one
         request at a time (as --max-batch 1), mode b and / or mode a with K samples and "plans" (the battle search's
         request) → one JSON line per request {i, b: response, a: response}; plus, with --feats, the generator inputs and the
@@ -53,6 +58,7 @@ def export(ckpt, out):
     tab_chess = {cid: dict(place=r.get('place', 'all'), tokens=sorted(O.CHESS_TOKENS.get(cid, ())), owner=[list(g) for g in O.OWNER_GRID.get(cid, [])])
                  for cid, r in O.TAB['chess'].items()}
     stages = {sid: {k: [[int(t[0]), int(t[1])] for t in v] for k, v in (st.get('groundPaths') or {}).items()} for sid, st in Fe.stages.items()}
+    import terrain as TR
     tab = dict(version=Fe.version.VERSION, T=C.T, NR=C.NR, NC=C.NC,
                bond=list(Fe.BOND), ngk=len(Fe.GKEYS), basei={k: int(v) for k, v in Fe.BASEI.items()},
                eki={k: int(v) for k, v in Fe.EKI.items()}, ne=len(Fe.EKEYS), stages_idx=list(Fe.STAGES), bosses=list(Fe.bosses_list),
@@ -60,13 +66,15 @@ def export(ckpt, out):
                tab_tokens={k: v.get('place', 'all') for k, v in O.TAB['tokens'].items()},
                tok_inside=sorted(O.TOK_INSIDE), tok_outside=sorted(O.TOK_OUTSIDE), adj_token=O.ADJ_TOKEN,
                log1p=[float(x) for x in np.log1p(np.arange(4097, dtype=np.float32))],   # numpy's float32 log1p of the enemy counts
+               terrain=TR.export_field(),
                src=dict(ckpt=os.path.abspath(ckpt), stage=ck.get('stage'), epoch=ck.get('epoch'), tables=O._tables_path()))
     assert cfg['FS'] == 8 + len(Fe.BOND) + len(Fe.GKEYS) and cfg['FG'] == 8 + 3 * len(Fe.BOND) and cfg['FE'] == len(Fe.EKEYS), cfg
     head = json.dumps(dict(cfg=cfg, tensors=tensors, tab=tab), ensure_ascii=False).encode()
+    magic = b'SHGENRS2' if 'teremb.weight' in sd and bool(sd['teremb.weight'].any()) else b'SHGENRS1'
     with open(out, 'wb') as f:
-        f.write(b'SHGENRS1'); f.write(struct.pack('<Q', len(head))); f.write(head)
+        f.write(magic); f.write(struct.pack('<Q', len(head))); f.write(head)
         for b in blobs: f.write(b)
-    print(f'{out}: {off} floats, header {len(head)} bytes, cfg {cfg}, version {tab["version"]}, tables {tab["src"]["tables"]}')
+    print(f'{out} ({magic.decode()}): {off} floats, header {len(head)} bytes, cfg {cfg}, version {tab["version"]}, tables {tab["src"]["tables"]}')
 
 
 def ref(ckpt, reqf, out, modes, K, n, feats):

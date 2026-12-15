@@ -33,6 +33,41 @@ export ECON_DIY_TIERS=${ECON_DIY_TIERS-5}
 # seat makes room, as in the game, instead of being dropped (~2 % of games lost a tier-5/6 reward). On by default since T4
 # resumes with it; ECON_OFFER_WAIT=0 gives the earlier behaviour (reports up to T4 i197). Older binaries ignore it.
 export ECON_OFFER_WAIT=${ECON_OFFER_WAIT:-1}
+# SH_ITEM_ROW=1 (2026-12-12, stronghold-rs ≥ d0f7831): items equip only from the
+# 整备区 and the 5-slot equipment row, as the real game (not from the overflow queue past it). On by default since T5 trains with it
+# (from iteration ~976); =0 gives the earlier rule (reports up to T5 i969). ECON_ITEM_DESTROY=1 adds 销毁 as a candidate; it was
+# turned off again the same evening, so it is off unless set. Older binaries ignore both.
+export SH_ITEM_ROW=${SH_ITEM_ROW:-1} ECON_ITEM_DESTROY=${ECON_ITEM_DESTROY:-0}
+# ECON_GEN_SCORER=<export_scorer_rs.py bundle> (2026-12-13, stronghold-rs ≥ 965d3e1): a scorer trained on the
+# ECON_GEN_LABEL candidates picks each normal round's layout among the generator's proposals (leader rounds keep the greedy);
+# off unless set, and recorded in meta.json (scorer, scorer_k); ECON_GEN_RS_NORMAL likewise.
+# ECON_OFFER_FEAT=1 + ECON_MERGE_FEAT=1 (2026-12-13, stronghold-rs ≥ 2473f42): the inputs
+# T5 trains with from iteration 1022 (a waiting offer's contents; where a 拟态物质 completes a merge). On by default. A net from
+# before i1022 has untrained weights on those columns: zero them first (attn/zero_inputs.py <net> <out>; its games are then the
+# same with the inputs on or off) or run with both =0. SH_ITEM_W (more 拟态物质) is training-only and never set here.
+export ECON_OFFER_FEAT=${ECON_OFFER_FEAT:-1} ECON_MERGE_FEAT=${ECON_MERGE_FEAT:-1}
+unset SH_ITEM_W
+# SH_COCOON_FIX=1 + SH_NO_AUTOSELL=1 (2026-12-13, stronghold-rs ≥ cf68978 / 42e0f65): 假想敌·茧's dodge only the first
+# time its HP falls below each threshold (upstream #1094; before, the dodge never ended once below 75 %: T5 i1099 A +1.2 / B +5.9
+# six-core with the fix), and no automatic sale of the weakest 整备区 piece when the 整备区 is full at the prep end (the real game
+# has no such rule). On by default from T5 i1199's re-test on; =0 gives the earlier rules (reports up to T5 i1199).
+export SH_COCOON_FIX=${SH_COCOON_FIX:-1} SH_NO_AUTOSELL=${SH_NO_AUTOSELL:-1}
+# SH_DEV_FIXES=all (2026-12-14, stronghold-rs ≥ e89f6ba): every upstream port of the 12-13 audit
+# (28 fixes; move speed stays ×1.3, which is not a SH_DEV_FIXES item). Set SH_DEV_FIXES= (empty) for the old engine behaviour.
+export SH_DEV_FIXES=${SH_DEV_FIXES-all}
+# SH_OFFER_LOCK=1 + SH_LIVE_LAYERS=all (2026-12-14, a step-by-step comparison with official-game matches, to align the training
+# env with the real game; stronghold-rs ≥ 10fa2c7): a reward offer waiting for room keeps the shop bar (no buy / refresh / level /
+# freeze), and 维娜·维多利亚's distinct-tier count + the real order of 休整期结束时 traits (checked on 3343 real prep steps). =0 /
+# empty: before.
+export SH_OFFER_LOCK=${SH_OFFER_LOCK-1} SH_LIVE_LAYERS=${SH_LIVE_LAYERS-all}
+# SH_REAL_FIXES=all (2026-12-15, after a check of the remake's leader kits against the game data; stronghold-rs ≥ 2f522a3): 鳍 storm /
+# chain decay / charge reset, 矩兽 【非命】 block + no cut on true damage, 胄 shell zone, summons scaled by their own key — the
+# training rules from T5 i1326 on. SH_REAL_FIXES= (empty) for the earlier engine behaviour.
+export SH_REAL_FIXES=${SH_REAL_FIXES-all}
+# SH_MAP_FEAT=1 (2026-12-15; stronghold-rs ≥ map-tok): the map inputs (the stage, its special tiles: attn/DESIGN.md). Off unless set:
+# on for a net trained with it (T5 after its resume with the switch); a net from before has untrained weights on unit columns
+# 23–31 (attn/zero_inputs.py <net> <out> fproj:55,56,57,58,59,60,61,62,63 makes its games the same with the switch on or off).
+# Recorded in meta.json (map_feat).
 # SH_ENEMY_BUFFS (2026-12-09, stronghold-rs ≥ the commit that added it): the official game's 规程20 enemy buffs
 # per round (econ/full/enemy_buffs_single20.json), not the remake's weaker table. On by default
 # since T5 trains with it; SH_ENEMY_BUFFS= (empty) gives the remake's table (reports up to T4 i349 / T4h i349).
@@ -64,7 +99,7 @@ $PYS - "$OUT/meta.json" <<PYEOF
 import json, os, sys
 p = sys.argv[1]; m = json.load(open(p)) if os.path.exists(p) else {}
 sec = m.get('sec', {}); sec.update({${SECS}"stats": $SEC_STATS}); sec['total'] = sum(v for k, v in sec.items() if k in ('A', 'B', 'C', 'stats'))
-m.update({"tag": "$TAG", "where": "$WHERE", "host": "$(hostname -s)", "net": "$NET", "games": $GAMES, "jobs": $JOBS, "bin": "$SH_BIN", "gen": "$GENRS", "enemy_buffs": "${SH_ENEMY_BUFFS}", "infer_sock": "${ECON_INFER_SOCK:-}", "gen_search": "${ECON_GEN_SEARCH:-}", "gen_search_diy": "${ECON_GEN_SEARCH_DIY:-}", "diy_tiers": "${ECON_DIY_TIERS:-}", "rl": "$CODE", "date": "$(date '+%F %T')", "sec": sec})
+m.update({"tag": "$TAG", "where": "$WHERE", "host": "$(hostname -s)", "net": "$NET", "games": $GAMES, "jobs": $JOBS, "bin": "$SH_BIN", "gen": "$GENRS", "gen_normal": "${ECON_GEN_RS_NORMAL:-}", "scorer": "${ECON_GEN_SCORER:-}", "cocoon_fix": "${SH_COCOON_FIX:-}", "no_autosell": "${SH_NO_AUTOSELL:-}", "dev_fixes": "${SH_DEV_FIXES:-}", "offer_lock": "${SH_OFFER_LOCK:-}", "live_layers": "${SH_LIVE_LAYERS:-}", "hc_branch": "${SH_HC_BRANCH:-}", "scorer_k": "${ECON_GEN_SCORER_K:-}", "enemy_buffs": "${SH_ENEMY_BUFFS}", "infer_sock": "${ECON_INFER_SOCK:-}", "gen_search": "${ECON_GEN_SEARCH:-}", "gen_search_diy": "${ECON_GEN_SEARCH_DIY:-}", "diy_tiers": "${ECON_DIY_TIERS:-}", "item_row": "${SH_ITEM_ROW:-}", "item_destroy": "${ECON_ITEM_DESTROY:-}", "offer_feat": "${ECON_OFFER_FEAT:-}", "merge_feat": "${ECON_MERGE_FEAT:-}", "map_feat": "${SH_MAP_FEAT:-}", "real_fixes": "${SH_REAL_FIXES:-}", "rl": "$CODE", "date": "$(date '+%F %T')", "sec": sec})
 m.setdefault('runs', {}).update({k: "$(date '+%F %T')" for k in "$RUNS".split()})
 json.dump(m, open(p, 'w'), ensure_ascii=False); print(json.dumps(m, ensure_ascii=False))
 PYEOF

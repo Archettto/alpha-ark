@@ -13,6 +13,14 @@
 //! Not ported: serve_gen's v5r rating — mode b's vStart / vPick / gain come back null (real.picks' gain column), and mode a
 //! without "plans" (the v5r pick) still needs a server.
 //!
+//! Terrain (2026-12-15, stronghold-rl train/terrain.py): a bundle with the tensor `teremb.weight` [tile-type ids, d] adds the
+//! embedding of each deploy tile's type (special floor — mire, infection, speedup, duelGrass, … —, else blower airflow, else
+//! road / low ground enemies do not walk on / high) to its tile token (after tile_in, as model.forward) — the generator — and of each piece's
+//! cell to its token (after tok, as scorer_ref.Scorer) — the scorer. The type of a cell comes from the bundle's own table
+//! (`terrain`: id names, stage names, per stage [[board index, id], …]), the stage by the state's name (an unknown stage: the
+//! first row, as features.STI.get(stage, 0)). A bundle without the tensor (every export before it) runs as before. A bundle
+//! with non-zero terrain weights starts with SHGENRS2 / SHSCORE2 (a binary from before refuses it rather than ignore them).
+//!
 //! Numerics: float32 as torch on the CPU. Matrix products sum over the inner dimension in order with fused multiply-adds
 //! from zero and add the bias last (an sgemm micro-kernel's order), identically on every instruction set (scalar, AVX2,
 //! AVX-512, NEON) and whatever the batch, so a layout does not depend on the node; the attention softmax sums in f64 (torch's
@@ -74,6 +82,8 @@ struct Net {
     idemb: Vec<f32>, kemb: Vec<f32>, remb: Vec<f32>, cemb: Vec<f32>, demb: Vec<f32>, clsemb: Vec<f32>, pclsemb: Vec<f32>, semb: Vec<f32>, bemb: Vec<f32>, typ: Vec<f32>,
     piece_in: (Lin, Lin), tile_in: (Lin, Lin), glob_in: (Lin, Lin), layers: Vec<Layer>, norm: Ln, piece_head: (Lin, Lin),
     pu: Lin, tv: Lin, gg: Lin, dd: Vec<f32>, fr: Lin, bh: Lin, gc: Lin, ph_ln: Ln, ph2: Lin, ph4: Lin,
+    /// the terrain embedding [ids][d] (None: a bundle from before the terrain input)
+    teremb: Option<Vec<f32>>,
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -86,6 +96,23 @@ struct Tab {
     sti: HashMap<String, usize>, bosses: Vec<String>, chess: HashMap<String, ChessRec>, stages: HashMap<String, HashMap<String, Vec<(i32, i32)>>>,
     tab_chess: HashMap<String, TabChess>, tab_tokens: HashMap<String, String>, tok_inside: HashSet<String>, tok_outside: HashSet<String>, adj_token: String,
     log1p: Vec<f32>,
+    /// terrain id of every board cell (G + 1: the last = off the board) per stage index (the rows of `sti`)
+    terrain: Vec<Vec<u8>>,
+}
+
+/// an export's `terrain` field (train/terrain.py export_field) → (stage names, per stage the terrain id of each board cell + an
+/// off-board 0); None when the field is missing
+fn terrain_field(v: &Value) -> Option<(Vec<String>, Vec<Vec<u8>>)> {
+    let names = strs(v.get("stages")?);
+    let cells = v.get("cells")?.as_array()?;
+    let mut rows = vec![vec![0u8; G + 1]; names.len()];
+    for (i, row) in rows.iter_mut().enumerate() {
+        for e in cells.get(i).and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+            let (j, id) = (e[0].as_u64()? as usize, e[1].as_u64()? as u8);
+            if j < G { row[j] = id; }
+        }
+    }
+    Some((names, rows))
 }
 
 pub struct GenRs { net: Net, tab: Tab, pub path: String, pub version: String, isa: IsaKind }
@@ -99,7 +126,8 @@ impl GenRs {
     /// read an export_gen_rs.py bundle
     pub fn load(path: &str) -> Result<GenRs, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("ECON_GEN_RS {}: {}", path, e))?;
-        if bytes.len() < 16 || &bytes[..8] != b"SHGENRS1" { return Err(format!("ECON_GEN_RS {}: not an export_gen_rs.py bundle", path)); }
+        // SHGENRS2: the same format with trained terrain weights (so an sh_env from before the terrain input refuses it)
+        if bytes.len() < 16 || (&bytes[..8] != b"SHGENRS1" && &bytes[..8] != b"SHGENRS2") { return Err(format!("ECON_GEN_RS {}: not an export_gen_rs.py bundle", path)); }
         let hl = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
         let head: Value = serde_json::from_slice(&bytes[16..16 + hl]).map_err(|e| format!("ECON_GEN_RS {}: header: {}", path, e))?;
         let blob = &bytes[16 + hl..];
@@ -135,7 +163,8 @@ impl GenRs {
             glob_in: (lin("glob_in.0", fg + fe + 16 + 16 + 2, d), lin("glob_in.2", d, d)), layers, norm: ln("norm", d),
             piece_head: (lin("piece_head.0", 2 * d, d), lin("piece_head.2", d, 1)),
             pu: lin("pu", d, dh), tv: lin("tv", d, dh), gg: lin("gg", GEO + 2, dh), dd: get("dd.weight", &[4, dh]), fr: lin("fr", d, dh), bh: lin("bh", d, dh), gc: lin("gc", d, dh),
-            ph_ln: ln("place_head.0", dh), ph2: lin("place_head.2", dh, dh), ph4: lin("place_head.4", dh, 1) };
+            ph_ln: ln("place_head.0", dh), ph2: lin("place_head.2", dh, dh), ph4: lin("place_head.4", dh, 1),
+            teremb: tens.get("teremb.weight").map(|(s, _)| s.clone()).map(|s| { assert!(s.len() == 2 && s[1] == d, "ECON_GEN_RS: teremb.weight shape {:?}", s); get("teremb.weight", &s) }) };
         let t = &head["tab"];
         let bond = strs(&t["bond"]);
         let mut chess = HashMap::new();
@@ -153,12 +182,20 @@ impl GenRs {
             tab_chess.insert(cid.clone(), TabChess { place: c["place"].as_str().unwrap_or("all").to_string(), tokens: strs(&c["tokens"]), owner: pairs(&c["owner"]) });
         }
         let idx = |v: &Value| -> HashMap<String, usize> { v.as_object().unwrap().iter().map(|(k, x)| (k.clone(), x.as_u64().unwrap() as usize)).collect() };
+        let stages_idx = strs(&t["stages_idx"]);
+        // the terrain table in the rows of stages_idx (a stage the table lacks: no terrain)
+        let terrain: Vec<Vec<u8>> = match t.get("terrain").and_then(terrain_field) {
+            Some((names, rows)) => stages_idx.iter().map(|s| names.iter().position(|x| x == s).map(|i| rows[i].clone()).unwrap_or_else(|| vec![0u8; G + 1])).collect(),
+            None if net.teremb.is_some() => return Err(format!("ECON_GEN_RS {}: a terrain tensor without the terrain table", path)),
+            None => vec![],
+        };
+        if let Some(te) = &net.teremb { let n = te.len() / d; if terrain.iter().any(|r| r.iter().any(|&x| x as usize >= n)) { return Err(format!("ECON_GEN_RS {}: terrain ids past the embedding", path)); } }
         let tab = Tab { bi: bond.iter().enumerate().map(|(i, b)| (b.clone(), i)).collect(), nbond: bond.len(), ngk: t["ngk"].as_u64().unwrap() as usize,
             basei: idx(&t["basei"]), eki: idx(&t["eki"]), ne: t["ne"].as_u64().unwrap() as usize,
-            sti: strs(&t["stages_idx"]).into_iter().enumerate().map(|(i, s)| (s, i)).collect(), bosses: strs(&t["bosses"]), chess, stages, tab_chess,
+            sti: stages_idx.into_iter().enumerate().map(|(i, s)| (s, i)).collect(), bosses: strs(&t["bosses"]), chess, stages, tab_chess,
             tab_tokens: t["tab_tokens"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("all").to_string())).collect(),
             tok_inside: strs(&t["tok_inside"]).into_iter().collect(), tok_outside: strs(&t["tok_outside"]).into_iter().collect(), adj_token: t["adj_token"].as_str().unwrap().to_string(),
-            log1p: t["log1p"].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap() as f32).collect()).unwrap_or_default() };
+            log1p: t["log1p"].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap() as f32).collect()).unwrap_or_default(), terrain };
         if net.fs != 8 + tab.nbond + tab.ngk || net.fg != 8 + 3 * tab.nbond || net.fe != tab.ne { return Err("ECON_GEN_RS: the tables do not match the weights".into()); }
         Ok(GenRs { net, tab, path: path.to_string(), version: t["version"].as_str().unwrap_or("?").to_string(), isa: IsaKind::detect() })
     }
@@ -167,18 +204,30 @@ impl GenRs {
 impl GenRs {
     /// the matrix-product kernel this CPU runs (the numbers are the same on all of them)
     pub fn isa_name(&self) -> &'static str { match self.isa { IsaKind::Scalar => "scalar", IsaKind::Avx2 => "avx2", IsaKind::Avx512 => "avx512", IsaKind::Neon => "neon" } }
+    /// the bundle has the terrain input (teremb)
+    pub fn has_terrain(&self) -> bool { self.net.teremb.is_some() }
+}
+
+fn load_env(var: &str) -> Option<GenRs> {
+    let p = std::env::var(var).ok().filter(|s| !s.is_empty())?;
+    let g = GenRs::load(&p).unwrap_or_else(|e| panic!("{}", e));
+    let want = crate::version::version();
+    if g.version != want { panic!("{} {}: exported for {}, this run is {}", var, p, g.version, want); }
+    Some(g)
 }
 
 /// ECON_GEN_RS=<bundle>: the process's generator (loaded on first use; a bad bundle stops the run)
 pub fn rs() -> Option<&'static GenRs> {
     static G: std::sync::OnceLock<Option<GenRs>> = std::sync::OnceLock::new();
-    G.get_or_init(|| {
-        let p = std::env::var("ECON_GEN_RS").ok().filter(|s| !s.is_empty())?;
-        let g = GenRs::load(&p).unwrap_or_else(|e| panic!("{}", e));
-        let want = crate::version::version();
-        if g.version != want { panic!("ECON_GEN_RS {}: exported for {}, this run is {}", p, g.version, want); }
-        Some(g)
-    }).as_ref()
+    G.get_or_init(|| load_env("ECON_GEN_RS")).as_ref()
+}
+
+/// ECON_GEN_RS_NORMAL=<bundle> (2026-12-13, placement plan step 2): a second generator for the normal rounds' preps (ECON_GEN_RS
+/// keeps the leader rounds), so a generator trained on normal-round labels leaves the leader fights' layouts as they were.
+/// Unset: ECON_GEN_RS everywhere (the earlier behaviour).
+pub fn rs_normal() -> Option<&'static GenRs> {
+    static G: std::sync::OnceLock<Option<GenRs>> = std::sync::OnceLock::new();
+    G.get_or_init(|| load_env("ECON_GEN_RS_NORMAL")).as_ref()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -797,6 +846,8 @@ struct Ctx<'a> {
     fpcls: Vec<u8>, geo: Vec<f32>,
     /// board index → deploy-tile index (NT: none)
     lut: Vec<usize>,
+    /// terrain id of each deploy tile (empty: no terrain input)
+    ter: Vec<usize>,
 }
 struct StepOut {
     /// selectable fielded pieces (policy.step_dists `sel`), log p(i) over them
@@ -837,7 +888,8 @@ impl GenRs {
         }
         let mut lut = vec![nt; G + 1];
         for (j, &t) in f.tiles.iter().enumerate() { lut[t as usize] = j; }
-        Ctx { f, fpcls, geo, lut }
+        let ter: Vec<usize> = if self.net.teremb.is_some() { f.tiles.iter().map(|&t| self.tab.terrain.get(f.stage).map(|r| r[t as usize] as usize).unwrap_or(0)).collect() } else { vec![] };
+        Ctx { f, fpcls, geo, lut, ter }
     }
 
     /// one decoding step at the placement (cur_t, cur_d) (deploy-tile index / facing per slot, −1 off the board)
@@ -905,6 +957,10 @@ impl GenRs {
             I::gemm(&tx, nt, &n.tile_in.0.w, Some(&n.tile_in.0.b), &mut h1);
             I::gelu(&mut h1);
             I::gemm(&h1, nt, &n.tile_in.1.w, Some(&n.tile_in.1.b), &mut x[(1 + sn) * d..]);
+        }
+        // terrain: ht = tile_in(tx) + teremb(terrain of the tile), before the place head's copy and the token type
+        if let Some(te) = &n.teremb {
+            for j in 0..nt { for (v, w) in x[(1 + sn + j) * d..(2 + sn + j) * d].iter_mut().zip(&te[c.ter[j] * d..(c.ter[j] + 1) * d]) { *v += *w; } }
         }
         // model.forward's place head reads the tile tokens before the encoder (`s.tv(ht)`, ht = tile_in(tx)), not h_t
         let ht0 = x[(1 + sn) * d..].to_vec();
@@ -1315,6 +1371,255 @@ impl GenRs {
         let fb = if cand.len() > 1 || nill == 0 { Value::Null } else { json!(format!("no legal proposal ({})", props.iter().find_map(|x| x.1.clone()).unwrap_or_default())) };
         Ok(reply(&plan, src, fb, nill, json!(cand)))
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the placement scorer (stronghold-rl train/gen/scorer_ref.Scorer, export_scorer_rs.py; 2026-12-13, placement plan step 2:
+// a scorer trained on the ECON_GEN_LABEL candidates picks a normal round's layout among the generator's proposals)
+
+struct ScNet {
+    d: usize, heads: usize, nb: usize, fs: usize, fg: usize, fe: usize,
+    idemb: Vec<f32>, temb: Vec<f32>, demb: Vec<f32>, semb: Vec<f32>, bemb: Vec<f32>,
+    tok: (Lin, Lin), glob: (Lin, Lin), layers: Vec<Layer>, head_n: (Lin, Lin), head_b: (Lin, Lin),
+    ys: [f32; 4], lam: f32, leader_w: f32,
+    /// the terrain embedding [ids][d] and the bundle's terrain table (stage names, per stage G + 1 ids); None: no terrain input
+    teremb: Option<Vec<f32>>, ter_stages: Vec<String>, ter: Vec<Vec<u8>>,
+}
+/// ECON_GEN_SCORER=<export_scorer_rs.py bundle>: the scorer; its state features come from the generator's tables (Tab::feats,
+/// features.encode_state), so the run needs ECON_GEN_RS too
+pub struct ScorerRs { net: ScNet, pub path: String, isa: IsaKind }
+
+impl ScorerRs {
+    pub fn load(path: &str) -> Result<ScorerRs, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("ECON_GEN_SCORER {}: {}", path, e))?;
+        // SHSCORE2: the same format with trained terrain weights (so an sh_env from before the terrain input refuses it)
+        if bytes.len() < 16 || (&bytes[..8] != b"SHSCORE1" && &bytes[..8] != b"SHSCORE2") { return Err(format!("ECON_GEN_SCORER {}: not an export_scorer_rs.py bundle", path)); }
+        let hl = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
+        let head: Value = serde_json::from_slice(&bytes[16..16 + hl]).map_err(|e| format!("ECON_GEN_SCORER {}: header: {}", path, e))?;
+        let floats: Vec<f32> = bytes[16 + hl..].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+        let cfg = &head["cfg"];
+        let u = |k: &str| cfg[k].as_u64().unwrap_or_else(|| panic!("ECON_GEN_SCORER: cfg.{}", k)) as usize;
+        let (d, nl, heads, nb, fs, fg, fe) = (u("d"), u("L"), u("heads"), u("nb"), u("FS"), u("FG"), u("FE"));
+        if u("G") != G { return Err("ECON_GEN_SCORER: board size".into()); }
+        let mut tens: HashMap<String, (Vec<usize>, usize)> = HashMap::new();
+        for t in head["tensors"].as_array().unwrap() {
+            let a = t.as_array().unwrap();
+            tens.insert(a[0].as_str().unwrap().to_string(), (a[1].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect(), a[2].as_u64().unwrap() as usize));
+        }
+        let get = |name: &str, shape: &[usize]| -> Vec<f32> {
+            let (s, off) = tens.get(name).unwrap_or_else(|| panic!("ECON_GEN_SCORER: no tensor {}", name));
+            assert_eq!(s.as_slice(), shape, "ECON_GEN_SCORER: {} shape", name);
+            let n: usize = s.iter().product();
+            floats[*off..*off + n].to_vec()
+        };
+        let lin = |name: &str, i: usize, o: usize| Lin { w: Packed::from_oxk(&get(&format!("{}.weight", name), &[o, i]), o, i), b: get(&format!("{}.bias", name), &[o]) };
+        let ln = |name: &str, n: usize| Ln { g: get(&format!("{}.weight", name), &[n]), b: get(&format!("{}.bias", name), &[n]) };
+        let layers = (0..nl).map(|l| {
+            let p = format!("enc.layers.{}", l);
+            Layer { ln1: ln(&format!("{}.norm1", p), d), qkv: Lin { w: Packed::from_oxk(&get(&format!("{}.self_attn.in_proj_weight", p), &[3 * d, d]), 3 * d, d), b: get(&format!("{}.self_attn.in_proj_bias", p), &[3 * d]) },
+                out: lin(&format!("{}.self_attn.out_proj", p), d, d), ln2: ln(&format!("{}.norm2", p), d), ff1: lin(&format!("{}.linear1", p), d, 4 * d), ff2: lin(&format!("{}.linear2", p), 4 * d, d) }
+        }).collect();
+        let tin = 32 + fs + 16 + 4 + 1 + GEO + 2 * (32 + fs);
+        let ysv: Vec<f32> = cfg["YS"].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap() as f32).collect()).unwrap_or_else(|| vec![10.0, 20.0, 10.0, 50.0]);
+        let net = ScNet { d, heads, nb, fs, fg, fe,
+            idemb: get("idemb.weight", &[nb, 32]), temb: get("temb.weight", &[G + 1, 16]), demb: get("demb.weight", &[4, 4]), semb: get("semb.weight", &[16, 16]), bemb: get("bemb.weight", &[20, 16]),
+            tok: (lin("tok.0", tin, d), lin("tok.2", d, d)), glob: (lin("glob.0", fg + fe + 32, d), lin("glob.2", d, d)), layers,
+            head_n: (lin("head_n.0", 2 * d, d), lin("head_n.2", d, 4)), head_b: (lin("head_b.0", 2 * d, d), lin("head_b.2", d, 3)),
+            ys: [ysv[0], ysv[1], ysv[2], ysv[3]], lam: cfg["LAM"].as_f64().unwrap_or(0.5) as f32, leader_w: cfg["LEADER_W"].as_f64().unwrap_or(0.2) as f32,
+            teremb: tens.get("teremb.weight").map(|(s, _)| s.clone()).map(|s| { assert!(s.len() == 2 && s[1] == d, "ECON_GEN_SCORER: teremb.weight shape {:?}", s); get("teremb.weight", &s) }),
+            ter_stages: vec![], ter: vec![] };
+        let mut net = net;
+        if let Some(te) = &net.teremb {
+            let (names, rows) = head.get("terrain").and_then(terrain_field).ok_or_else(|| format!("ECON_GEN_SCORER {}: a terrain tensor without the terrain table", path))?;
+            if rows.iter().any(|r| r.iter().any(|&x| x as usize >= te.len() / d)) { return Err(format!("ECON_GEN_SCORER {}: terrain ids past the embedding", path)); }
+            net.ter_stages = names; net.ter = rows;
+        }
+        Ok(ScorerRs { net, path: path.to_string(), isa: IsaKind::detect() })
+    }
+
+    /// the bundle has the terrain input (teremb)
+    pub fn has_terrain(&self) -> bool { self.net.teremb.is_some() }
+
+    /// the network's raw heads (normal [4], leader [3]) for each plan of a state (scorer_ref.rate before the objective);
+    /// `gen` supplies the state features (its tables must have the scorer's dimensions)
+    pub fn heads(&self, gen: &GenRs, s: &Value, plans: &[Vec<Value>]) -> Result<Vec<([f32; 4], [f32; 3])>, String> {
+        let n = &self.net;
+        let f = gen.tab.feats(s)?;
+        if n.fs != 8 + gen.tab.nbond + gen.tab.ngk || n.fg != 8 + 3 * gen.tab.nbond || n.fe != gen.tab.ne { return Err("ECON_GEN_SCORER: the scorer's dimensions differ from the generator's tables".into()); }
+        let pieces = s["pieces"].as_array().ok_or("error KeyError('pieces')")?;
+        let sn = f.sn;
+        let mut u2s: HashMap<String, usize> = HashMap::new();
+        for (i, p) in pieces[..sn].iter().enumerate() { u2s.insert(uid_str(p), i); }
+        let h16 = |v: f32| half::f16::from_f32(v).to_f32();
+        // terrain row of the state's stage (features.STI.get(stage, 0): an unknown stage reads the first row)
+        let ter_row: Option<&Vec<u8>> = if n.teremb.is_some() { let st = pstr(s, "stage").unwrap_or(""); n.ter.get(n.ter_stages.iter().position(|x| x == st).unwrap_or(0)) } else { None };
+        let mut out = Vec::with_capacity(plans.len());
+        for plan in plans {
+            // features.encode_cand
+            let (mut tile, mut dirs, mut front, mut behind) = (vec![-1i32; sn], vec![0usize; sn], vec![-1i32; sn], vec![-1i32; sn]);
+            let mut geo = vec![0f32; sn * GEO];
+            let mut at: Vec<((i32, i32), usize)> = vec![];
+            for e in plan {
+                let a = match e.as_array() { Some(a) if a.len() >= 3 => a, _ => continue };
+                let i = match u2s.get(&vstr(&a[0])) { Some(&i) => i, None => continue };
+                let (r, c) = match rc_of(&vstr(&a[1])) { Some(x) => x, None => continue };
+                tile[i] = if (0..NR).contains(&r) && (0..NC).contains(&c) { r * NC + c } else { -1 };
+                dirs[i] = a[2].as_str().and_then(di).unwrap_or(1);
+                match at.iter_mut().find(|x| x.0 == (r, c)) { Some(x) => x.1 = i, None => at.push(((r, c), i)) }
+            }
+            let at_of_rc = |rc: (i32, i32)| -> i32 { at.iter().find(|x| x.0 == rc).map(|x| x.1 as i32).unwrap_or(-1) };
+            for &((r, c), i) in &at {
+                let dd = dirs[i];
+                let dv = DVEC[dd];
+                front[i] = at_of_rc((r + dv.0, c + dv.1)); behind[i] = at_of_rc((r - dv.0, c - dv.1));
+                let route = |rr: i32, cc: i32| -> Option<[f32; 3]> { if (0..NR).contains(&rr) && (0..NC).contains(&cc) { Some(f.route[(rr * NC + cc) as usize]) } else { None } };
+                let (mut cov_g, mut wsum, mut prog, mut cov_f) = (0f32, 0f32, 0f32, 0f32);
+                for &(dr, dc) in &f.rg[i] {
+                    let (a, b) = match dd { 0 => (dc, -dr), 1 => (dr, dc), 2 => (-dc, dr), _ => (-dr, -dc) };
+                    if let Some(v) = route(r + a, c + b) {
+                        if v[0] > 0.0 { cov_g += 1.0; wsum += v[0]; if v[1] > prog { prog = v[1]; } }
+                        if v[2] > 0.0 { cov_f += 1.0; }
+                    }
+                }
+                let g0 = route(r, c).filter(|v| v[0] > 0.0);
+                let gv = [cov_g / 8.0, wsum / 16.0, prog, cov_f / 8.0, if g0.is_some() { 1.0 } else { 0.0 }, g0.map(|v| v[1]).unwrap_or(0.0), f.rg[i].len() as f32 / 20.0];
+                for (k, v) in gv.iter().enumerate() { geo[i * GEO + k] = h16(*v); }
+            }
+            // terrain of each slot's cell (off the board: none)
+            let ter: Vec<u8> = match ter_row { Some(r) => tile.iter().map(|&t| if t >= 0 { r[t as usize] } else { 0 }).collect(), None => vec![] };
+            out.push(unsafe {
+                match self.isa {
+                    #[cfg(target_arch = "x86_64")]
+                    IsaKind::Avx512 => sc_avx512(self, &f, &tile, &dirs, &front, &behind, &geo, &ter),
+                    #[cfg(target_arch = "x86_64")]
+                    IsaKind::Avx2 => sc_avx2(self, &f, &tile, &dirs, &front, &behind, &geo, &ter),
+                    #[cfg(target_arch = "aarch64")]
+                    IsaKind::Neon => self.forward::<Neon>(&f, &tile, &dirs, &front, &behind, &geo, &ter),
+                    _ => self.forward::<Scalar>(&f, &tile, &dirs, &front, &behind, &geo, &ter),
+                }
+            });
+        }
+        Ok(out)
+    }
+
+    /// scorer_ref.rate's objective of a leader round: share + LEADER_W × the kill-speed head (LEADER_W from the bundle, 0.2 for
+    /// v5r-era scorers, 0.5 with the linear leader objective of the ECON_GEN_LABEL_LEADER labels)
+    pub fn objective_b(&self, pb: &[f32; 3]) -> f32 { pb[0] + self.net.leader_w * pb[1] }
+    /// scorer_ref.rate's objective of a normal round: −LP + LAM × (layers + temp + pos), float32 as torch
+    pub fn objective(&self, pn: &[f32; 4], pos: f64) -> f32 {
+        let y: Vec<f32> = (0..4).map(|k| pn[k] * self.net.ys[k]).collect();
+        -y[0] + self.net.lam * (y[1] + y[2] + pos as f32)
+    }
+
+    #[inline(always)]
+    unsafe fn forward<I: Isa>(&self, f: &Feats, tile: &[i32], dirs: &[usize], front: &[i32], behind: &[i32], geo: &[f32], ter: &[u8]) -> ([f32; 4], [f32; 3]) {
+        let n = &self.net;
+        let (d, sn) = (n.d, f.sn);
+        let bw = 32 + n.fs;
+        let base = |s: usize, row: &mut Vec<f32>| { row.extend_from_slice(&n.idemb[f.sid[s].min(n.nb - 1) * 32..][..32]); row.extend_from_slice(&f.sf[s * n.fs..(s + 1) * n.fs]); };
+        let tin = n.tok.0.i();
+        let mut px = Vec::with_capacity(sn * tin);
+        for s in 0..sn {
+            let t0 = px.len();
+            base(s, &mut px);
+            let ti = if tile[s] < 0 { G } else { tile[s] as usize };
+            px.extend_from_slice(&n.temb[ti * 16..][..16]);
+            px.extend_from_slice(&n.demb[dirs[s] * 4..][..4]);
+            px.push(if ti < G { 1.0 } else { 0.0 });
+            px.extend_from_slice(&geo[s * GEO..(s + 1) * GEO]);
+            for &nbr in &[front[s], behind[s]] { if nbr >= 0 { base(nbr as usize, &mut px); } else { px.extend(std::iter::repeat(0f32).take(bw)); } }
+            debug_assert_eq!(px.len() - t0, tin);
+        }
+        let nn = 1 + sn;
+        let mut x = vec![0f32; nn * d];
+        {
+            let mut h1 = vec![0f32; sn * d];
+            I::gemm(&px, sn, &n.tok.0.w, Some(&n.tok.0.b), &mut h1);
+            I::gelu(&mut h1);
+            I::gemm(&h1, sn, &n.tok.1.w, Some(&n.tok.1.b), &mut x[d..]);
+            // terrain: x = tok(…) + teremb(terrain of the slot's cell)
+            if let Some(te) = &n.teremb {
+                for s in 0..sn { let k = ter[s] as usize; for (v, w) in x[(1 + s) * d..(2 + s) * d].iter_mut().zip(&te[k * d..(k + 1) * d]) { *v += *w; } }
+            }
+            let mut gx = Vec::with_capacity(n.glob.0.i());
+            gx.extend_from_slice(&f.gl);
+            gx.extend_from_slice(&f.ecnt);
+            gx.extend_from_slice(&n.semb[f.stage.min(15) * 16..][..16]);
+            gx.extend_from_slice(&n.bemb[f.bossid.min(19) * 16..][..16]);
+            let mut g1 = vec![0f32; d];
+            I::gemm(&gx, 1, &n.glob.0.w, Some(&n.glob.0.b), &mut g1);
+            I::gelu(&mut g1);
+            I::gemm(&g1, 1, &n.glob.1.w, Some(&n.glob.1.b), &mut x[..d]);
+        }
+        // encoder: pre-norm layers, ReLU feed-forward, no final norm (nn.TransformerEncoder without norm); padding slots are
+        // left out (their keys are masked in torch)
+        let (hd, nh) = (d / n.heads, n.heads);
+        let inv = (1.0f64 / (hd as f32).sqrt() as f64) as f32;
+        let mut a = vec![0f32; nn * d];
+        let mut qkv = vec![0f32; nn * 3 * d];
+        let mut ctxv = vec![0f32; nn * d];
+        let mut o = vec![0f32; nn * d];
+        let mut ff = vec![0f32; nn * 4 * d];
+        let (mut qh, mut kt, mut vh, mut sc, mut ch) = (vec![0f32; nn * hd], vec![0f32; hd * nn], vec![0f32; nn * hd], vec![0f32; nn * nn], vec![0f32; nn * hd]);
+        for l in &n.layers {
+            layer_norm(&x, nn, &l.ln1, &mut a);
+            I::gemm(&a, nn, &l.qkv.w, Some(&l.qkv.b), &mut qkv);
+            for h in 0..nh {
+                for t in 0..nn {
+                    for e in 0..hd {
+                        qh[t * hd + e] = qkv[t * 3 * d + h * hd + e] * inv;
+                        kt[e * nn + t] = qkv[t * 3 * d + d + h * hd + e];
+                        vh[t * hd + e] = qkv[t * 3 * d + 2 * d + h * hd + e];
+                    }
+                }
+                let kp = Packed::from_kxo(&kt, hd, nn);
+                I::gemm(&qh, nn, &kp, None, &mut sc);
+                for t in 0..nn { softmax_row::<I>(&mut sc[t * nn..(t + 1) * nn]); }
+                let vp = Packed::from_kxo(&vh, nn, hd);
+                I::gemm(&sc, nn, &vp, None, &mut ch);
+                for t in 0..nn { ctxv[t * d + h * hd..t * d + (h + 1) * hd].copy_from_slice(&ch[t * hd..(t + 1) * hd]); }
+            }
+            I::gemm(&ctxv, nn, &l.out.w, Some(&l.out.b), &mut o);
+            for (xv, ov) in x.iter_mut().zip(&o) { *xv = *ov + *xv; }
+            layer_norm(&x, nn, &l.ln2, &mut a);
+            I::gemm(&a, nn, &l.ff1.w, Some(&l.ff1.b), &mut ff);
+            for v in ff.iter_mut() { if *v < 0.0 { *v = 0.0; } }
+            I::gemm(&ff, nn, &l.ff2.w, Some(&l.ff2.b), &mut o);
+            for (xv, ov) in x.iter_mut().zip(&o) { *xv = *ov + *xv; }
+        }
+        // pooled: the global token and the mean over the slots on the board
+        let mut pooled = vec![0f32; 2 * d];
+        pooled[..d].copy_from_slice(&x[..d]);
+        let mut cnt = 0f32;
+        for s in 0..sn { if tile[s] >= 0 { cnt += 1.0; for j in 0..d { pooled[d + j] += x[(1 + s) * d + j]; } } }
+        let cnt = cnt.max(1.0);
+        for j in 0..d { pooled[d + j] /= cnt; }
+        let head = |hl: &(Lin, Lin), k: usize| -> Vec<f32> {
+            let mut h1 = vec![0f32; d];
+            I::gemm(&pooled, 1, &hl.0.w, Some(&hl.0.b), &mut h1);
+            I::gelu(&mut h1);
+            let mut y = vec![0f32; k];
+            I::gemm(&h1, 1, &hl.1.w, Some(&hl.1.b), &mut y);
+            y
+        };
+        let (yn, yb) = (head(&n.head_n, 4), head(&n.head_b, 3));
+        ([yn[0], yn[1], yn[2], yn[3]], [yb[0], yb[1], yb[2]])
+    }
+}
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn sc_avx2(s: &ScorerRs, f: &Feats, t: &[i32], d: &[usize], fr: &[i32], bh: &[i32], g: &[f32], te: &[u8]) -> ([f32; 4], [f32; 3]) { s.forward::<Avx2>(f, t, d, fr, bh, g, te) }
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx2,fma")]
+unsafe fn sc_avx512(s: &ScorerRs, f: &Feats, t: &[i32], d: &[usize], fr: &[i32], bh: &[i32], g: &[f32], te: &[u8]) -> ([f32; 4], [f32; 3]) { s.forward::<Avx512>(f, t, d, fr, bh, g, te) }
+
+/// ECON_GEN_SCORER=<bundle>: the process's scorer (loaded on first use; a bad bundle stops the run)
+pub fn scorer() -> Option<&'static ScorerRs> {
+    static S: std::sync::OnceLock<Option<ScorerRs>> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let p = std::env::var("ECON_GEN_SCORER").ok().filter(|s| !s.is_empty())?;
+        Some(ScorerRs::load(&p).unwrap_or_else(|e| panic!("{}", e)))
+    }).as_ref()
 }
 
 #[cfg(test)]

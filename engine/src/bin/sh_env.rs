@@ -160,8 +160,55 @@ fn main() {
         }
         return;
     }
+    // sh_env scorer_ref <requests.jsonl> <out.jsonl> (ECON_GEN_RS + ECON_GEN_SCORER): the placement scorer's raw heads per plan, as
+    // stronghold-rl train/gen/export_scorer_rs.py ref writes them (a request is {"state", "plans"} or an ECON_GEN_LABEL record)
+    if args.first().map(|s| s == "scorer_ref").unwrap_or(false) {
+        if args.len() < 3 { eprintln!("usage: sh_env scorer_ref <requests.jsonl> <out.jsonl>"); std::process::exit(2); }
+        let (gm, sc) = match (stronghold_rs::gen::rs(), stronghold_rs::gen::scorer()) { (Some(g), Some(s)) => (g, s), _ => { eprintln!("scorer_ref needs ECON_GEN_RS and ECON_GEN_SCORER"); std::process::exit(2); } };
+        use std::io::{BufRead, Write};
+        let fi = std::io::BufReader::new(std::fs::File::open(&args[1]).expect("requests"));
+        let mut fo = std::io::BufWriter::new(std::fs::File::create(&args[2]).expect("out"));
+        let t0 = std::time::Instant::now(); let mut nr = 0usize; let mut np = 0usize;
+        for line in fi.lines() {
+            let line = line.unwrap(); if line.trim().is_empty() { continue; }
+            let r: serde_json::Value = serde_json::from_str(&line).expect("request json");
+            let (st, plans): (&serde_json::Value, Vec<Vec<serde_json::Value>>) = if r.get("state").is_some() {
+                (&r["state"], r["plans"].as_array().unwrap().iter().map(|p| p.as_array().cloned().unwrap_or_default()).collect())
+            } else { (&r, r["cands"].as_array().unwrap().iter().map(|c| c["plan"].as_array().cloned().unwrap_or_default()).collect()) };
+            let row = match sc.heads(gm, st, &plans) {
+                Ok(h) => { np += h.len(); serde_json::json!({ "pn": h.iter().map(|x| x.0.to_vec()).collect::<Vec<_>>(), "pb": h.iter().map(|x| x.1.to_vec()).collect::<Vec<_>>() }) }
+                Err(e) => serde_json::json!({ "err": e }),
+            };
+            writeln!(fo, "{}", row).unwrap(); nr += 1;
+        }
+        eprintln!("scorer_ref: {} requests, {} plans, {:.1} ms per plan", nr, np, t0.elapsed().as_secs_f64() * 1000.0 / np.max(1) as f64);
+        return;
+    }
     // sh_env attn-check <net> <check.jsonl>: the attention net's forward against PyTorch's (stronghold-rl econ/full/attn/export.py --check)
     if args.first().map(|s| s == "attn-check").unwrap_or(false) { attn_check(&args[1], &args[2]); return; }
+    // sh_env map-tiles <out.jsonl>: SH_MAP_FEAT's inputs of every tokens::STAGES stage, deploy field, board tile and facing as
+    // tokens.rs computes them (stage code, the field's tile counts and global columns 7–11, unit float columns 23–31 of the board
+    // tiles with any), one JSON line per stage and field — a reference to check other implementations of these inputs against
+    if args.first().map(|s| s == "map-tiles").unwrap_or(false) {
+        use stronghold_rs::econ::tokens::{map_tiles, stage_code, tile_counts, tile_feats, FIELDS, STAGES};
+        use stronghold_rs::game::{Dir, FIELD_C0, FIELD_C1, FIELD_R0, FIELD_R1};
+        use std::io::Write;
+        let d = stronghold_rs::data::Data::load(&stronghold_rs::data::version_dir(), "mode_single_20");
+        let mut fo = std::io::BufWriter::new(std::fs::File::create(&args[1]).expect("out"));
+        for st in STAGES {
+            let m = map_tiles(&d, st);
+            for (fi, field) in FIELDS.iter().enumerate() {
+                let mut cells = vec![];
+                for r in FIELD_R0..=FIELD_R1 { for c in FIELD_C0..=FIELD_C1 {
+                    let f: Vec<Vec<f32>> = [None, Some(Dir::Up), Some(Dir::Right), Some(Dir::Down), Some(Dir::Left)].iter().map(|dir| tile_feats(&m, field, r, c, *dir).to_vec()).collect();
+                    if f.iter().any(|x| x.iter().any(|v| *v != 0.0)) { cells.push(serde_json::json!({ "r": r, "c": c, "f": f })); }
+                } }
+                writeln!(fo, "{}", serde_json::json!({ "stage": st, "code": stage_code(Some(st)), "inData": d.rec("stages", st).is_some(), "field": field,
+                    "counts": m.counts[fi].to_vec(), "tok": tile_counts(&m, field).to_vec(), "cells": cells })).unwrap();
+            }
+        }
+        return;
+    }
     let get = |i: usize, d: &str| args.get(i).cloned().unwrap_or_else(|| d.to_string());
     let out = get(0, "");
     let mode = get(1, "policy");

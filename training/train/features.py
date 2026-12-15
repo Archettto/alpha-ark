@@ -122,6 +122,9 @@ def encode_state(s):
                 gl=gl, ecnt=ecnt, uid2slot=uid2slot, rgrid=rgrid, ground=ground, fly=fly, pieces=pieces)
 
 GEO = 7
+# SCORER_LEADER_OBJ=linear (2026-12-14, leader-prep labels): a leader record with lt / ts (stronghold-rs ECON_GEN_LABEL_LEADER) gets
+# y[1] = kill × max(0, 1 − (sec / ts) / lt); train_scorer_v4 then weighs it by SCORER_LEADER_W (0.5 for this objective)
+LEADER_LINEAR = os.environ.get('SCORER_LEADER_OBJ', '') == 'linear'
 def encode_cand(st, plan):
     """Per slot: tile index (−1 bench), dir, front / behind slot (−1), geometry features."""
     tile = np.full(T, -1, np.int16); dirs = np.zeros(T, np.int8); front = np.full(T, -1, np.int8); behind = np.full(T, -1, np.int8)
@@ -169,7 +172,10 @@ def main():
                 y = np.zeros(5, np.float32)
                 if s['boss']:   # share, kill × speed (the teacher's objective: share + 0.2 × kill × (1 − t/900)), layers, raw kill
                     R = np.array(c['res'], np.float32)
-                    y[0], y[1], y[2], y[3] = res[0], float((R[:, 1] * np.maximum(0, 1 - R[:, 2] / 900)).mean()), res[3] / 50, res[1]
+                    if LEADER_LINEAR and 'lt' in s:   # ECON_GEN_LABEL_LEADER records: kill × max(0, 1 − (sec / ts) / lt) (rl_gen's linear objective)
+                        spd = R[:, 1] * np.maximum(0, 1 - (R[:, 2] / float(s.get('ts', 2))) / float(s['lt']))
+                    else: spd = R[:, 1] * np.maximum(0, 1 - R[:, 2] / 900)
+                    y[0], y[1], y[2], y[3] = res[0], float(spd.mean()), res[3] / 50, res[1]
                 else: y[0], y[1], y[2], y[3] = res[0], res[2], res[4], res[3]  # LP lost, battle layers, temp layers, kills
                 C_state.append(si); C_tile.append(tl); C_dir.append(dr); C_front.append(fr); C_behind.append(bh); C_geo.append(geo); C_y.append(y); C_pos.append(c.get('pos', 0))
             n += 1

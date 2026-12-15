@@ -187,7 +187,9 @@ impl Battle {
             let oid = self.units[u].owner_id.clone();
             let pi = match self.player_index(oid.as_deref()) { Some(p) => p, None => continue };
             let cm = self.units[u].s().cost_mul;
-            let cost = self.units[u].base.cost * cm;
+            // SH_DEV_FIXES=undying (upstream e0910eb6): a banked 不屈 deploy (indomFreeDeploy) costs nothing. Off = 0.4.1: the
+            // full cost (不屈 itself redeployed for free inside `death` then).
+            let cost = if crate::devfix::on(crate::devfix::UNDYING) && crate::jsv::truthy(self.units[u].mem.get("indomFreeDeploy")) { 0.0 } else { self.units[u].base.cost * cm };
             if self.players[pi].dp + 1e-9 < cost { continue; }
             let (r, c) = self.rest_tile(u);
             if let Some(oc) = self.occ[(r * COLS + c) as usize] { if self.units[oc].alive && oc != u { continue; } }

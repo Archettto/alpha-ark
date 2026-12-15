@@ -34,7 +34,7 @@ fn main() {
     let modes = opt("--modes").unwrap_or_else(|| "b".into());
     let k: usize = opt("--K").and_then(|s| s.parse().ok()).unwrap_or(16);
     let threads: usize = opt("--threads").and_then(|s| s.parse().ok()).unwrap_or(1);
-    eprintln!("sh_gen: {} ({}), {} requests, modes {}, K {}, {} threads, isa {}", g.path, g.version, reqs.len(), modes, k, threads, g.isa_name());
+    eprintln!("sh_gen: {} ({}), {} requests, modes {}, K {}, {} threads, isa {}, terrain input {}", g.path, g.version, reqs.len(), modes, k, threads, g.isa_name(), g.has_terrain());
     let n = reqs.len();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let out: Vec<std::sync::Mutex<Option<(Value, f64, Value, f64)>>> = (0..n).map(|_| std::sync::Mutex::new(None)).collect();

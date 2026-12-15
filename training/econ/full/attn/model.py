@@ -9,16 +9,27 @@ TI, TF, NTYPE = 12, 32, 5
 NCHESS, NITEM, NBOND, NY, NCT = 313, 117, 27, 64, 16
 # embedding sections (size = largest value + 1; value 0 = absent → the shared zero row)
 SECS = [('chess', NCHESS), ('item', NITEM), ('bond', NBOND), ('boss', 12), ('pair', 12), ('round', 17), ('phase', 5),
-        ('cell', 37), ('slot', 9), ('face', 5), ('where', 4), ('hcboss', 7)]
+        ('cell', 37), ('slot', 9), ('face', 5), ('where', 4), ('hcboss', 7), ('stage', 11), ('tilecnt', 121)]
 # 'hcboss' (2026-12-06, stronghold-rs tokens.rs HIDDEN): the global token's column 5, the hidden core from the Hidden Core round
 # on. It is the last section, so the rows before it keep their places: an older checkpoint loads with pad_emb (zero rows: the
 # same outputs until training moves them).
+# 'stage' + 'tilecnt' (2026-12-15, SH_MAP_FEAT=1, stronghold-rs tokens.rs STAGES / tile_counts), appended after 'hcboss' the same
+# way: the global token's column 6 = the map (10 stages + 1; 0 unknown) and columns 7–11 = the special tiles on the deployable
+# cells of the coming fight's field, one (kind, count) per column: (kind − 1) × 15 + min(count, 15) with kind 1 mire, 2 smog,
+# 3 deepsea, 4 infection, 5 speedup, 6 duelGrass, 7 another special floor, 8 airflow (8 × 15 + 1 rows; the five columns share
+# the section: a bag of the map's tile kinds). The same switch fills the unit token's float columns 23–31 (the special tile
+# under a board operator: kind one-hot 23–29, airflow 30, its ATK change 31 = fproj columns 55–63), zeroed in an older net with
+# ECON_ZERO_IN / zero_inputs.py.
+STAGES = ['act3autochess_m01', 'act3autochess_m02', 'act3autochess_m03', 'act3autochess_m04', 'act3autochess_m05',
+          'act3autochess_m06', 'act3autochess_m09', 'act3autochess_m10', 'act3autochess_m11', 'act3autochess_m12']
+MAP_FEAT_FPROJ = list(range(1 * TF + 23, 1 * TF + 32))   # 55–63
 # (token type, int column) → section
 MAP = {(0, 1): 'boss', (0, 2): 'pair', (0, 3): 'round', (0, 4): 'phase',
        (1, 1): 'chess', (1, 2): 'item', (1, 3): 'item', (1, 4): 'item', (1, 5): 'cell', (1, 6): 'face',
        (1, 7): 'bond', (1, 8): 'bond', (1, 9): 'bond', (1, 10): 'bond', (1, 11): 'where',
        (2, 1): 'chess', (2, 2): 'item', (2, 5): 'slot', (2, 7): 'bond', (2, 8): 'bond', (2, 9): 'bond', (2, 10): 'bond',
-       (3, 1): 'bond', (4, 1): 'item', (4, 11): 'where', (0, 5): 'hcboss'}
+       (3, 1): 'bond', (4, 1): 'item', (4, 11): 'where', (0, 5): 'hcboss', (0, 6): 'stage',
+       (0, 7): 'tilecnt', (0, 8): 'tilecnt', (0, 9): 'tilecnt', (0, 10): 'tilecnt', (0, 11): 'tilecnt'}
 
 
 def pad_emb(sd, m):
@@ -28,6 +39,16 @@ def pad_emb(sd, m):
     if w is not None and w.shape[0] < n:
         sd['emb.weight'] = torch.cat([w, w.new_zeros(n - w.shape[0], w.shape[1])])
     return sd
+
+
+def pad_adam(osd, idx, n):
+    """an Adam state dict (optimizer.state_dict()) saved with a smaller emb table: the moments (exp_avg, exp_avg_sq, any 2-D
+    state) of parameter index `idx` get zero rows up to n (in place; returns osd). The step count stays (shared per tensor)."""
+    st = osd['state'].get(idx, {})
+    for k, v in list(st.items()):
+        if torch.is_tensor(v) and v.dim() == 2 and v.shape[0] < n:
+            st[k] = torch.cat([v, v.new_zeros(n - v.shape[0], v.shape[1])])
+    return osd
 
 
 def symlog(x):

@@ -60,22 +60,38 @@ impl Drop for BlendGuard { fn drop(&mut self) { BLEND_T.with(|b| b.set(0.0)); } 
 /// effect has its own exclusion: 攻坚装备 spares five event enemies, 补给线 also the 器物). Move speed stays the mode table's
 /// (×1.3 from R3: the replays of 99 real rounds matched the real LP loss with it, 88 vs 86, and not without, 67); no attack
 /// speed is added. Normal and leader rounds alike (the leader's HP pool keeps bloodPoint). Exclusive with SH_ENEMY_BLEND.
+fn load_buffs(var: &str) -> Option<Vec<(i64, Vec<String>)>> {
+    let p = std::env::var(var).ok().filter(|s| !s.is_empty())?;
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{} {}: {}", var, p, e))).unwrap_or_else(|_| panic!("{} json", var));
+    let mut out: Vec<(i64, Vec<String>)> = v.get("rounds").and_then(|r| r.as_object()).unwrap_or_else(|| panic!("{}: rounds", var)).iter()
+        .map(|(k, l)| (k.parse::<i64>().expect("round"), l.as_array().expect("list").iter().map(|x| x.as_str().expect("effect id").to_string()).collect()))
+        .collect();
+    out.sort_by_key(|x| x.0);
+    Some(out)
+}
 fn real_buffs() -> &'static Option<Vec<(i64, Vec<String>)>> {
     static C: std::sync::OnceLock<Option<Vec<(i64, Vec<String>)>>> = std::sync::OnceLock::new();
     C.get_or_init(|| {
-        let p = std::env::var("SH_ENEMY_BUFFS").ok().filter(|s| !s.is_empty())?;
+        let b = load_buffs("SH_ENEMY_BUFFS")?;
         assert!(blend_cfg().is_none(), "SH_ENEMY_BUFFS and SH_ENEMY_BLEND are exclusive");
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("SH_ENEMY_BUFFS {}: {}", p, e))).expect("SH_ENEMY_BUFFS json");
-        let mut out: Vec<(i64, Vec<String>)> = v.get("rounds").and_then(|r| r.as_object()).expect("SH_ENEMY_BUFFS: rounds").iter()
-            .map(|(k, l)| (k.parse::<i64>().expect("round"), l.as_array().expect("list").iter().map(|x| x.as_str().expect("effect id").to_string()).collect()))
-            .collect();
-        out.sort_by_key(|x| x.0);
-        Some(out)
+        Some(b)
     })
 }
+/// ECON_GEN_LABEL_HARD=<file> (2026-12-13: when the enemies are too weak for the generator's layouts to differ, label with
+/// stronger ones, the 终极模拟 multipliers): a second buff table in SH_ENEMY_BUFFS's format (econ/full/enemy_buffs_multi_abyss.json: the real 终极模拟 list),
+/// used while a HardGuard lives on the thread — gen_label re-fights a state's candidates with it when none of them lost LP
+fn hard_buffs() -> &'static Option<Vec<(i64, Vec<String>)>> {
+    static C: std::sync::OnceLock<Option<Vec<(i64, Vec<String>)>>> = std::sync::OnceLock::new();
+    C.get_or_init(|| load_buffs("ECON_GEN_LABEL_HARD"))
+}
+thread_local! { static HARD_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// ECON_GEN_LABEL_HARD's table for this thread while it lives
+struct HardGuard;
+impl HardGuard { fn new() -> HardGuard { HARD_ON.with(|h| h.set(true)); HardGuard } }
+impl Drop for HardGuard { fn drop(&mut self) { HARD_ON.with(|h| h.set(false)); } }
 /// (hpMul, atkMul) of enemy `key` in round r under SH_ENEMY_BUFFS ("" = an enemy no effect excludes), None when unset
 fn real_mul(d: &Data, r: i64, key: &str) -> Option<(f64, f64)> {
-    let sched = real_buffs().as_ref()?;
+    let sched = if HARD_ON.with(|h| h.get()) { hard_buffs().as_ref().or(real_buffs().as_ref())? } else { real_buffs().as_ref()? };
     let list = match sched.iter().filter(|(k, _)| *k <= r).last() { Some((_, l)) => l, None => return Some((1.0, 1.0)) };
     let effs = d.raw.get("effects").expect("effects.json");
     let (mut hp, mut atk) = (1.0, 1.0);
@@ -103,9 +119,35 @@ fn real_override(d: &Data, r: i64, key: &str, is_boss: bool, mods: &mut Map<Stri
 fn boss_flag_scale(d: &Data, br: &Value, r: i64) -> Value {
     let base = br["enemyScale"][r.to_string()].clone();
     match real_mul(d, r, "") {
-        Some((hp, atk)) => json!({ "hpMul": hp, "atkMul": atk, "speedMul": base.get("speedMul").cloned().unwrap_or(json!(1)) }),
+        Some((hp, atk)) => {
+            let mut v = json!({ "hpMul": hp, "atkMul": atk, "speedMul": base.get("speedMul").cloned().unwrap_or(json!(1)) });
+            // SH_REAL_FIXES=summonexcl: `byKey` = the multipliers of every key some listed effect excludes (real_mul with that key),
+            // so a mid-fight summon takes its own (bosses.rs summon_mods): the official buffs spare 刺胄之弹 / 余音 from 补给线 /
+            // 攻坚装备XXXVII / LIX's HP as they spare them on the wave spawns (real_override). Off = the round's list with no exclusion.
+            if crate::realfix::on(crate::realfix::SUMMONEXCL) {
+                let mut by = Map::new();
+                for k in real_excluded_keys(d, r) { if let Some((h, a)) = real_mul(d, r, &k) { by.insert(k, json!({ "hpMul": h, "atkMul": a })); } }
+                v.as_object_mut().unwrap().insert("byKey".into(), Value::Object(by));
+            }
+            v
+        }
         None => base,
     }
+}
+/// the keys some effect of round r's SH_ENEMY_BUFFS list excludes (bbStr.enemy_exclude of its enemy_attribute_mul buffs), in
+/// first-seen order
+fn real_excluded_keys(d: &Data, r: i64) -> Vec<String> {
+    let sched = if HARD_ON.with(|h| h.get()) { hard_buffs().as_ref().or(real_buffs().as_ref()) } else { real_buffs().as_ref() };
+    let list = match sched.and_then(|s| s.iter().filter(|(k, _)| *k <= r).last()) { Some((_, l)) => l, None => return vec![] };
+    let effs = d.raw.get("effects").expect("effects.json");
+    let mut out: Vec<String> = vec![];
+    for id in list {
+        for b in effs.get(id.as_str()).and_then(|rec| rec.get("buffs")).and_then(|x| x.as_array()).into_iter().flatten() {
+            let excl = b.get("bbStr").and_then(|s| s.get("enemy_exclude")).and_then(|s| s.as_str()).unwrap_or("");
+            for k in excl.split('|').map(|x| x.trim()).filter(|x| !x.is_empty()) { if !out.iter().any(|o| o == k) { out.push(k.to_string()); } }
+        }
+    }
+    out
 }
 
 /// gamedata baseEnemyScale(r): { hpMul, atkMul, speedMul, supplyHpMul?, aspdAdd? (≠ 0), roundEnemyExcludeEffect? } (0.4.1)
@@ -227,8 +269,9 @@ pub fn normal_wave(d: &Data, setup: &crate::waves::Setup, round: i64) -> WaveJs 
     let tpl = match tpl { Some(t) => t, None => return WaveJs { template_id, spawns: vec![], routes: json!([]), time_limit, overrides: json!({}), actions: vec![], leader: false } };
     let pick = setup.picks.get(round as usize).cloned().flatten();
     let (spawns, actions) = template_spawns(d, tpl, round, pick.as_ref());
+    let overrides = dev_overrides(template_id.as_deref(), tpl.get("overrides").filter(|x| x.is_object()).cloned().unwrap_or(json!({})));
     WaveJs { template_id, spawns, routes: tpl.get("routes").filter(|x| x.is_array()).cloned().unwrap_or(json!([])), time_limit,
-        overrides: tpl.get("overrides").filter(|x| x.is_object()).cloned().unwrap_or(json!({})), actions, leader: matches!(tpl.get("kind").and_then(|x| x.as_str()), Some("boss") | Some("hidden")) }
+        overrides, actions, leader: matches!(tpl.get("kind").and_then(|x| x.as_str()), Some("boss") | Some("hidden")) }
 }
 
 /// buildBossWave(gd, rng, setup, round, { bossId, solo: true })
@@ -241,8 +284,24 @@ pub fn boss_wave(d: &Data, setup: &crate::waves::Setup, round: i64, boss_id: &st
     let tpl = match tpl { Some(t) => t, None => return WaveJs { template_id, spawns: vec![], routes: json!([]), time_limit: f64::INFINITY, overrides: json!({}), actions: vec![], leader: false } };
     let pick = setup.picks.get(round as usize).cloned().flatten();
     let (spawns, actions) = template_spawns(d, tpl, round, pick.as_ref());
+    let overrides = dev_overrides(template_id.as_deref(), tpl.get("overrides").filter(|x| x.is_object()).cloned().unwrap_or(json!({})));
     WaveJs { template_id, spawns, routes: tpl.get("routes").filter(|x| x.is_array()).cloned().unwrap_or(json!([])), time_limit: f64::INFINITY,
-        overrides: tpl.get("overrides").filter(|x| x.is_object()).cloned().unwrap_or(json!({})), actions, leader: matches!(tpl.get("kind").and_then(|x| x.as_str()), Some("boss") | Some("hidden")) }
+        overrides, actions, leader: matches!(tpl.get("kind").and_then(|x| x.as_str()), Some("boss") | Some("hidden")) }
+}
+
+/// SH_DEV_FIXES=matrix (upstream ce624082, r100 §37.454): tools/build-data.mjs now reads the official `blockVolume` (占用阻挡数)
+/// like blockCnt, and level_act3autochess_h07_11 / _s (矩兽's 最终攻势 fields, boss_17) override it to 2 (PRTS 2026-11-06
+/// 「占用阻挡数变为2」), so 矩兽 takes two block slots — a blocker of block count 1 cannot stop it — until its 【过载】 drops
+/// it to 1 (regbosses.rs kit_beast, Overload.block_volume). Our waves.json comes from the pinned remake, whose import dropped it: the
+/// override's `stats.blockCnt: 2` is added here (spawns.rs reads it into the block weight). Off = 0.4.1's data: weight 1.
+fn dev_overrides(template_id: Option<&str>, mut ov: Value) -> Value {
+    if crate::devfix::on(crate::devfix::MATRIX) && matches!(template_id, Some("act3autochess_h07_11") | Some("act3autochess_h07_11_s")) {
+        if let Some(e) = ov.get_mut("enemy_2124_dyjsfg").and_then(|e| e.as_object_mut()) {
+            let st = e.entry("stats").or_insert_with(|| json!({}));
+            if let Some(st) = st.as_object_mut() { st.insert("blockCnt".into(), json!(2)); }
+        }
+    }
+    ov
 }
 
 /// routeByMotion(routes, fly, side)
@@ -270,8 +329,10 @@ fn host_action(d: &Data, wave: &WaveJs, fly: bool) -> Option<(usize, Value)> {
 }
 
 /// withBounties(gd, round, wave, bounties, playerId): the wave's specs (host actions re-timed around the bounty units) + bounty specs
-pub fn with_bounties(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate::game::Bounty], pid: &str) -> Vec<Value> {
-    let (specs, retime) = bounty_plan(d, round, wave, bounties, pid, None);
+pub fn with_bounties(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate::game::Bounty], pid: &str) -> Vec<Value> { with_bounties_side(d, round, wave, bounties, pid, None) }
+/// withBounties(gd, round, wave, bounties, playerId, { side })
+pub fn with_bounties_side(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate::game::Bounty], pid: &str, side: Option<&str>) -> Vec<Value> {
+    let (specs, retime) = bounty_plan(d, round, wave, bounties, pid, side);
     let mut out = vec![];
     for s in &wave.spawns {
         let rt = if s.get("tag").and_then(|x| x.as_str()) != Some("bounty") { s.get("actionIndex").and_then(|x| x.as_u64()).and_then(|ai| retime.iter().find(|r| r.0 == ai as usize)) } else { None };
@@ -284,6 +345,20 @@ pub fn with_bounties(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate::gam
     }
     out.extend(specs);
     out
+}
+/// bossFieldSpawns(gd, round, wave, [the solo seat]): the one-seat leader field's spawn list (the boss rehearsal and the field).
+/// SH_DEV_FIXES=bossbounty (upstream 9b60d899, PR #1071): a one-seat leader field inserts the bounties with battles left like a
+/// normal round — withBounties on the left half: the host action's own units (the template's first walker / flyer action, a
+/// server-sent escort) split into runs and re-timed around the inserted bounty units, the bounty specs themselves unchanged
+/// and still after the wave's. Off = 0.4.1: the wave's specs as they are, the bounty specs appended (the host action keeps
+/// its own spacing, not the client's). In 规程20 solo no bounty lasts into R14 / R15 (drafts at R3 / R9 / R11, at most 2
+/// battles), so this only fires on a field that carries one. The commit's other half, the prep preview (views.js nextEnemies
+/// from withBounties), has no counterpart here: the engine builds no preview.
+fn boss_field_spawns(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate::game::Bounty], pid: &str) -> Vec<Value> {
+    if crate::devfix::on(crate::devfix::BOSSBOUNTY) { return with_bounties_side(d, round, wave, bounties, pid, Some("L")); }
+    let mut spawns: Vec<Value> = wave.spawns.clone();
+    spawns.extend(bounty_spawns(d, round, wave, bounties, pid, Some("L")));
+    spawns
 }
 /// bountySpawns(gd, round, wave, bounties, playerId, { side }): the bounty specs alone
 pub fn bounty_spawns(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate::game::Bounty], pid: &str, side: Option<&str>) -> Vec<Value> { bounty_plan(d, round, wave, bounties, pid, side).0 }
@@ -966,8 +1041,7 @@ pub fn apply_plan(g: &mut Game, plan: &Value, passes: usize) -> bool {
 pub fn boss_candidate_opts(g: &mut Game, sim: &SimCtx, wave: &WaveJs, plan: &Plan, hidden: bool) -> Value {
     let kind = if hidden { "hidden" } else { "boss" };
     let bid = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
-    let mut spawns: Vec<Value> = wave.spawns.clone();
-    spawns.extend(bounty_spawns(g.d, g.round, wave, &g.bounties, "ai_0", Some("L")));
+    let spawns = boss_field_spawns(g.d, g.round, wave, &g.bounties, "ai_0");
     let team_lp = crate::jsmath::max(0.0, g.lp);
     let board = plan_board(g, plan);
     let live = std::mem::replace(&mut g.board, board.clone());
@@ -1111,8 +1185,7 @@ pub fn run_final(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mut f64) ->
     let br = sim.data.raw["game"]["bossRules"].clone();
     let max_hp = crate::jsmath::max(1.0, br["poolHp"][&bid].as_f64().unwrap());
     let wave = boss_wave(g.d, &g.setup, g.round, &bid);
-    let mut spawns: Vec<Value> = wave.spawns.clone();
-    spawns.extend(bounty_spawns(g.d, g.round, &wave, &g.bounties, "ai_0", Some("L")));
+    let spawns = boss_field_spawns(g.d, g.round, &wave, &g.bounties, "ai_0");
     g.deploy_map_now();
     if g.legality_stale { g.recompute(); }
     let board = g.board.clone();
@@ -1406,7 +1479,10 @@ fn js_str(v: &Value) -> String {
 /// one generator request → (status, reply body, the reply parsed): answered in process by ECON_GEN_RS when it serves the
 /// request (crate::gen::GenRs::respond), else POSTed to a serve_gen server (ECON_GEN; the match seed picks the port)
 fn gen_post(g: &Game, gc: &GenCfg, body: &Value) -> Result<(u16, String, Option<Value>), String> {
-    if let Some(m) = crate::gen::rs() {
+    // a normal round's prep (as gen_label tells one): ECON_GEN_RS_NORMAL when set
+    let normal = g.wave.is_some() && !(g.wave.is_none() && g.boss_wave.is_some());
+    let m = if normal { crate::gen::rs_normal().or_else(crate::gen::rs) } else { crate::gen::rs() };
+    if let Some(m) = m {
         match m.respond(body) {
             Ok(v) => return Ok((200, String::new(), Some(v))),
             Err(e) if gc.ports.is_empty() => return Err(format!("gen: {} (ECON_GEN_RS without ECON_GEN servers)", e)),
@@ -1477,12 +1553,31 @@ pub fn gen_pick(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, String> {
     let mut body = json!({ "state": st, "seed": seed });
     if let Some(m) = &gc.mode { body["mode"] = json!(m); }
     if let Some(k) = gc.k { body["K"] = jn(k); }
+    // ECON_GEN_SCORER=<bundle> (2026-12-13, placement plan; stronghold-rl serve_gen.py mode a with --a-leader greedy): at a
+    // normal prep the scorer picks among the built-in layout, the generator's greedy and ECON_GEN_SCORER_K (16) of its samples —
+    // the best by its objective, the built-in one unless that beats it by more than ECON_GEN_SCORER_GATE (0); leader preps keep
+    // the greedy layout
+    // ECON_GEN_SCORER_LEADER=1 (2026-12-14): the scorer picks at leader preps too (its leader head, objective_b; the argmax, no gate)
+    let scorer = if boss && !scorer_leader() { None } else { crate::gen::scorer() };
+    if scorer.is_some() { body["mode"] = json!("a"); body["K"] = jn(scorer_k()); body["plans"] = json!(true); }
     let (status, out, r) = gen_post(g, gc, &body)?;
-    let plan = match r.as_ref().filter(|_| status == 200).and_then(|r| r.get("plan")).and_then(|p| p.as_array()) {
+    let mut plan = match r.as_ref().filter(|_| status == 200).and_then(|r| r.get("plan")).and_then(|p| p.as_array()) {
         Some(p) => p.clone(),
         None => return Err(format!("gen: {}", out.chars().take(200).collect::<String>())),
     };
     let r = r.unwrap();
+    let mut picked: Option<(f64, String)> = None;
+    if let (Some(sc), Some(cands)) = (scorer, r.get("plans").and_then(|p| p.as_array())) {
+        let gm = crate::gen::rs_normal().or_else(crate::gen::rs).ok_or_else(|| "ECON_GEN_SCORER needs ECON_GEN_RS".to_string())?;
+        let plans: Vec<Vec<Value>> = cands.iter().map(|p| p.as_array().cloned().unwrap_or_default()).collect();
+        let h = sc.heads(gm, &body["state"], &plans)?;
+        let v: Vec<f32> = if boss { h.iter().map(|x| sc.objective_b(&x.1)).collect() }
+            else { h.iter().zip(&plans).map(|(x, p)| sc.objective(&x.0, plan_of_json(&Value::Array(p.clone())).map(|pl| prep_positional(g, &pl)).unwrap_or(0.0))).collect() };
+        let mut k = 0;
+        for i in 1..v.len() { if v[i] > v[k] { k = i; } }
+        if !boss && (v[k] - v[0]) as f64 <= scorer_gate() { k = 0; }
+        if !plans.is_empty() { plan = plans[k].clone(); picked = Some(((v[k] - v[0]) as f64, format!("scorer:{}/{}", k, plans.len()))); }
+    }
     let sig = |p: &[Value]| -> String {
         let mut v: Vec<String> = p.iter().map(|e| { let a = e.as_array().cloned().unwrap_or_default(); let f = |i: usize| a.get(i).map(js_str).unwrap_or_else(|| "undefined".into()); format!("{}@{}:{}", f(0), f(1), f(2)) }).collect();
         v.sort(); v.join(" ")
@@ -1500,15 +1595,18 @@ pub fn gen_pick(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, String> {
             }
         }
     }
-    let gain = match r.get("gain") { None | Some(Value::Null) => Value::Null, Some(x) => jn(crate::jsmath::fixed_num(jsv::to_number(Some(x)), 3)) };
+    let gain = match (&picked, r.get("gain")) { (Some((gv, _)), _) => jn(crate::jsmath::fixed_num(*gv, 3)), (None, None | Some(Value::Null)) => Value::Null, (None, Some(x)) => jn(crate::jsmath::fixed_num(jsv::to_number(Some(x)), 3)) };
     let mode = truthy(r.get("mode")).or_else(|| gc.mode.as_ref().map(|m| json!(m))).unwrap_or(Value::Null);
-    let src = truthy(r.get("src")).unwrap_or(Value::Null);
+    let src = match &picked { Some((_, s)) => json!(s), None => truthy(r.get("src")).unwrap_or(Value::Null) };
     let mut rec = json!([g.round, if changed { 1 } else { 0 }, if ok { 1 } else { 0 }, gain, mode, src, fb]);
     // SH_PLANS=1 (the remake replay, stronghold-rl demo/rl_strategy.mjs RL_REPLAY): the generator's plan as it came, 8th element
     if std::env::var("SH_PLANS").map(|v| v == "1").unwrap_or(false) { if let Some(a) = rec.as_array_mut() { a.push(Value::Array(plan)); } }
     Ok(Some(rec))
 }
 
+fn scorer_leader() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_GEN_SCORER_LEADER").map(|v| v == "1").unwrap_or(false)) }
+fn scorer_k() -> f64 { static C: std::sync::OnceLock<f64> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_GEN_SCORER_K").ok().and_then(|x| x.parse().ok()).unwrap_or(16.0)) }
+fn scorer_gate() -> f64 { static C: std::sync::OnceLock<f64> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_GEN_SCORER_GATE").ok().and_then(|x| x.parse().ok()).unwrap_or(0.0)) }
 /// ECON_GEN_SEARCH=K:M: (K samples, M seeds) or None
 pub fn gen_search_cfg() -> Option<(usize, usize)> {
     static C: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
@@ -1528,7 +1626,231 @@ fn plan_of_json(v: &Value) -> Option<Plan> {
 /// gen_pick, or at a leader prep with ECON_GEN_SEARCH the best of the generator's candidates by real battles. For evals and real
 /// play only, never training rollouts (no search in training); a board with a 自选 piece keeps gen_pick (eval_boss
 /// has no 自选 path). The JS twin is stronghold-rl exp/teacher2.mjs genSearch (the demo's RL_GEN_SEARCH).
+/// ECON_GEN_MEASURE=K:Sp:Sm (2026-12-13, placement plan step 1 — how much placement leaves): measure
+/// only, the game goes on unchanged. At every leader prep (the Final Assault and each Hidden Core branch) and at a share
+/// ECON_GEN_MEASURE_PN (default 0.3) of normal preps, after the layout: the board as it stands (the generator's greedy) and K of
+/// the generator's samples are fought on Sp pick seeds (the teacher's objective); the board and the best candidate are then
+/// fought again on Sm other seeds. One JSON line per prep to ECON_GEN_MEASURE_FILE: seed, round, kind, hidden core, candidates,
+/// the two pick values, the two measured result rows (normal [LP lost, leaks, battle layers, kills, temp layers]; leader
+/// [progress, kill, seconds, layers, temp layers]) and values. Its seeds and the generator's sampling RNG are its own.
+fn gen_measure_cfg() -> Option<(usize, usize, usize)> {
+    static C: std::sync::OnceLock<Option<(usize, usize, usize)>> = std::sync::OnceLock::new();
+    *C.get_or_init(|| { let v = std::env::var("ECON_GEN_MEASURE").ok()?; let p: Vec<usize> = v.split(':').filter_map(|x| x.trim().parse().ok()).collect(); if p.len() == 3 { Some((p[0], p[1], p[2])) } else { None } })
+}
+pub fn gen_measure_on() -> bool { gen_measure_cfg().is_some() }
+pub fn gen_measure(g: &mut Game, gc: &GenCfg) {
+    let (k, sp, sm) = match gen_measure_cfg() { Some(x) => x, None => return };
+    if g.board.v.is_empty() || !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { return; }
+    let boss = g.wave.is_none() && g.boss_wave.is_some();
+    if !boss && g.wave.is_none() { return; }
+    let h = (g.seed.wrapping_mul(2654435761) ^ (g.round as u32).wrapping_mul(0x9e3779b9)) as f64 / u32::MAX as f64;
+    let pn: f64 = std::env::var("ECON_GEN_MEASURE_PN").ok().and_then(|x| x.parse().ok()).unwrap_or(0.3);
+    if !boss && h >= pn { return; }
+    if g.board.v.iter().any(|x| x.1.kind == Kind::Chess && g.d.ch(x.1.id).is_diy) { return; }
+    let hidden = boss && Some(g.round) == g.d.hidden_round() && g.round != g.d.boss_round();
+    let bid = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
+    let wave = if boss { boss_wave(g.d, &g.setup, g.round, &bid) } else { normal_wave(g.d, &g.setup, g.round) };
+    let st = state_of(g, &wave, boss);
+    let cur = board_plan(g);
+    let seed = (g.seed ^ 0x6d65_6173).wrapping_mul(2654435761) ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
+    let body = json!({ "state": st, "seed": seed, "mode": "a", "K": k, "plans": true });
+    let mut cands: Vec<Plan> = vec![cur.clone()];
+    if let Ok((200, _, Some(r))) = gen_post(g, gc, &body) {
+        for pv in r.get("plans").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+            if let Some(pa) = pv.as_array() { if gen_check(g, pa).is_some() { continue; } }
+            if let Some(pl) = plan_of_json(&pv) { if !cands.iter().any(|c| sig_of(c) == sig_of(&pl)) { cands.push(pl); } }
+        }
+    }
+    let mk = |base: u32, n: usize| -> Vec<u32> { (0..n as u32).map(|i| (g.seed.wrapping_mul(7919)) ^ ((g.round as u32).wrapping_mul(31337)) ^ (i.wrapping_add(base).wrapping_mul(104729)) ^ 0x4d45_4153).collect() };
+    let (seeds_p, seeds_m) = (mk(1, sp), mk(1001, sm));
+    let sim = crate::env::sim_ctx();
+    let br = sim.data.raw["game"]["bossRules"].clone();
+    let lt = br["levelTime"].get(g.round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(br["overtimeAfterReal"].as_f64().unwrap_or(120.0));
+    let ts = br["timeScale"].as_f64().unwrap_or(2.0);
+    let mut t = Teacher::new(TeachCfg { pn: 0.0, bn: 0, bb: 0, s: sp.max(sm), lam: 0.5, boss_low_lp: 0.0 }, false);
+    let leader_v = |e: &Eval| e.res.iter().map(|x| x[0] + if x[1] != 0.0 { 0.5 * (1.0 - (x[2] / ts) / lt).max(0.0) } else { 0.0 }).sum::<f64>() / e.res.len().max(1) as f64;
+    let mut ev = |g: &mut Game, pl: &Plan, seeds: &[u32]| -> Option<(f64, Vec<[f64; 5]>)> {
+        if boss { let e = t.eval_boss(g, &sim, &wave, pl, seeds, hidden)?; Some((leader_v(&e), e.res)) } else { let e = t.eval_normal(g, &sim, &wave, pl, seeds); Some((e.v, e.res)) }
+    };
+    let (mut best, mut bv, mut v0) = (0usize, f64::NEG_INFINITY, f64::NAN);
+    for (i, pl) in cands.iter().enumerate() {
+        let v = match ev(g, pl, &seeds_p) { Some(x) => x.0, None => continue };
+        if i == 0 { v0 = v; }
+        if v > bv { bv = v; best = i; }
+    }
+    let mc = ev(g, &cands[0], &seeds_m);
+    let mb = if best == 0 { mc.clone() } else { ev(g, &cands[best], &seeds_m) };
+    let row = |x: &Option<(f64, Vec<[f64; 5]>)>| match x { Some((v, res)) => json!({ "v": jn(crate::jsmath::fixed_num(*v, 4)), "res": res.iter().map(|r| r.iter().map(|y| jn(crate::jsmath::fixed_num(*y, 3))).collect::<Vec<_>>()).collect::<Vec<_>>() }), None => Value::Null };
+    let line = json!({ "seed": g.seed, "r": g.round, "kind": if !boss { "normal" } else if hidden { "hc" } else { "fa" }, "boss": bid, "lp": jn(g.lp),
+        "n": cands.len(), "best": best, "pickCur": jn(crate::jsmath::fixed_num(v0, 4)), "pickBest": jn(crate::jsmath::fixed_num(bv, 4)), "cur": row(&mc), "bestM": row(&mb) }).to_string() + "\n";
+    if let Ok(path) = std::env::var("ECON_GEN_MEASURE_FILE") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) { let _ = f.write_all(line.as_bytes()); }
+    }
+}
+/// ECON_GEN_LABEL=K:S (+ ECON_GEN_LABEL_FILE, ECON_GEN_LABEL_PN default 0.5; 2026-12-13, plan step 2, expert iteration):
+/// label only, the game goes on unchanged. At a sampled normal prep, the board (the generator's greedy) and K of the
+/// generator's samples are each fought on S seeds of their own; one JSON line per prep in the teacher's pdata format
+/// (train/gen/build_data.py): the state (state_of) + start (the board) + best (by ECON_GEN_SEARCH_LPW, see gen_search_normal)
+/// + cands [{plan, res per seed [LP lost, leaks, battle layers, kills, temp layers], pos, src}] + match {seed}.
+fn gen_label_cfg() -> Option<(usize, usize)> {
+    static C: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
+    *C.get_or_init(|| { let v = std::env::var("ECON_GEN_LABEL").ok()?; let (a, b) = v.split_once(':')?; Some((a.trim().parse().ok()?, b.trim().parse().ok()?)) })
+}
+pub fn gen_label_on() -> bool { gen_label_cfg().is_some() }
+/// ECON_GEN_LABEL_LEADER=1 (2026-12-14): every leader prep is labelled too — the Final
+/// Assault and each Hidden Core prep (each SH_HC_BRANCH branch) — with eval_boss on the same K samples and S seeds: res per seed
+/// [pool share, kill, seconds (sim), battle layers, temp layers], v = share + 0.5 × kill × max(0, 1 − (sec / timeScale) /
+/// levelTime) (rl_gen's linear leader objective), "best" by v; the record has "boss": true (state_of), "kind" fa / hc, "lt",
+/// "ts". A board with a 自选 piece is skipped (eval_boss has no 自选 path). ECON_GEN_LABEL_PN=0 then labels leader preps only.
+fn gen_label_leader() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_GEN_LABEL_LEADER").map(|v| v == "1").unwrap_or(false)) }
+fn gen_label_boss(g: &mut Game, gc: &GenCfg, k: usize, sn: usize) {
+    if g.board.v.is_empty() || !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { return; }
+    if g.board.v.iter().any(|x| x.1.kind == Kind::Chess && g.d.ch(x.1.id).is_diy) { return; }
+    let hidden = Some(g.round) == g.d.hidden_round() && g.round != g.d.boss_round();
+    let bid = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
+    let wave = boss_wave(g.d, &g.setup, g.round, &bid);
+    let mut st = state_of(g, &wave, true);
+    let cur = board_plan(g);
+    let seed = (g.seed ^ 0x6c62_6f73).wrapping_mul(2654435761) ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9) ^ crate::rng::derive_seed(0, &bid);
+    let body = json!({ "state": st, "seed": seed, "mode": "a", "K": k, "plans": true });
+    let mut cands: Vec<(Plan, &str)> = vec![(cur.clone(), "start")];
+    if let Ok((200, _, Some(r))) = gen_post(g, gc, &body) {
+        for pv in r.get("plans").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+            if let Some(pa) = pv.as_array() { if gen_check(g, pa).is_some() { continue; } }
+            if let Some(pl) = plan_of_json(&pv) { if !cands.iter().any(|c| sig_of(&c.0) == sig_of(&pl)) { cands.push((pl, "gen")); } }
+        }
+    }
+    let sim = crate::env::sim_ctx();
+    let br = sim.data.raw["game"]["bossRules"].clone();
+    let lt = br["levelTime"].get(g.round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(br["overtimeAfterReal"].as_f64().unwrap_or(120.0));
+    let ts = br["timeScale"].as_f64().unwrap_or(2.0);
+    let seeds: Vec<u32> = (0..sn as u32).map(|i| (g.seed.wrapping_mul(7919)) ^ ((g.round as u32).wrapping_mul(31337)) ^ (i.wrapping_add(1).wrapping_mul(104729)) ^ 0x4c42_4f53 ^ crate::rng::derive_seed(1, &bid)).collect();
+    let mut t = Teacher::new(TeachCfg { pn: 0.0, bn: 0, bb: 0, s: sn, lam: 0.5, boss_low_lp: 0.0 }, false);
+    let (mut best, mut bv) = (0usize, f64::NEG_INFINITY);
+    let mut out = vec![];
+    for (i, (pl, src)) in cands.iter().enumerate() {
+        let e = match t.eval_boss(g, &sim, &wave, pl, &seeds, hidden) { Some(e) => e, None => continue };
+        let v = e.res.iter().map(|x| x[0] + if x[1] != 0.0 { 0.5 * (1.0 - (x[2] / ts) / lt).max(0.0) } else { 0.0 }).sum::<f64>() / e.res.len().max(1) as f64;
+        if v > bv { bv = v; best = out.len(); }
+        let _ = i;
+        out.push((pl.clone(), json!({ "plan": plan_out(pl), "res": e.res.iter().map(|r| r.iter().map(|y| jn(*y)).collect::<Vec<_>>()).collect::<Vec<_>>(), "pos": jn(e.pos), "v": jn(crate::jsmath::fixed_num(v, 4)), "src": src })));
+    }
+    if out.is_empty() { return; }
+    if let Some(o) = st.as_object_mut() {
+        o.insert("start".into(), plan_out(&cur)); o.insert("best".into(), plan_out(&out[best].0));
+        o.insert("cands".into(), Value::Array(out.into_iter().map(|x| x.1).collect()));
+        o.insert("seeds".into(), json!(seeds)); o.insert("kind".into(), json!(if hidden { "hc" } else { "fa" })); o.insert("lt".into(), jn(lt)); o.insert("ts".into(), jn(ts));
+        o.insert("match".into(), json!({ "seed": g.seed, "hardBan": Value::Null }));
+    }
+    if let Ok(path) = std::env::var("ECON_GEN_LABEL_FILE") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) { let _ = f.write_all((st.to_string() + "\n").as_bytes()); }
+    }
+}
+pub fn gen_label(g: &mut Game, gc: &GenCfg) {
+    let (k, sn) = match gen_label_cfg() { Some(x) => x, None => return };
+    if g.wave.is_none() && g.boss_wave.is_some() { if gen_label_leader() { gen_label_boss(g, gc, k, sn); } return; }
+    let normal = g.wave.is_some() && !(g.wave.is_none() && g.boss_wave.is_some());
+    if !normal || g.board.v.is_empty() || !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { return; }
+    if g.board.v.iter().any(|x| x.1.kind == Kind::Chess && g.d.ch(x.1.id).is_diy) { return; }
+    let h = (g.seed.wrapping_mul(2246822519) ^ (g.round as u32).wrapping_mul(0x85eb_ca6b)) as f64 / u32::MAX as f64;
+    let pn: f64 = std::env::var("ECON_GEN_LABEL_PN").ok().and_then(|x| x.parse().ok()).unwrap_or(0.5);
+    if h >= pn { return; }
+    let wave = normal_wave(g.d, &g.setup, g.round);
+    let mut st = state_of(g, &wave, false);
+    let cur = board_plan(g);
+    let seed = (g.seed ^ 0x6c61_6265).wrapping_mul(2654435761) ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
+    let body = json!({ "state": st, "seed": seed, "mode": "a", "K": k, "plans": true });
+    let mut cands: Vec<(Plan, &str)> = vec![(cur.clone(), "start")];
+    if let Ok((200, _, Some(r))) = gen_post(g, gc, &body) {
+        for pv in r.get("plans").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+            if let Some(pa) = pv.as_array() { if gen_check(g, pa).is_some() { continue; } }
+            if let Some(pl) = plan_of_json(&pv) { if !cands.iter().any(|c| sig_of(&c.0) == sig_of(&pl)) { cands.push((pl, "gen")); } }
+        }
+    }
+    let sim = crate::env::sim_ctx();
+    let seeds: Vec<u32> = (0..sn as u32).map(|i| (g.seed.wrapping_mul(7919)) ^ ((g.round as u32).wrapping_mul(31337)) ^ (i.wrapping_add(1).wrapping_mul(104729)) ^ 0x4c41_4245).collect();
+    let mut t = Teacher::new(TeachCfg { pn: 0.0, bn: 0, bb: 0, s: sn, lam: 0.5, boss_low_lp: 0.0 }, false);
+    let w = gen_search_lpw();
+    let (mut best, mut bv) = (0usize, f64::NEG_INFINITY);
+    let mut out = vec![];
+    let mut no_lp = true;
+    for (i, (pl, src)) in cands.iter().enumerate() {
+        let e = t.eval_normal(g, &sim, &wave, pl, &seeds);
+        if e.res.iter().any(|x| x[0] > 0.0) { no_lp = false; }
+        let v = e.res.iter().map(|x| -w * x[0] + 0.5 * (x[2] + x[4] + e.pos) + 0.001 * x[3]).sum::<f64>() / e.res.len().max(1) as f64;
+        if v > bv { bv = v; best = i; }
+        out.push(json!({ "plan": plan_out(pl), "res": e.res.iter().map(|r| r.iter().map(|y| jn(*y)).collect::<Vec<_>>()).collect::<Vec<_>>(), "pos": jn(e.pos), "v": jn(crate::jsmath::fixed_num(v, 4)), "src": src }));
+    }
+    // ECON_GEN_LABEL_HARD: no candidate lost LP on any seed (the enemies too weak to tell the layouts apart) → the same candidates
+    // on the same seeds with the harder table; per candidate "hres" (the per-seed rows), the record gets "hard": 1. "best" stays
+    // the normal fight's.
+    let hard = no_lp && hard_buffs().is_some();
+    if hard {
+        let _hg = HardGuard::new();
+        let hwave = normal_wave(g.d, &g.setup, g.round);
+        for (i, (pl, _)) in cands.iter().enumerate() {
+            let e = t.eval_normal(g, &sim, &hwave, pl, &seeds);
+            out[i]["hres"] = json!(e.res.iter().map(|r| r.iter().map(|y| jn(*y)).collect::<Vec<_>>()).collect::<Vec<_>>());
+        }
+    }
+    if let Some(o) = st.as_object_mut() {
+        o.insert("start".into(), plan_out(&cur)); o.insert("best".into(), plan_out(&cands[best].0)); o.insert("cands".into(), Value::Array(out));
+        o.insert("seeds".into(), json!(seeds)); o.insert("lpw".into(), jn(w)); o.insert("match".into(), json!({ "seed": g.seed, "hardBan": Value::Null }));
+        if hard { o.insert("hard".into(), json!(1)); }
+    }
+    if let Ok(path) = std::env::var("ECON_GEN_LABEL_FILE") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) { let _ = f.write_all((st.to_string() + "\n").as_bytes()); }
+    }
+}
+/// ECON_GEN_SEARCH_NORMAL=K:M (2026-12-13, plan step 2: the normal-round placement gap is the largest, LP lost per round about
+/// halves with the best of 16 samples): at a normal prep, the generator's greedy (applied as gen_pick does) and K of its samples
+/// are fought on M seeds of their own; the best by −ECON_GEN_SEARCH_LPW × LP lost + 0.5 × (battle + temp layers + positional) +
+/// 0.001 × kills (the teacher's objective at LPW 1) is applied. Records [round, changed, applied, gain, "nsearch", "best/n", null].
+fn gen_search_normal_cfg() -> Option<(usize, usize)> {
+    static C: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
+    *C.get_or_init(|| { let v = std::env::var("ECON_GEN_SEARCH_NORMAL").ok()?; let (a, b) = v.split_once(':')?; Some((a.trim().parse().ok()?, b.trim().parse().ok()?)) })
+}
+fn gen_search_lpw() -> f64 { static C: std::sync::OnceLock<f64> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_GEN_SEARCH_LPW").ok().and_then(|x| x.parse().ok()).unwrap_or(1.0)) }
+fn gen_search_normal(g: &mut Game, gc: &GenCfg, k: usize, m: usize) -> Result<Option<Value>, String> {
+    let _ = gen_pick(g, gc)?;
+    let wave = normal_wave(g.d, &g.setup, g.round);
+    let st = state_of(g, &wave, false);
+    let cur = board_plan(g);
+    let seed = (g.seed ^ 0x6e73_7263).wrapping_mul(2654435761) ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
+    let body = json!({ "state": st, "seed": seed, "mode": "a", "K": k, "plans": true });
+    let mut cands: Vec<Plan> = vec![cur.clone()];
+    if let Ok((200, _, Some(r))) = gen_post(g, gc, &body) {
+        for pv in r.get("plans").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+            if let Some(pa) = pv.as_array() { if gen_check(g, pa).is_some() { continue; } }
+            if let Some(pl) = plan_of_json(&pv) { if !cands.iter().any(|c| sig_of(c) == sig_of(&pl)) { cands.push(pl); } }
+        }
+    }
+    let sim = crate::env::sim_ctx();
+    let seeds: Vec<u32> = (0..m as u32).map(|i| (g.seed.wrapping_mul(7919)) ^ ((g.round as u32).wrapping_mul(31337)) ^ (i.wrapping_add(1).wrapping_mul(104729)) ^ 0x4e53_5243).collect();
+    let mut t = Teacher::new(TeachCfg { pn: 0.0, bn: 0, bb: 0, s: m, lam: 0.5, boss_low_lp: 0.0 }, false);
+    let w = gen_search_lpw();
+    let (mut best, mut bv, mut v0) = (0usize, f64::NEG_INFINITY, f64::NAN);
+    for (i, pl) in cands.iter().enumerate() {
+        let e = t.eval_normal(g, &sim, &wave, pl, &seeds);
+        let v = e.res.iter().map(|x| -w * x[0] + 0.5 * (x[2] + x[4] + e.pos) + 0.001 * x[3]).sum::<f64>() / e.res.len().max(1) as f64;
+        if i == 0 { v0 = v; }
+        if v > bv { bv = v; best = i; }
+    }
+    let changed = sig_of(&cands[best]) != sig_of(&cur);
+    let mut ok = false;
+    if changed { ok = apply_plan(g, &plan_out(&cands[best]), 8); if !ok { apply_plan(g, &plan_out(&cur), 8); } }
+    Ok(Some(json!([g.round, if changed { 1 } else { 0 }, if ok { 1 } else { 0 }, jn(crate::jsmath::fixed_num(bv - v0, 3)), "nsearch", json!(format!("{}/{}", best, cands.len())), Value::Null])))
+}
 pub fn gen_pick_or_search(g: &mut Game, gc: &GenCfg) -> Result<Option<Value>, String> {
+    if let Some((k, m)) = gen_search_normal_cfg() {
+        let normal = g.wave.is_some() && !(g.wave.is_none() && g.boss_wave.is_some());
+        if normal && !g.board.v.is_empty() && g.board.v.iter().any(|x| x.1.kind == Kind::Chess) && !g.board.v.iter().any(|x| x.1.kind == Kind::Chess && g.d.ch(x.1.id).is_diy) {
+            return gen_search_normal(g, gc, k, m);
+        }
+    }
     let (k, m) = match gen_search_cfg() { Some(x) => x, None => return gen_pick(g, gc) };
     let boss = g.wave.is_none() && g.boss_wave.is_some();
     if !boss || g.board.v.is_empty() || !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { return gen_pick(g, gc); }

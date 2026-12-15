@@ -48,17 +48,41 @@ English summary: [below](#english).
 - **莫菲丝的自选技能组**：特质、两个天赋、三个技能和召唤物。
 - **回归测试**：V3_1_1 的 256 个场景，包括 14 局机器人对局。
 - **实机敌人强度开关**（`SH_ENEMY_BUFFS`）：复刻版服务器也支持同一个开关，用来和引擎逐局对照。
+- **装备栏开关**（`SH_ITEM_ROW`）：同上，复刻版服务器也支持，规则见下表。
+
+### 引擎里修正的复刻版 bug
+
+下面这些是上游（dev 分支 8772b8fc）还没有修复的问题，只在引擎里按游戏数据和技能说明修正，每项都有开关（见下一节的表），关掉就和复刻版一致。
+
+**战斗**（`SH_REAL_FIXES`，都在首领战）
+
+- **鳍（隐藏核心）的雷暴天气**：每 30 秒打我方单位最密集的 3×3 范围（法术伤害 + 神经损伤）。复刻版只打同一格上站着至少两个单位的地方，实际几乎打不到干员。
+- **鳍（隐藏核心）的链式攻击**：每多跳一次，伤害再 ×0.75，和复刻版里其他敌人的链式攻击一样。复刻版每一跳都不衰减。
+- **鳍（隐藏核心）的充能**：只在连续攻击同一个目标时叠层，换目标从 1 层重新开始。复刻版按目标分别记层，从不清零。
+- **矩兽**：【非命】让自身占用的阻挡数增加（最终攻势 2 → 3），复刻版反而把它设成 1；【明力】的减伤只作用于物理和法术伤害，复刻版连真实伤害也减。
+- **刺胄之弹**：爆炸后在 3×3 范围留下持续 10 秒的区域，每秒对区域里的单位造成物理伤害并晕眩。复刻版只对爆炸瞬间站在范围里的单位生效一次。
+
+**经济**（`SH_LIVE_LAYERS`，逐步重放 22 局实机对局的 3074 个休整期操作和 269 次休整期结束时发现）
+
+- **维娜·维多利亚**：按场上【维多利亚】干员的不同阶数计数，再给【维多利亚】【奇迹】各加层。复刻版让每个盟约按自己成员的阶数计数（【奇迹】把复奏、云迹也算进去）。
+- **休整期结束时的特质顺序**：按游戏里的棋子顺序结算（先整备区，再从最下面一行起逐行从左到右），夏栎、星源「层数最多的盟约」平局时取这个顺序里先遇到的盟约。复刻版先结算棋盘（从最上面一行起）再结算整备区，平局取盟约编号小的。
 
 ### 训练环境与复刻版默认规则的不同
 
-下面每一项都有开关，关掉就和复刻版一致。
+下面每一项都有开关，关掉就和复刻版一致。正式测试（`formal_test.sh`）默认全部打开，训练时也全部打开。
 
 | 开关 | 内容 |
 |---|---|
 | `SH_ENEMY_BUFFS` | **实机敌人强度**：按实机每回合下发的增益计算敌人属性，系数见下表。复刻版「规程 20」的原表弱得多。 |
 | `ECON_OFFER_WAIT` | 整备区满时，奖励三选一不再直接丢掉，而是保留到休整期结束，等腾出位置再领，和游戏一致。 |
+| `SH_OFFER_LOCK` | 奖励三选一等待领取时，商店栏锁定（不能购买、刷新、升级、冻结），和游戏一致。 |
 | `ECON_NO_ITEM_SELL` | 去掉经济环境里"卖装备"这个游戏里没有的操作。 |
+| `SH_ITEM_ROW` | 装备只能从整备区和 5 格装备栏装上；排在装备栏之外的装备要等装备栏腾出位置，和游戏一致。 |
+| `SH_NO_AUTOSELL` | 整备区满时，休整期结束不再自动卖掉最弱的一张（原来的训练环境沿用复刻版机器人的做法），和游戏一致。 |
 | `ECON_DIY_TIERS` | 选择自编只开放 5 阶。 |
+| `SH_COCOON_FIX`、`SH_DEV_FIXES=all` | 跟进上游 dev 分支已经修复的问题：茧的闪避只在血量第一次跌破 75% / 50% / 25% 时各触发一次（上游 #1094；原来跌破 75% 后闪避一直不结束），以及另外 28 项修正（敌人技能、盟约、装备、自选干员、商店冻结等，`engine/src/devfix.rs` 逐项列出上游提交）。移动速度仍按第 3 回合起 ×1.3。 |
+| `SH_REAL_FIXES=all` | 上一节的五项战斗修正；另外，实机敌人强度下首领战中途召唤的单位（刺胄之弹、余音等）按自己的排除名单计算增益，和波次里的敌人一样。 |
+| `SH_LIVE_LAYERS=all` | 上一节的两项经济修正。 |
 
 ### 敌人属性系数（规程 20，单人）
 
@@ -91,17 +115,38 @@ English summary: [below](#english).
 
 把规则和战斗移植到 Rust 时，与 JS 参考实现逐步对照，除上面的修复外没有发现复刻版本身的错误；对照用的对局两边逐局一致。
 
+## 模型输入与训练用开关
+
+**经济模型的输入**（只加输入，不改规则）
+
+| 开关 | 内容 |
+|---|---|
+| `SH_MAP_FEAT` | **地图输入**：当前地图；下一场战斗场地的可部署格上各种特殊地块（泥沼、活性源石、草丛、加速地板、鼓风机气流等）的数量；每个上场干员脚下的地块，以及气流对它当前朝向的攻击力影响。**v0.3.0 必须打开**（`SH_MAP_FEAT=1`），v0.2.0 及更早的模型必须关掉。`formal_test.sh` 默认不开。 |
+| `ECON_OFFER_FEAT`、`ECON_MERGE_FEAT` | 等待领取的奖励里有什么；拟态物质能让哪个干员合成。`formal_test.sh` 默认打开；v0.2.0 训练时还没有这些输入，用它时要关掉（`=0`），或者先用 `training/econ/full/attn/zero_inputs.py` 把这几列的权重清零。 |
+
+**只在训练时用**（评估和正式测试都不用，`ECON_TRAIN_ONLY` 在评估时去掉它们）
+
+- `SH_HC_BRANCH=random:2`：打到隐藏核心回合时，除了本局的隐藏核心再随机打一个，奖励取两者的平均（正式测试 6 个都打）。
+- `SH_STAGE_W`、`SH_ETYPE_W`：难图和难对付的敌人类型出现得更多（训练用 `m09:5,m12:5,m04:2` 和 `REBORN:3,FLY:2,TIMES:2,INVISIBLE:1.5`）。
+- `SH_ITEM_W`：拟态物质出现得更多（×3），让模型学会用它。
+
+**分析用**：`SH_EQUIP_BAN` 禁止把指定的装备装到指定的干员上，用来检查模型的装备习惯；`SH_REAL_TRACE` 记录 `SH_REAL_FIXES` 各项的触发情况。
+
+**站位生成器**：仓库里新增了站位生成器和打分器的地块类型输入（`training/train/terrain.py`）、隐藏核心回合按「打过 + 速度」打分（`SCORER_HC_OBJ=kill`）以及生成器与打分器的循环训练（`training/train/gen/gen_critic.py`、`scorer_data.py`），详见 `training/train/gen/README.md`。v0.3.0 仍然使用 placement-v0.1.0。
+
 ## 结果
 
-模型 v0.2.0（见 Releases）：经济模型加站位生成器。测试条件是单人难度 20（规程 20），实机敌人强度，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。标准误约 0.2 个点。
+模型 v0.3.0（见 Releases）：经济模型（训练到 T5 结束）加站位生成器 placement-v0.1.0。测试条件是单人难度 20（规程 20），实机敌人强度，上面的规则开关全部打开（`formal_test.sh` 的默认）加 `SH_MAP_FEAT=1`，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。标准误约 0.2 个点。
 
 | 指标 | 结果 |
 |---|---|
-| 6 个隐藏核心的平均通过率（全部对局） | 95.2% |
-| 突袭前阵亡 | 1.9% |
-| 突袭通过 | 97.8% |
-| 打到隐藏核心后，6 个全清 | 89.6% |
-| 茧（最难的隐藏核心），打到后 | 90.7% |
+| 6 个隐藏核心的平均通过率（全部对局） | 96.6% |
+| 突袭前阵亡 | 1.8% |
+| 突袭通过 | 97.9% |
+| 打到隐藏核心后，6 个全清 | 96.4% |
+| 胄（最难的隐藏核心），打到后 | 98.2% |
+
+v0.2.0 的成绩（95.2%）是在旧规则下测的（上面这些新开关都还没有），和这里不可比；v0.2.0 在同样条件下的 6 个隐藏核心平均通过率是 95.8%。
 
 正式测试的完整规则见 [`training/econ/full/formal/README.md`](training/econ/full/formal/README.md)。
 
@@ -110,6 +155,7 @@ English summary: [below](#english).
 - **技能是人工指定的**：每个干员固定一个技能和一个模组（`data/loadout_v3_1_1.json`），模型不选技能。
 - **策略只训练了「复奏」**：其他策略模型没有见过，直接使用效果没有保证。
 - **选择自编**：自选池只有莫菲丝和赤刃明霄陈，只开放 5 阶。
+- **规则是陆续加进训练的**：上面的规则开关和模型输入是在 T5（共 1399 轮）训练途中依次打开的，例如 `SH_REAL_FIXES` 和地图输入都从第 1336 轮起。
 
 ## 快速开始
 
@@ -118,8 +164,15 @@ English summary: [below](#english).
 ```bash
 scripts/fetch_upstream.sh                  # 上游复刻版 → third_party/，并打上 data/ 里的补丁
 (cd engine && cargo build --release --bin sh_env)
-# 从 Releases 下载 econ-v0.2.0、econ-v0.2.0.json、placement-v0.1.0.genrs 到 models/
-RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.2.0 v0.2.0 10000   # 结果在 runs/formal/v0.2.0/
+# 从 Releases 下载 econ-v0.3.0、econ-v0.3.0.json、placement-v0.1.0.genrs 到 models/
+SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.0 v0.3.0 10000   # 结果在 runs/formal/v0.3.0/
+```
+
+旧模型 v0.2.0 要按它发布时的规则复现，把新开关都关掉（不设 `SH_MAP_FEAT`）：
+
+```bash
+ECON_OFFER_FEAT=0 ECON_MERGE_FEAT=0 SH_ITEM_ROW=0 SH_NO_AUTOSELL=0 SH_OFFER_LOCK=0 SH_COCOON_FIX=0 SH_DEV_FIXES= SH_LIVE_LAYERS= SH_REAL_FIXES= \
+  RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.2.0 v0.2.0 10000
 ```
 
 JS 参考环境（`training/econ/env.mjs`、`econ/full/env_full.mjs`、`engine/tools/jsref.mjs`）还依赖 [GarrisonFarm](https://github.com/UnknownGlyph/GarrisonFarm) 的 `garrison_sim`：它没有许可证文件，所以不随本仓库分发，用 `scripts/fetch_upstream.sh --garrisonfarm` 从原仓库拉取。`sh_env` 和正式测试不需要它。
@@ -145,9 +198,14 @@ by Hypergryph or Yostar; non-commercial use only.**
   full games per PPO iteration; reproducible game by game.
 - `training/`: the attention-based economy policy (PPO), the placement generator (imitation, then RL on real battles), the JS reference
   environment and the formal test protocol.
-- Results above: model v0.2.0 (release assets) on solo difficulty 20 (规程 20), 10,000 games, real-game enemy scaling
-  (per-round HP / ATK multipliers in the table above). Skills are fixed by hand per operator; only the 复奏 strategy was trained.
-- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.2.0 release assets in `models/`, then
-  `RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.2.0 v0.2.0 10000`.
+- Rules: every difference from the remake has a switch (off = the remake). The formal test and training turn them all on: real-game
+  enemy scaling, the real game's equipment-row / reward-offer / shop-lock / bench rules, upstream's dev-branch fixes (`SH_COCOON_FIX`,
+  `SH_DEV_FIXES`), and fixes for remake bugs upstream has not fixed yet (`SH_REAL_FIXES`: leader-fight kits; `SH_LIVE_LAYERS`: two
+  bond-layer traits).
+- Results above: model v0.3.0 (release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules: 96.6% mean hidden-core clear rate over all six cores and all games, 1.8% eliminated before the Final Assault, 97.9% Final Assault wins (v0.2.0 under the same rules: 95.8%). Skills are fixed by hand
+  per operator; only the 复奏 strategy was trained.
+- v0.3.0 reads map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it.
+- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.3.0 release assets in `models/`, then
+  `SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.0 v0.3.0 10000`.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its
   rights holders and is not covered by either licence.

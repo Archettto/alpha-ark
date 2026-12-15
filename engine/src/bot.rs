@@ -10,6 +10,24 @@ const BOSS_DWELL: f64 = 30.0; const LEADER_WEIGHT: f64 = 10.0; const LEADER_HP: 
 const BOSS_MID_COL: f64 = 10.0;
 static EMPTY_OBJ: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(serde_json::Map::new);
 const HOVER: [&str; 2] = ["enemy_2025_syufo", "enemy_10045_parrot"];
+/// SH_DEV_FIXES=botr111: upstream r111's (9c69c82b) mode_single_20 enemyScale per round 1–15 as (hp, speed) — the solo
+/// 规程等级20 table (origin/dev data/versions/act3autochess-v3_1_1/config.json): HP the
+/// same as the SH_ENEMY_BUFFS rounds, move speed 1 from R3 on (0.4.1's table: HP 1.2 … 3.58, speed 1.3 from R3). The engine's
+/// data is the pinned remake's 0.4.1 config, so the table lives here.
+const R111_SINGLE20: [(f64, f64); 15] = [(1.2, 1.0), (1.44, 1.0), (1.44, 1.0), (1.728, 1.0), (2.0736, 1.0), (2.48832, 1.0), (2.985984, 1.0), (2.985984, 1.0),
+    (3.73248, 1.0), (4.6656, 1.0), (5.59872, 1.0), (6.718464, 1.0), (7.726234, 1.0), (8.885169, 1.0), (9.595982, 1.0)];
+/// the bot's (hpMul, speedMul) of round r — gamedata enemyScale(r) as bountyKillChance and fieldModel (the spawns' mods) read it.
+/// SH_DEV_FIXES=botr111: upstream's bot reads its own data, r111's mode_single_20 table (R111_SINGLE20), on 规程20 rounds 1–15;
+/// off = 0.4.1's mode table (the pinned remake's config; kept on purpose), every other mode and round always.
+/// Speed stays the mode table's (×1.3 from R3) even with botr111: the sim keeps that speed (a decision of 12-13),
+/// so the bot's estimate takes r111's HP only and matches the battles it predicts.
+fn bot_scale(d: &Data, round: i64) -> (f64, f64) {
+    let e = d.mode.get("enemyScale").and_then(|x| x.get(round.to_string())).filter(|x| x.is_object());
+    let hp = e.map(|e| crate::jsmath::max(0.01, jsv::num_or(e.get("hp"), 1.0))).unwrap_or(1.0);
+    let sp = e.map(|e| crate::jsmath::max(0.01, jsv::num_or(e.get("speed"), 1.0))).unwrap_or(1.0);
+    if crate::devfix::on(crate::devfix::BOTR111) && d.mode_id == "mode_single_20" && (1..=15).contains(&round) { return (R111_SINGLE20[(round - 1) as usize].0, sp); }
+    (hp, sp)
+}
 const SELF_BOUND: [&str; 7] = ["enemy_9013_acstmk", "enemy_9013_acstmk_2", "enemy_9021_acduml", "enemy_9021_acduml_2", "enemy_1521_dslily", "enemy_9032_aclionk", "enemy_9033_acdeer"];
 
 #[derive(Clone, Debug)]
@@ -74,6 +92,26 @@ fn unit_of(d: &Data, c: CId, k: Key, dir: Dir, model: &Model) -> Unit {
     let mul = airflow_mul(model, k, dir);
     let cover = range_grid(d, c).iter().map(|&(dr, dc)| { let (a, b) = rotate_offset(dr, dc, dir); (k.0 + a, k.1 + b) }).collect();
     Unit { id: c, key: k, dir, dps: eff_dps(d, model, c) * mul, air: hits_fly(d, c), ground: attack_kind(d, c) != Some("heal") && !is_healer(d, c), block, heal: is_healer(d, c), cover }
+}
+/// SH_SUMMON_PLACE == "1" (Game::place_summons)
+pub fn summon_place_on() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_SUMMON_PLACE").ok().as_deref() == Some("1")) }
+/// a summon's range grid: tokens.json variants[owner] (the golden owner's _a form too), else the token's own, else its tile
+fn summon_range(d: &Data, tid: u16, owner: Option<CId>) -> Vec<(i32, i32)> {
+    let t = d.file("tokens").map(|f| f.get("tokens").unwrap_or(f)).and_then(|f| f.get(d.token_ids.get(tid as usize).map(|s| s.as_str()).unwrap_or("")));
+    let grid = |v: Option<&Value>| -> Option<Vec<(i32, i32)>> {
+        let a = v?.as_array()?; let g: Vec<(i32, i32)> = a.iter().filter_map(|x| { let x = x.as_array()?; Some((x.first()?.as_i64()? as i32, x.get(1)?.as_i64()? as i32)) }).collect();
+        if g.is_empty() { None } else { Some(g) }
+    };
+    if let Some(t) = t {
+        if let Some(o) = owner {
+            let id = d.ch(o).id.clone();
+            let alt = if id.ends_with("_b") { format!("{}_a", &id[..id.len() - 2]) } else { id.clone() };
+            let vs = t.get("variants");
+            for key in [id.as_str(), alt.as_str()] { if let Some(g) = grid(vs.and_then(|v| v.get(key)).and_then(|v| v.get("rangeGrid"))) { return g; } }
+        }
+        if let Some(g) = grid(t.get("rangeGrid")) { return g; }
+    }
+    vec![(0, 0)]
 }
 fn in_rect(r: i32, c: i32) -> bool { r >= FIELD_R0 && r <= FIELD_R1 && c >= 0 && c <= FIELD_C1 }
 fn trace_line(points: &[(f64, f64)]) -> Vec<(i32, i32)> {
@@ -214,9 +252,7 @@ impl<'d> Game<'d> {
     }
     /// a spawn's (hpMul, speedMul) from the round scale (waves.js roundMods)
     fn spawn_mods(&self, s: &crate::waves::Spawn) -> (Option<f64>, Option<f64>) {
-        let e = self.d.mode.get("enemyScale").and_then(|x| x.get(self.round.to_string())).filter(|x| x.is_object());
-        let hp = e.map(|e| crate::jsmath::max(0.01, jsv::num_or(e.get("hp"), 1.0))).unwrap_or(1.0);
-        let sp = e.map(|e| crate::jsmath::max(0.01, jsv::num_or(e.get("speed"), 1.0))).unwrap_or(1.0);
+        let (hp, sp) = bot_scale(self.d, self.round);
         if s.tag.as_deref() == Some("boss") { (None, Some(sp)) } else { (Some(hp), Some(sp)) }
     }
 
@@ -264,6 +300,44 @@ impl<'d> Game<'d> {
         })
     }
     /// planLayoutSteps(m, ps, pieces) → [(uid, key, dir)]
+    /// SH_SUMMON_PLACE=1 (2026-12-13): after the prep's layout, every placeable summon in the 整备区 / temp
+    /// goes onto the board — before, the env lifted summons off the board for the layout and nothing put them back, so they
+    /// never fought (t5i899 A 10k: 14 summon kinds in the 整备区, none ever on the board). Each one takes the free tile whose
+    /// range (tokens.json rangeGrid, the owner's variant first; its own tile for [[0, 0]]) covers the most field-model ground
+    /// weight, in the best facing; when the game refuses a tile (owner range, class, owner off the board) the next best is
+    /// tried. Summons do not count toward the deploy cap (deployCount counts operators). Ties keep the scan order (rows from
+    /// the back, columns left to right; facings right, up, down, left).
+    pub fn place_summons(&mut self) {
+        let d = self.d;
+        let model = self.field_model();
+        let gw = |k: Key| model.ground.iter().find(|x| x.0 == k).map(|x| x.1).unwrap_or(0.0);
+        let stacks: Vec<u32> = self.hand.iter().chain(self.temp.iter()).flatten().filter(|p| p.kind == Kind::Token).map(|p| p.uid).collect();
+        for su in stacks {
+            let n = self.piece(su).map(|p| p.count.unwrap_or(1).max(1)).unwrap_or(0);
+            for _ in 0..n {
+                let p = match self.piece(su) { Some(p) if p.kind == Kind::Token => p.clone(), _ => break };
+                if matches!(self.find(su), Some(Loc::Board(_)) | None) { break; }
+                let owner = p.owner_uid.and_then(|o| self.piece(o)).map(|o| o.id);
+                let rg = summon_range(d, p.id, owner);
+                let cls = d.econ().token_place_class(p.id);
+                let map = self.deploy_map_now();
+                let mut cands: Vec<(f64, Key, Dir)> = vec![];
+                for r in (FIELD_R0..=FIELD_R1).rev() {
+                    for col in FIELD_C0..=FIELD_C1 {
+                        if !crate::player::can_place(&map, cls, r, col) || self.board.has((r, col)) { continue; }
+                        for dir in [Dir::Right, Dir::Up, Dir::Down, Dir::Left] {
+                            let v: f64 = rg.iter().map(|&(dr, dc)| { let (a, b) = rotate_offset(dr, dc, dir); gw((r + a, col + b)) }).sum();
+                            cands.push((v, (r, col), dir));
+                        }
+                    }
+                }
+                cands.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+                let mut placed = false;
+                for &(_, k, dir) in &cands { if self.move_to_board(su, k.0, k.1, dir).is_ok() { placed = true; break; } }
+                if !placed { break; }
+            }
+        }
+    }
     pub fn plan_layout(&mut self, pieces: &[Piece]) -> Vec<(u32, Key, Dir)> {
         let d = self.d;
         let model = self.field_model();
@@ -373,9 +447,7 @@ impl<'d> Game<'d> {
         let e = match d.rec("enemies", &key) { Some(e) => e, None => return 0.5 };
         let st = match e.get("stats").filter(|x| x.is_object()) { Some(s) => s, None => return 0.5 };
         let model = self.field_model();
-        let sc = d.mode.get("enemyScale").and_then(|x| x.get(self.round.to_string())).filter(|x| x.is_object());
-        let hp_mul = sc.map(|e| crate::jsmath::max(0.01, jsv::num_or(e.get("hp"), 1.0))).unwrap_or(1.0);
-        let sp_mul = sc.map(|e| crate::jsmath::max(0.01, jsv::num_or(e.get("speed"), 1.0))).unwrap_or(1.0);
+        let (hp_mul, sp_mul) = bot_scale(d, self.round);
         let sv = |f: &str| st.get(f).and_then(|x| x.as_f64());
         let hp = crate::jsmath::max(1.0, nz(sv("maxHp"), 1000.0) * hp_mul);
         let (def, res) = (nz(sv("def"), 0.0), nz(sv("res"), 0.0));

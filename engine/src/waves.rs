@@ -171,6 +171,9 @@ pub fn make_type_schedule(d: &Data, rng: &mut Rng, factions_: &[String]) -> Vec<
 pub fn setup_match_waves(d: &Data, rng: &mut Rng) -> Setup {
     let stage_ids = jsv::strs(d.mode.get("stages"));
     let pairs: Vec<(String, f64)> = stage_ids.iter().filter_map(|id| d.rec("stages", id).map(|s| (id, s))).filter(|(_, s)| s.get("active").and_then(|a| a.as_bool()) != Some(false) && jsv::to_number(s.get("weight")) > 0.0).map(|(id, s)| (id.clone(), jsv::to_number(s.get("weight")))).collect();
+    // SH_STAGE_W=<stage:mult,…> (2026-12-14, the hard maps more often in training; training only via ECON_TRAIN_ONLY): each listed map's
+    // weight × mult (a stage id or its short form, e.g. m09:5). The draw takes the same one random number either way.
+    let pairs: Vec<(String, f64)> = pairs.into_iter().map(|(id, w)| (id.clone(), w * stage_mult(&id))).collect();
     let mut stage_id = if pairs.is_empty() { None } else { weighted_pick(rng, &pairs) };
     if stage_id.is_none() {
         let mut any: Vec<String> = d.file("stages").and_then(|s| s.as_object()).map(|o| jsv::js_keys(o).into_iter().filter(|id| d.rec("stages", id).map(|s| jsv::truthy(s.get("active"))).unwrap_or(false)).map(|s| s.to_string()).collect()).unwrap_or_default();
@@ -181,9 +184,21 @@ pub fn setup_match_waves(d: &Data, rng: &mut Rng) -> Setup {
     let n = special_type_count(d);
     let mut random: Vec<String> = jsv::js_entries(&types).into_iter().map(|(_, t)| t).filter(|t| jsv::truthy(t.get("involveRandom"))).filter_map(|t| t.get("type").and_then(|x| x.as_str()).map(|s| s.to_string())).collect();
     random.sort();
-    let mut shuffled = random.clone();
-    rng.shuffle(&mut shuffled);
-    let chosen: Vec<String> = shuffled[..(n.max(0) as usize).min(shuffled.len())].to_vec();
+    // SH_ETYPE_W=<type:mult,…> (2026-12-14, the hard enemy types more often in training — drawn at the match start, the rounds'
+    // enemies then by the rules; training only via ECON_TRAIN_ONLY): the match's special enemy types are drawn one by one by weight (1 × mult) without replacement
+    // instead of a uniform shuffle; the type schedule and every round's enemies then follow the rules. Unset: the shuffle.
+    let chosen: Vec<String> = if etype_w_set() {
+        let mut left: Vec<(String, f64)> = random.iter().map(|t| (t.clone(), etype_mult(t))).collect();
+        let mut out = vec![];
+        while out.len() < (n.max(0) as usize).min(random.len()) {
+            let t = weighted_pick(rng, &left).unwrap(); left.retain(|x| x.0 != t); out.push(t);
+        }
+        out
+    } else {
+        let mut shuffled = random.clone();
+        rng.shuffle(&mut shuffled);
+        shuffled[..(n.max(0) as usize).min(shuffled.len())].to_vec()
+    };
     let mut facs = chosen.clone();
     let sort_id = |t: &str| types.get(t).and_then(|r| r.get("sortId")).and_then(|x| x.as_f64()).unwrap_or(9.0);
     facs.sort_by(|a, b| { let x = sort_id(a) - sort_id(b); x.partial_cmp(&0.0).unwrap() });
@@ -269,3 +284,24 @@ pub fn build_boss_wave(d: &Data, setup: &Setup, round: i64, boss_id: &str, solo:
     let spawns = template_spawns(d, tpl, pick.as_ref());
     Wave { template_id, spawns, time_limit: f64::INFINITY, pick }
 }
+
+/// SH_STAGE_W: the weight multiplier of a stage (1 when unset or not listed); `m09` matches act3autochess_m09
+fn stage_mult(id: &str) -> f64 {
+    static C: std::sync::OnceLock<Vec<(String, f64)>> = std::sync::OnceLock::new();
+    let v = C.get_or_init(|| std::env::var("SH_STAGE_W").ok().filter(|s| !s.trim().is_empty()).map(|s| s.split(',').map(|kv| {
+        let (k, m) = kv.split_once(':').expect("SH_STAGE_W: stage:mult,…");
+        (k.trim().to_string(), m.trim().parse::<f64>().expect("SH_STAGE_W: a number after the colon"))
+    }).collect()).unwrap_or_default());
+    v.iter().find(|(k, _)| id == k || id.ends_with(&format!("_{}", k))).map(|x| x.1).unwrap_or(1.0)
+}
+
+/// SH_ETYPE_W: the draw weight multiplier of a special enemy type (factions.types key, e.g. REBORN:3); 1 when not listed
+fn etype_cfg() -> &'static Option<Vec<(String, f64)>> {
+    static C: std::sync::OnceLock<Option<Vec<(String, f64)>>> = std::sync::OnceLock::new();
+    C.get_or_init(|| std::env::var("SH_ETYPE_W").ok().filter(|s| !s.trim().is_empty()).map(|s| s.split(',').map(|kv| {
+        let (k, m) = kv.split_once(':').expect("SH_ETYPE_W: type:mult,…");
+        (k.trim().to_string(), m.trim().parse::<f64>().expect("SH_ETYPE_W: a number after the colon"))
+    }).collect()))
+}
+fn etype_w_set() -> bool { etype_cfg().is_some() }
+fn etype_mult(t: &str) -> f64 { etype_cfg().as_ref().and_then(|v| v.iter().find(|x| x.0 == t)).map(|x| x.1).unwrap_or(1.0) }

@@ -16,6 +16,11 @@ EVAL_ONLY=1 (load <out.pt>, no training, run the tests), SKIP_TEST=1 (train only
 a checkpoint every epoch (<out.pt>, plus <out>.val.pt at the best val pair accuracy); test groups by data source (seed range);
 SCORER_MEMFRAC caps the GPU memory (default 0.8 of the card: the data take ~6.5 GB on the device, the peak is ~10 GB at d128); progress every 500 batches;
 SCORER_HOSTDATA=1 keeps the candidate arrays on the host (default for models bigger than d128 L3).
+Terrain (2026-12-15): each piece token gets an embedding of the tile type of its cell (train/terrain.py: special floor, else
+blower airflow, else road / low ground enemies do not walk on / high; looked up from the stage index s_meta[:, 3] and the candidate's tile, so
+feature files need no new column), zero at the start with row 0 (bench) a padding row: SCORER_INIT / EVAL_ONLY from a
+checkpoint without it start from exactly that model and learn it.
+SCORER_TERRAIN=0 builds the model without it (the earlier network; needs a checkpoint without it too).
 """
 import sys, math, time
 import numpy as np
@@ -33,6 +38,19 @@ s_sid, s_sf, s_mask, s_gl, s_ecnt, s_meta = (D[k] for k in ('s_sid', 's_sf', 's_
 c_state, c_tile, c_dir, c_front, c_behind, c_geo, c_y, c_pos = (D[k] for k in ('c_state', 'c_tile', 'c_dir', 'c_front', 'c_behind', 'c_geo', 'c_y', 'c_pos'))
 NS, T = s_sid.shape; G = 19 * 21
 boss_state = s_meta[:, 2].astype(bool)
+# SCORER_HC_OBJ=kill (2026-12-15: at the Hidden Core the placement should be scored by the kill and its speed, layers no
+# longer matter in the last round): at a
+# Hidden Core prep (a leader state with gl[6] = 1, the last round) the share head's target becomes kill + HC_SHARE_W × share
+# (features.py: y[3] = the seeds' kill rate, y[0] = the pool share depleted), so the leader objective share + LEADER_W × kill-speed
+# becomes kill + LEADER_W × kill × speed + HC_SHARE_W × share: a kill outranks any near-kill, the share only separates layouts
+# that kill equally often. Layers never entered the leader objective. Final Assault preps keep share + LEADER_W × kill-speed.
+# The pickers (scorer_ref, stronghold-rs gen.rs objective_b) read the heads, so they follow without a change.
+HC_OBJ = E.get('SCORER_HC_OBJ', '') == 'kill'; HC_SHARE_W = float(E.get('SCORER_HC_SHARE_W', 0.2))
+hc_state = boss_state & (s_gl[:, 6] > 0.5)
+if HC_OBJ:
+    c_y = np.array(c_y, np.float32); ch = hc_state[c_state]
+    c_y[ch, 0] = c_y[ch, 3] + HC_SHARE_W * c_y[ch, 0]
+    print(f'SCORER_HC_OBJ=kill: {hc_state.sum()} Hidden Core states ({ch.sum()} candidates) → target kill + {HC_SHARE_W:g} × share')
 # candidate ranges per state (contiguous)
 starts = np.searchsorted(c_state, np.arange(NS)); ends = np.searchsorted(c_state, np.arange(NS), side='right')
 split = (s_meta[:, 0] * 2654435761 % 2 ** 32) % 10
@@ -48,8 +66,9 @@ print(f'same-seed pairs {len(PA)}'); print(f'states {NS} (boss {boss_state.sum()
 # targets normalised
 YS = np.array([10, 20, 10, 50, 1], np.float32)       # normal: lp, layers, temp, kills
 YB = np.array([1, 1, 1, 1, 1], np.float32)           # boss: share, kill, layers/50
+LEADER_W = float(E.get('SCORER_LEADER_W', 0.2))   # boss objective share + LEADER_W × y[1] (0.5 with features.py SCORER_LEADER_OBJ=linear)
 def true_obj(y, pos, boss):
-    return np.where(boss, y[:, 0] + 0.2 * y[:, 1], -y[:, 0] + LAM * (y[:, 1] + y[:, 2] + pos))
+    return np.where(boss, y[:, 0] + LEADER_W * y[:, 1], -y[:, 0] + LAM * (y[:, 1] + y[:, 2] + pos))
 
 T_ = lambda a, dt=torch.float32: torch.as_tensor(a, dtype=dt)
 S = dict(sid=T_(s_sid, torch.long), sf=T_(s_sf), mask=T_(s_mask), gl=T_(s_gl), ecnt=T_(np.log1p(s_ecnt)), stage=T_(s_meta[:, 3], torch.long), boss=T_(s_meta[:, 4], torch.long))
@@ -69,6 +88,12 @@ print(f'candidate arrays on the {"host" if HOST else "device"}', flush=True)
 del c_tile, c_dir, c_front, c_behind, c_geo   # the numpy copies (C holds what is needed, on the device or the host)
 
 NB_ALL = int(E.get('SCORER_NB', 0)) or int(s_sid.max()) + 1   # id vocab; v4 runs pass the full vocab so unseen operators get a row
+TERRAIN = E.get('SCORER_TERRAIN', '1') == '1'
+if TERRAIN:   # terrain of every (stage index, board index); column G = off the board (bench)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import terrain as TR
+    TER = torch.as_tensor(TR.table()).to(dev); NTER = TR.N
+    print(f'terrain input: {NTER} tile-type ids, special-floor / airflow cells {int(((TER > 0) & (TER < 9)).sum())} over {TER.shape[0]} stages', flush=True)
 class Scorer(nn.Module):
     def __init__(s, nb=NB_ALL, fs=s_sf.shape[2], fg=s_gl.shape[1], fe=s_ecnt.shape[1], d=int(E.get('SCORER_D', 128))):
         super().__init__()
@@ -80,6 +105,9 @@ class Scorer(nn.Module):
         s.enc = nn.TransformerEncoder(layer, int(E.get('SCORER_L', 3)))
         s.head_n = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, 4))
         s.head_b = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, 3))
+        s.ter = NTER if TERRAIN else 0
+        if s.ter:   # created last (the other parameters draw the same initial values); zero, row 0 (none) a padding row
+            s.teremb = nn.Embedding(s.ter, d, padding_idx=0); nn.init.zeros_(s.teremb.weight)
     def forward(s, ci):
         st = CST[ci]
         sid, sf, mask = S['sid'][st], S['sf'][st], S['mask'][st]
@@ -91,8 +119,10 @@ class Scorer(nn.Module):
         cc = ci.cpu() if HOST else ci
         cg = lambda a: a[cc].to(dev, non_blocking=True)                         # a no-op when the arrays are on the device
         onb = (~cg(c_tile_bench)).float().unsqueeze(-1)
-        x = torch.cat([base, s.temb(cg(C['tile']).long()), s.demb(cg(C['dir']).long()), onb, cg(C['geo']).float(), nb(cg(C['front']).long()), nb(cg(C['behind']).long())], -1)
+        tl = cg(C['tile']).long()
+        x = torch.cat([base, s.temb(tl), s.demb(cg(C['dir']).long()), onb, cg(C['geo']).float(), nb(cg(C['front']).long()), nb(cg(C['behind']).long())], -1)
         x = s.tok(x)
+        if s.ter: x = x + s.teremb(TER[S['stage'][st][:, None], tl])
         g = s.glob(torch.cat([S['gl'][st], S['ecnt'][st], s.semb(S['stage'][st]), s.bemb(S['boss'][st])], -1)).unsqueeze(1)
         h = s.enc(torch.cat([g, x], 1), src_key_padding_mask=torch.cat([torch.zeros_like(mask[:, :1]), 1 - mask], 1).bool())
         m = mask.unsqueeze(-1)
@@ -103,7 +133,7 @@ def predict_obj(model, ci):
     pn, pb = model(ci)
     yn = pn * torch.tensor(YS[:4], device=dev); yb = pb
     isb = ISB[ci]
-    obj = torch.where(isb, yb[:, 0] + 0.2 * yb[:, 1], -yn[:, 0] + LAM * (yn[:, 1] + yn[:, 2] + POS[ci]))
+    obj = torch.where(isb, yb[:, 0] + LEADER_W * yb[:, 1], -yn[:, 0] + LAM * (yn[:, 1] + yn[:, 2] + POS[ci]))
     return pn, pb, obj
 
 def batch_cands(states):
@@ -144,8 +174,9 @@ def evaluate(model, states, label):
     model.eval()
     sp, top1, regret_m, regret_s, regret_r, gain_vs_start = [], [], [], [], [], []
     rows = {'normal': [], 'boss': []}
-    for k in range(0, len(states), 256):
-        ss = states[k:k + 256]
+    EVB = int(E.get('SCORER_EVB', 256))   # states per evaluation batch (the placement loop uses 64 under SCORER_MEMFRAC 0.15: 256 ran out of memory)
+    for k in range(0, len(states), EVB):
+        ss = states[k:k + EVB]
         ci = batch_cands(ss)
         _, _, obj = predict_obj(model, ci)
         obj = obj.cpu().numpy(); cc = ci.cpu().numpy()
@@ -164,9 +195,10 @@ def evaluate(model, states, label):
     A, Bb = PA[pidx], PB[pidx]
     allc = np.unique(np.concatenate([A, Bb]))
     pred = {}
-    for k in range(0, len(allc), 20000):
-        cc = torch.as_tensor(allc[k:k + 20000], device=dev); _, _, o2 = predict_obj(model, cc)
-        for c_, v_ in zip(allc[k:k + 20000], o2.cpu().numpy()): pred[c_] = v_
+    EVC = int(E.get('SCORER_EVC', 20000))   # candidates per pair-accuracy batch (the loop uses 4000 under memfrac 0.15)
+    for k in range(0, len(allc), EVC):
+        cc = torch.as_tensor(allc[k:k + EVC], device=dev); _, _, o2 = predict_obj(model, cc)
+        for c_, v_ in zip(allc[k:k + EVC], o2.cpu().numpy()): pred[c_] = v_
     d = tobj_np(A) - tobj_np(Bb); bp = boss_state[c_state[A]]
     accs = {}
     for kind, msk in (('normal', ~bp), ('boss', bp)):
@@ -195,10 +227,13 @@ if E.get('EVAL_ONLY') == '1':
     if n0 != n1:   # an older checkpoint (v3b: ids seen in its own data): ids it never saw get the mean embedding
         w2 = w.mean(0, keepdim=True).repeat(n1, 1); w2[:min(n0, n1)] = w[:min(n0, n1)]; sd['idemb.weight'] = w2
         print(f'idemb rows {n0} -> {n1}; states with an id >= {n0}: {int((s_sid >= n0).any(1).sum())}', flush=True)
+    if model.ter and 'teremb.weight' not in sd: sd['teremb.weight'] = torch.zeros_like(model.teremb.weight); print('terrain input added at zero', flush=True)
     model.load_state_dict(sd); EPOCHS = 0
     print(f"eval only: {E.get('EVAL_CKPT', OUT)} (epoch {ck.get('epoch')})", flush=True)
 if E.get('SCORER_INIT'):   # warm start (weights only; Adam's moments rebuild during the warm-up), e.g. resuming a killed run
-    model.load_state_dict(torch.load(E['SCORER_INIT'], map_location=dev, weights_only=False)['model']); print(f"init from {E['SCORER_INIT']}", flush=True)
+    sd = torch.load(E['SCORER_INIT'], map_location=dev, weights_only=False)['model']
+    if model.ter and 'teremb.weight' not in sd: sd['teremb.weight'] = torch.zeros_like(model.teremb.weight); print('terrain input added at zero', flush=True)   # a scorer from before it: the same outputs
+    model.load_state_dict(sd); print(f"init from {E['SCORER_INIT']}", flush=True)
 opt = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-4)
 BS = 48
 steps_per_epoch = math.ceil(len(tr_idx) / BS)
@@ -216,11 +251,11 @@ for ep in range(EPOCHS):
             mem = f'  reserved {torch.cuda.memory_reserved() / 2**30:.1f} GiB' if dev.type == 'cuda' else ''
             print(f'  epoch {ep+1} batch {nb}/{steps_per_epoch}  {time.time()-t0:.0f}s{mem}', flush=True)
     print(f'epoch {ep+1}/{EPOCHS}  loss {agg[0]/nb:.4f} (reg-n {agg[1]/nb:.4f} reg-b {agg[2]/nb:.4f} rank {agg[3]/nb:.4f})  {time.time()-t0:.0f}s', flush=True)
-    torch.save({'model': model.state_dict(), 'epoch': ep + 1}, OUT)
+    torch.save({'model': model.state_dict(), 'epoch': ep + 1, 'leader_w': LEADER_W}, OUT)
     if (ep + 1) % 3 == 0 or ep + 1 == EPOCHS:
         v = evaluate(model, va_idx, 'val'); a = v['acc']
         score = 0.5 * a.get('normal', 0) + 0.5 * a.get('boss', 0)
-        if score > best_val: best_val = score; torch.save({'model': model.state_dict(), 'epoch': ep + 1, 'val': float(score)}, VALOUT); print(f'  best val so far (mean pair accuracy {100*score:.2f}%) -> {VALOUT}', flush=True)
+        if score > best_val: best_val = score; torch.save({'model': model.state_dict(), 'epoch': ep + 1, 'val': float(score), 'leader_w': LEADER_W}, VALOUT); print(f'  best val so far (mean pair accuracy {100*score:.2f}%) -> {VALOUT}', flush=True)
 if EPOCHS: print(f'saved {OUT} (last epoch); best val {VALOUT}', flush=True)
 if E.get('SKIP_TEST') == '1': sys.exit(0)
 print('--- test (held-out matches) ---', flush=True)

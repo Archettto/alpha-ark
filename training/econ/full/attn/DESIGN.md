@@ -20,6 +20,47 @@
 
 Offers, cards and 选择自编 choices stay candidate features (their dyn columns), not tokens.
 
+### Inputs added later (each behind a switch; unset = the tokens as before)
+A new input goes into a column every earlier net saw as 0 (an int column with no embedding section, or a float column it
+never saw non-zero), so a net trained without it keeps its policy once the input is on: a new embedding section is appended
+after the last one (zero rows, `pad_emb`; a resumed run's Adam moments are padded too, `pad_adam`), and the fproj weights of a
+new float column are zeroed (`zero_inputs.py` for an exported net, `ECON_ZERO_IN` in ppo_attn.py for a run: fproj column =
+token type × 32 + float column).
+
+| switch (date) | token, column | content | net side |
+|---|---|---|---|
+| — (12-06) | global int 5 | the hidden core from the Hidden Core round on | section 'hcboss' (7) |
+| ECON_OFFER_FEAT (12-12) | global float 30 / 31 | a reward offer waiting for room: best open slot's tier / 6, a merge | fproj 30, 31 |
+| ECON_MERGE_FEAT (12-12) | unit float 22, item float 7 | a 拟态物质-like item completes this merge / this card does | fproj 54, 135 |
+| SH_MAP_FEAT (12-15) | global int 6 | the stage (stronghold-rs tokens.rs STAGES: m01–m06, m09–m12 → 1–10; 0 unknown) | section 'stage' (11) |
+| SH_MAP_FEAT (12-15) | global int 7–11 | the special tiles on the deployable cells (board.rs build_deploy_map) of the coming fight's field: every kind k with n > 0 cells, in kind order, as (k − 1) × 15 + min(n, 15) — a bag of (kind, count) | section 'tilecnt' (121), shared by the five columns |
+| SH_MAP_FEAT (12-15) | unit float 23–31 (board units) | the special tile under the operator on the coming fight's field: 23–29 kind one-hot (column 22 + k), 30 on a blower's airflow (气流), 31 that airflow's ATK change for the operator's facing (+0.3 with, −0.3 against, 0 across) | fproj 55–63 |
+
+Special tile kinds (fixed ids; the sim's terrain codes): 0 none, 1 沼泽 mire, 2 烟雾 smog, 3 深水 deepsea, 4 活性源石 infection,
+5 加速 speedup, 6 草丛 duelGrass, 7 any other special floor (a legend `special` / terrain / tile key not in the lists, so a new
+floor type is flagged, not dropped), 8 (counts only) a blower's airflow. Every cell comes from the stage data — the rows, the
+`tiles` legend (`terrain`, `special`, `tileKey`, as the battle grid reads them) and the active blowers' `rangeTiles` — on the
+field the next fight is on (the normal board, or the boss field's left half in the leader rounds; board.rs field_tile); nothing
+is hard-coded. V3_1 / V3_1_1 deployable cells: m04 2 infection, m05 3 airflow (6 airflow cells on the board, 3 deployable),
+m06 3 mire, m09 4 grass, m12 3 speedup, the same on the leader field; smog (act2 m03) and deepsea (act1 / act2 m05, act2 m04)
+only in older versions. `sh_env map-tiles <out.jsonl>` dumps every stage × field × cell × facing (a reference for
+other implementations of these inputs).
+
+The global token has no free float column (0–29 the state, 30 / 31 the offer), so the per-map counts are int columns with an
+embedding section, zero at the start like 'stage'. sh_env reads every int column through the exported net's `off` table, so
+a net exported without the new sections ignores columns 6–11, and infer_server.py serves such an export with its own table (emb
+padded).
+
+Bringing SH_MAP_FEAT into a running PPO run (T5): set SH_MAP_FEAT=1 (sh_env reads it) and append the new fproj
+columns to ECON_ZERO_IN with the resume iteration — `;fproj:55,56,57,58,59,60,61,62,63@<iteration of the resume>` — so only
+those columns are zeroed in the trained net at that start (the 12-12 parts stay at ECON_ZERO_AT); the reference net gets every
+part at every launch. state.pt loads as it is (emb 554 → 684 rows, Adam moments padded with zeros).
+Checked 12-15 (T5 i1299 export, T5 i1322 state.pt, the formal test's switches): 200 games with the switch off, map-tok
+sh_env = main's byte for byte; on, with fproj 55–63 zeroed, the same decisions / logits / values (the raw net: 37 of 200 games
+differ); PyTorch padded + zeroed on the new tokens = main's model on the old ones (500 steps, max |Δ| 0); with random weights on
+every new input Rust = PyTorch ≤ 3.6e-5 and a JavaScript port = Rust ≤ 2.8e-5 (15.9k steps, all nine stages, argmax ties only); a CPU resume of
+ppo_attn from the real state.pt replays the old net's rollout exactly and trains; infer_server serves old and new exports.
+
 ## Network
 - Token embeddings → 3 transformer layers (d 128, 4 heads, FFN 512, pre-norm), ~0.8M parameters, ~35M MAC per decision
   (the current MLP ~5M; the forward is 4% of a rollout today, so rollouts slow by ~25%).

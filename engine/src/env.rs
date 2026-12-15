@@ -209,8 +209,9 @@ impl<'d> Game<'d> {
         }
         if !self.temp_empty() { self.resolve_stash(); }
     }
-    /// items.js destroy(uid): an unequipped item is destroyed (its stock released, onDestroy reason 'player')
-    fn destroy_item(&mut self, uid: u32) -> bool {
+    /// items.js destroy(uid): an unequipped item is destroyed (its stock released, onDestroy reason 'player'). Also the econ
+    /// seat's 销毁 (ECON_ITEM_DESTROY), whose candidates offer only the 整备区 and the equipment row.
+    pub fn destroy_item(&mut self, uid: u32) -> bool {
         if self.gate().is_err() { return false; }
         let loc = match self.find(uid) { Some(l) => l, None => return false };
         if matches!(loc, Loc::Equipped { .. }) || self.at(loc).kind != Kind::Item { return false; }
@@ -243,6 +244,9 @@ impl<'d> Game<'d> {
 /// possibly set low first, as the teacher does) — with the prep-end Game, the round's wave, the kind (None = normal,
 /// Some(hidden)) and the LP set; the teacher's hill-climb is skipped and the leader fights use the vanilla layout
 pub type CaptureFn<'a, 'd> = &'a mut dyn FnMut(&Game<'d>, &crate::teach::WaveJs, Option<bool>, Option<f64>);
+/// SH_NO_AUTOSELL=1 (2026-12-13): no automatic sale of the weakest 整备区 piece at the prep end when the 整备区 is full (the
+/// real game keeps it full); off = env_full's rule
+fn no_autosell() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_NO_AUTOSELL").map(|v| v == "1").unwrap_or(false)) }
 pub fn run_game(sh: &Shared, cfg: &Cfg, seed: u32, replay: Option<&Replay>) -> GameOut { run_game_cap(sh, cfg, seed, replay, None) }
 /// run_game with a state capture (the teacher must be on: cfg.teach; its pn / boss_low_lp drive the sampling)
 pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Replay>, mut capture: Option<CaptureFn<'_, 'd>>) -> GameOut {
@@ -265,6 +269,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     // ECON_REAL: [round, LP at prep start, shop level, fielded, deploy cap] per prep; LP at the end of the Final Assault prep;
     // the leader pool share depleted and the team LP when each boss field ends (the wrapped _finishFinal)
     let mut lp_real: Vec<Vec<Value>> = vec![];
+    let (mut auto_sold, mut auto_full): (Vec<i64>, Vec<i64>) = (vec![], vec![]);
     let mut det: Vec<Value> = vec![]; let mut det_acts: Vec<Value> = vec![]; // SH_DETAIL
     let mut fa_lp: Option<f64> = None;
     let (mut share_fa, mut share_hc): (Option<(f64, f64)>, Option<f64>) = (None, None);
@@ -487,6 +492,21 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
                 // the plan: the listed hidden cores, and one of the others (the game's own when it drew one, else one from the
                 // seed's hash)
                 let all: Vec<String> = d.boss_weights(true).into_iter().map(|x| x.0).collect();
+                if let Some(n) = hc_branch_random() {
+                    // SH_HC_BRANCH=random:N: the game's own hidden core (drawn as the mode draws it, uniform in 规程20) and N − 1
+                    // others drawn from the rest by the seed, each weighted 1 / (the plan's size)
+                    let mut rest: Vec<String> = all.iter().filter(|h| **h != h0).cloned().collect();
+                    let mut x = (seed ^ 0x51ed_270b).wrapping_mul(2654435761);
+                    let mut plan = vec![h0.clone()];
+                    while plan.len() < n && !rest.is_empty() {
+                        x = x.wrapping_mul(2654435761).wrapping_add(0x9e37_79b9);
+                        let i = ((x >> 7) as usize) % rest.len();
+                        plan.push(rest.remove(i));
+                    }
+                    let w = 1.0 / plan.len() as f64;
+                    br_hc0 = Some((h0.clone(), w));
+                    br_todo = plan.into_iter().filter(|h| *h != h0).map(|h| (h, w)).rev().collect();
+                } else {
                 let others: Vec<String> = all.iter().filter(|h| !listed.iter().any(|l| &l.0 == *h)).cloned().collect();
                 let w_of = |h: &str| listed.iter().find(|l| l.0 == h).map(|l| l.1).unwrap_or(*w_other);
                 let mut plan: Vec<String> = listed.iter().map(|l| l.0.clone()).filter(|h| all.contains(h)).collect();
@@ -494,6 +514,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
                 else if !others.is_empty() && *w_other > 0.0 { plan.push(others[((seed ^ 0x51ed_270b).wrapping_mul(2654435761) >> 7) as usize % others.len()].clone()); }
                 br_hc0 = Some((h0.clone(), w_of(&h0)));
                 br_todo = plan.into_iter().filter(|h| *h != h0).map(|h| { let w = w_of(&h); (h, w) }).rev().collect();
+                }
                 br_trunk_n = steps.len();
                 snap = Some(Snap { g: g.clone(), wrs: wrs.clone(), rs: rs.clone(), trnd_s: trnd.s, lp_real: lp_real.clone(), fa_lp, share_fa, share_hc, tb_fa, tb_hc,
                     l14: l14.clone(), st_fight: st_fight.clone(), picks: picks.clone(), pick_ms, probes: probes.clone(), probe_ms, scores: scores.clone(), phi, st,
@@ -596,7 +617,13 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         // prepEnd
         if cfg.no_hunt { g.bot_fa_hunt = Some(r); }
         g.bot_resolve_temp();
-        if g.hand.iter().all(|x| x.is_some()) { g.sell_weakest_hand(true, false); }
+        // env_full prepEnd: a full 整备区 → the bot sells its weakest piece (B.freeHandSlot). The real game has no such rule (seen
+        // 2026-12-13: a full 整备区 stays full into the next round, offers and buys are blocked); SH_NO_AUTOSELL=1 drops it.
+        // The rounds where it sold go to real.autoSell either way.
+        if g.hand.iter().all(|x| x.is_some()) {
+            if !no_autosell() { if g.sell_weakest_hand(true, false) && real && !auto_sold.contains(&r) { auto_sold.push(r); } }
+            else if real && !auto_full.contains(&r) { auto_full.push(r); }
+        }
         if real && g.wave.is_none() && r == d.boss_round() { fa_lp = Some(g.lp); }
         if real { if let Some(last) = lp_real.last_mut() { if last[0] == json!(r) { last.extend([json!(g.shop.level), json!(g.deploy_count()), json!(g.deploy_cap())]); } } }
         if let (true, Some(pc)) = (real, cfg.pick.as_ref()) {
@@ -626,6 +653,12 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
                 pick_ms += t0.elapsed().as_secs_f64() * 1000.0;
             }
         }
+        // ECON_GEN_MEASURE: measure only — the layout against the best of the generator's samples (teach::gen_measure)
+        if let (true, Some(gc)) = (real, cfg.gen.as_ref()) { if crate::teach::gen_measure_on() { crate::teach::gen_measure(&mut g, gc); } }
+        // ECON_GEN_LABEL: label only — normal-round records for the generator's expert iteration (teach::gen_label)
+        if let (true, Some(gc)) = (real, cfg.gen.as_ref()) { if crate::teach::gen_label_on() { crate::teach::gen_label(&mut g, gc); } }
+        // SH_SUMMON_PLACE: the placeable summons onto the board after the layout (bot::place_summons)
+        if crate::bot::summon_place_on() { g.place_summons(); }
         if let (Some(cb), Some(t)) = (capture.as_mut(), teacher.as_ref()) {
             // the teacher's trnd draws in label_boss / label_normal order, without its hill-climb
             if g.wave.is_none() {
@@ -694,8 +727,13 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         let lc_pre = if crate::layercap::live_on() { Some(crate::layercap::layers_of(&g)) } else { None };
         let mut ev = Ev { round: Some(r), ..Default::default() };
         g.dispatch(Hook::PrepEnd, &mut ev);
+        let offers_pre = if detail_on() && real { Some(offers_detail(&g)) } else { None };
         g.ps_end_prep();
-        if detail_on() && real { det.push(round_detail(&g, r, std::mem::take(&mut det_acts))); }
+        if detail_on() && real {
+            let mut v = round_detail(&g, r, std::mem::take(&mut det_acts));
+            if let (Some(o), Some(off)) = (v.as_object_mut(), offers_pre) { o.insert("offers".into(), off); }
+            det.push(v);
+        }
         if let Some(pre) = lc_pre { crate::layercap::live_push(json!({ "line": "prepEnd", "round": r, "before": pre, "after": crate::layercap::layers_of(&g) })); }
         // ECON_LINEUP14=1: real.lp's sixth column, the active bonds' layers the round's fight starts with (after onPrepEnd;
         // at the Final Assault the start of hidSum, which then adds the fight's layer gains (teach::finish_final); at the
@@ -763,6 +801,12 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             crate::teach::settle_normal(&mut g, &pp);
             if detail_on() { if let Some(o) = det.last_mut().and_then(|v| v.as_object_mut()) { if o.get("r") == Some(&json!(r)) {
                 o.insert("lpAfter".into(), crate::teach::jn(g.lp)); o.insert("layersAfter".into(), crate::teach::jn(active_layers(&g)));
+                // the normal fight (2026-12-12, failure analysis 0a): the counted leaks [enemy, boss], kills / total, own deaths
+                let leaked: Vec<Value> = pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.iter()
+                    .filter(|l| l.is_object() && l.get("counted") != Some(&json!(false)))
+                    .map(|l| json!([l.get("enemyKey").cloned().unwrap_or(Value::Null), if l.get("boss") == Some(&json!(true)) { 1 } else { 0 }])).collect()).unwrap_or_default();
+                o.insert("fight".into(), json!({ "leaked": leaked, "killed": pp.get("killed").cloned().unwrap_or(Value::Null),
+                    "total": pp.get("total").cloned().unwrap_or(Value::Null), "deaths": pp.get("deaths").cloned().unwrap_or(Value::Null) }));
             } } }
             if let Some(pre) = lc_pre { crate::layercap::live_push(json!({ "line": "settle", "round": r, "before": pre, "after": crate::layercap::layers_of(&g), "battle": pp.get("layerGains").cloned().unwrap_or(Value::Null) })); }
             if !g.alive { outcome = Some((false, false, false)); break; }
@@ -812,6 +856,8 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             "lp": lp_real, "lvl": g.shop.level });
         let o = v.as_object_mut().unwrap();
         if !picks.is_empty() { o.insert("picks".into(), Value::Array(picks)); }
+        if !auto_sold.is_empty() { o.insert("autoSell".into(), json!(auto_sold)); }
+        if !auto_full.is_empty() { o.insert("handFull".into(), json!(auto_full)); }
         o.insert("pickMs".into(), json!(pick_ms.round() as i64));
         // SH_BOSSES=1: the leaders this game drew (Final Assault / Hidden Core boss ids), for per-leader slices
         if std::env::var("SH_BOSSES").map(|v| v == "1").unwrap_or(false) {
@@ -984,9 +1030,11 @@ fn act_detail(g: &Game, act: &Act) -> Option<Value> {
         Act::Buy(i) => json!(["buy", g.shop.slots.get(*i).and_then(|s| s.as_ref()).map(|s| piece_name(d, s.kind, s.id))]),
         Act::Offer(i) => json!(["offer", g.offers.first().and_then(|o| o.slots.get(*i)).map(|s| piece_name(d, s.kind, s.id))]),
         Act::Sell(u) => json!(["sell", pn(*u)]),
+        Act::Destroy(u) => json!(["destroy", pn(*u)]),
         Act::Field(u) => json!(["field", pn(*u)]),
         Act::Bench(u) => json!(["bench", pn(*u)]),
-        Act::Equip(a, b) => json!(["equip", pn(*a), pn(*b)]),
+        // 4th: 1 when the item sits past the 5-slot equipment row (the overflow queue the real game does not let you equip from)
+        Act::Equip(a, b) => json!(["equip", pn(*a), pn(*b), g.temp.iter().position(|p| p.as_ref().map(|q| q.uid) == Some(*a)).map(|i| if i >= crate::game::TEMP_SIZE { 1 } else { 0 }).unwrap_or(0)]),
         Act::Link(a, b) => json!(["link", pn(*a), pn(*b)]),
         a => json!([a.kind()]),
     })
@@ -1008,8 +1056,27 @@ fn round_detail(g: &Game, r: i64, acts: Vec<Value>) -> Value {
     for (i, b) in g.bonds.iter().enumerate() {
         if let Some(s) = b { if s.active || (s.layers != 0.0 && !s.layers.is_nan()) { bonds.insert(d.bond(i as crate::data::BId).id.clone(), json!([crate::teach::jn(s.count), s.tier, crate::teach::jn(s.layers)])); } }
     }
-    json!({ "r": r, "lp": crate::teach::jn(g.lp), "funds": crate::teach::jn(g.funds), "lvl": g.shop.level, "deploy": [g.deploy_count(), g.deploy_cap()],
-            "board": board, "hand": hand, "bonds": bonds, "acts": acts })
+    // the item row as the prep ends: [item, slot] (slot ≥ 5 = the overflow queue)
+    let items: Vec<Value> = g.temp.iter().enumerate().filter_map(|(i, p)| p.as_ref().filter(|p| p.kind == Kind::Item).map(|p| json!([piece_name(d, p.kind, p.id), i]))).collect();
+    let mut v = json!({ "r": r, "lp": crate::teach::jn(g.lp), "funds": crate::teach::jn(g.funds), "lvl": g.shop.level, "deploy": [g.deploy_count(), g.deploy_cap()],
+            "board": board, "hand": hand, "items": items, "bonds": bonds, "acts": acts });
+    // 2026-12-14 (for win rates per map and per enemy type): the map (round 1's record) and the round's enemy pick —
+    // [type (factions.types: SPECIAL, FLY …), entry key (factions.entries), normal enemy, elite enemy, fly] — read only
+    if let Some(o) = v.as_object_mut() {
+        if r == 1 { o.insert("stage".into(), json!(g.stage_id)); }
+        if let Some(Some(pk)) = g.setup.picks.get(r as usize) { o.insert("pick".into(), json!([pk.ty, pk.key, pk.normal, pk.elite, pk.fly])); }
+    }
+    v
+}
+/// the offers still pending as the prep ends, read before endPrep lapses them: their open slots, blocked (no room for any),
+/// lapse (dropped at this prep's end)
+fn offers_detail(g: &Game) -> Value {
+    let d = g.d;
+    Value::Array(g.offers.iter().map(|o| {
+        let open: Vec<&crate::game::OfferSlot> = o.slots.iter().filter(|s| !s.sold).collect();
+        json!({ "src": o.source, "tier": o.tier, "slots": open.iter().map(|s| piece_name(d, s.kind, s.id)).collect::<Vec<_>>(),
+                "blocked": !open.is_empty() && open.iter().all(|s| g.hand_slot(s.kind).is_none()), "lapse": o.due <= g.preps_ended })
+    }).collect())
 }
 fn active_layers(g: &Game) -> f64 { g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum() }
 
@@ -1070,10 +1137,17 @@ fn core_ban_w_cfg() -> &'static Option<Vec<(String, f64)>> {
 /// SH_HC_BRANCH=<bossId>:<w>,…,*:<w> (training): the hidden cores each game also plays from the Hidden
 /// Core round's start (the listed ones, and `*` = one of the others: the game's own when it drew one, else one from the seed's
 /// hash), with their weights in the trunk's return (ppo_attn); (listed, weight of `*`) or None
+/// SH_HC_BRANCH=random:N (2026-12-14; training uses random:2, the reward the mean of the two): N hidden cores per game — its own
+/// and N − 1 others from the seed — each with weight 1 / N, no core weighted on its own
+fn hc_branch_random() -> Option<usize> {
+    static C: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *C.get_or_init(|| { let v = std::env::var("SH_HC_BRANCH").ok()?; let n: usize = v.trim().strip_prefix("random:")?.trim().parse().ok()?; assert!(n >= 1, "SH_HC_BRANCH=random:N needs N ≥ 1"); Some(n) })
+}
 fn hc_branch_cfg() -> &'static Option<(Vec<(String, f64)>, f64)> {
     static C: std::sync::OnceLock<Option<(Vec<(String, f64)>, f64)>> = std::sync::OnceLock::new();
     C.get_or_init(|| {
         let v = std::env::var("SH_HC_BRANCH").ok()?;
+        if hc_branch_random().is_some() { return Some((vec![], 1.0)); }
         let mut listed = vec![]; let mut other = 0.0;
         for e in v.split(',') {
             let (b, x) = e.split_once(':').unwrap_or_else(|| panic!("SH_HC_BRANCH={}: expected bossId:weight,…,*:weight", v));

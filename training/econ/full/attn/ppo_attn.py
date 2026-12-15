@@ -41,6 +41,9 @@ Speed options (2026-12-05; all off by default = the original loop):
                    10k-game rollout no longer sits on the disk between iterations.
   <run>/stop       if this file exists at the end of an iteration (after state.pt is saved), it is removed and the run ends
                    there (exit 0; the pending rollout is dropped): a clean point to change resources and resume.
+  SH_MAP_FEAT=1    (12-15, read by sh_env) the map inputs (DESIGN.md): a state.pt from before loads with zero rows for the new
+                   embedding sections (emb and its Adam moments padded); zero the new fproj columns 55–63 at the resume with an
+                   ECON_ZERO_IN part '…;fproj:55,56,57,58,59,60,61,62,63@<resume iteration>' (see ECON_ZERO_IN below).
   ECON_INFER=1     the rollouts' forward on the GPU (E3, 12-06): infer_server.py runs beside the trainer (<run>/infer.sock, log
                    <run>/infer.log; restarted if it died) and sh_env sends it its decisions in batches (stronghold-rs ECON_INFER_SOCK),
                    so the CPUs only play the games. ECON_INFER_GPU = the server's physical GPU (default: the trainer's);
@@ -63,7 +66,7 @@ import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'rl'))
-from model import AttnNet, pad_emb  # noqa: E402
+from model import AttnNet, pad_emb, pad_adam  # noqa: E402
 from tokens import Run  # noqa: E402
 from full_net import game_rewards, game_R, comp, GAMMA, REW, REAL_RW, FULL, PHI_W  # noqa: E402
 import full_net  # noqa: E402
@@ -180,14 +183,44 @@ vopt = torch.optim.Adam(vprobe.parameters(), lr=VPROBE_LR) if VPROBE else None
 sp = os.path.join(runp, 'state.pt')
 if os.path.exists(sp):
     s = torch.load(sp, map_location=dev, weights_only=False)
-    # a run saved before the 'hcboss' section: its emb table and Adam moments get the zero rows too
+    # a run saved before the last sections ('hcboss' 12-06, 'stage' 12-15): its emb table and Adam moments get the zero rows too
     ne = net.emb.weight.shape[0]; ie = [i for i, p in enumerate(net.parameters()) if p is net.emb.weight][0]
     if s['net']['emb.weight'].shape[0] < ne:
-        s['net'] = pad_emb(dict(s['net']), net)
-        for k, v in s['opt']['state'].get(ie, {}).items():
-            if torch.is_tensor(v) and v.dim() == 2: s['opt']['state'][ie][k] = torch.cat([v, v.new_zeros(ne - v.shape[0], v.shape[1])])
+        print(f"state.pt: emb {s['net']['emb.weight'].shape[0]} rows → {ne} (zero rows for the new sections; Adam moments likewise)", flush=True)
+        s['net'] = pad_emb(dict(s['net']), net); pad_adam(s['opt'], ie, ne)
     net.load_state_dict(s['net']); opt.load_state_dict(s['opt']); fused_fix(opt); start = s['iter'] + 1
     if VPROBE and 'vprobe' in s: vprobe.load_state_dict(s['vprobe']); vopt.load_state_dict(s['vopt']); vprobe.fitted = True
+
+# ECON_ZERO_IN=<module>:<col>,…;… (2026-12-12, the new inputs ECON_OFFER_FEAT / ECON_MERGE_FEAT, spec as attn/zero_inputs.py, e.g.
+# "fproj:30,31,54,135"): zero the input weights of columns the nets never saw non-zero, so switching the inputs on leaves both
+# policies as they were. The frozen reference net every launch; the trained net only when the run starts at ECON_ZERO_AT (the
+# iteration the inputs come in — a later resume keeps what it has learned since).
+# A part may carry its own iteration, <module>:<col>,…@<iteration> (2026-12-15, SH_MAP_FEAT's unit columns fproj:55–63 coming in
+# later than the 12-12 inputs): that part is zeroed in the net when the run starts at that iteration, the parts without one at
+# ECON_ZERO_AT; e.g. T5 "fproj:30,31,54,135;fproj:55,56,57,58,59,60,61,62,63@1330" with ECON_ZERO_AT=1022 zeroes only 55–63 in
+# the net at a resume from iteration 1330 (all of them in the reference, every launch). SH_MAP_FEAT's int columns need no
+# zeroing: their embedding sections ('stage', 'tilecnt') start as the zero rows pad_emb appends.
+ZERO_IN = os.environ.get('ECON_ZERO_IN', ''); ZERO_AT = int(os.environ.get('ECON_ZERO_AT', '-1'))
+def zero_parts():
+    """ECON_ZERO_IN → [(module, columns, iteration the net is zeroed at)]"""
+    out = []
+    for part in filter(None, (p.strip() for p in ZERO_IN.split(';'))):
+        spec, at = part.split('@') if '@' in part else (part, ZERO_AT)
+        name, cols = spec.split(':'); out.append((name, [int(c) for c in cols.split(',')], int(at)))
+    return out
+def zero_in(m, at=None):
+    """zero the parts' columns in m (at: only the parts whose iteration is at); → the parts zeroed"""
+    done = []
+    with torch.no_grad():
+        for name, cols, it in zero_parts():
+            if at is not None and it != at: continue
+            w = getattr(m, name).weight
+            for c in cols: w[:, c] = 0
+            done.append(f"{name}:{','.join(map(str, cols))}")
+    return done
+if ZERO_IN:
+    zero_in(ref); zn = zero_in(net, at=start)
+    print(f"ECON_ZERO_IN {ZERO_IN}: zeroed in the reference; in the net at iteration {start}: {';'.join(zn) or 'none'} (ECON_ZERO_AT {ZERO_AT})", flush=True)
 
 
 if WORLD > 1:   # every rank's gradients live in one flat buffer (backward accumulates into it; one all-reduce per step)

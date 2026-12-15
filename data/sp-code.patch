@@ -81,8 +81,8 @@ index 1e1f344d..1d101d02 100644
 +
 +  /**
 +   * SH_ENEMY_BUFFS=<file> (stronghold-rs 374934f): the real
-+   * game's 规程20 enemy buffs. The file maps each round to its cumulative global effect list as the real game's 302 packets
-+   * carry it ({"rounds": {"1": ["aceffect_enemy_7"], …}}; a later round without an entry keeps the last listed). Enemy `key`'s
++   * game's 规程20 enemy buffs. The file maps each round to its cumulative global effect list as the official game applies
++   * it ({"rounds": {"1": ["aceffect_enemy_7"], …}}; a later round without an entry keeps the last listed). Enemy `key`'s
 +   * HP / ATK multiplier is the product of the listed effects' enemy_attribute_mul buffs whose enemy_exclude does not name it
 +   * (each effect has its own exclusion: 攻坚装备 spares five event enemies, 补给线 also the 器物); '' = an enemy none excludes.
 +   * Only on mode_single_20 (the mode the buffs were recorded on); null when off.
@@ -110,6 +110,29 @@ index 1e1f344d..1d101d02 100644
    }
  
    timer(key) {
+diff --git a/server/match/player/items.js b/server/match/player/items.js
+index 15e649e5..ea19d558 100644
+--- a/server/match/player/items.js
++++ b/server/match/player/items.js
+@@ -10,7 +10,7 @@ import { morphSlotPolicy, ruleOption } from '../../../shared/plugins/rules.js';
+ import { tileKey, inField, parseDir, freeSlot } from '../board.js';
+ import { offsetTile } from '../../sim/dir.js';
+ import { itemKey } from '../gamedata.js';
+-import { OK, fail } from './common.js';
++import { OK, fail, TEMP_SIZE } from './common.js';
+ 
+ export class PlayerItems {
+   /**
+@@ -35,6 +35,9 @@ export class PlayerItems {
+     const g = this._gate(); if (g) return g;
+     const iloc = this.find(itemUid);
+     if (!iloc || iloc.piece.kind !== 'item' || (iloc.area !== 'hand' && iloc.area !== 'temp')) return fail(ERR.BAD_TARGET);
++    // SH_ITEM_ROW=1 (2026-12-12, stronghold-rs game::item_row_only): only the 整备区 and the 5-slot equipment row equip; an item in the
++    // overflow queue past it waits for a row slot (the real game shows it at a position ≤ −5 and will not equip it)
++    if (process.env.SH_ITEM_ROW === '1' && iloc.area === 'temp' && iloc.idx >= TEMP_SIZE) return fail(ERR.BAD_TARGET, 'overflow');
+     const rec = this.gd.item(iloc.piece.id);
+     if (!rec || rec.itemType !== 'EQUIP') return fail(ERR.BAD_TARGET, 'not equipment');
+     const tloc = this.find(targetUid);
 diff --git a/server/match/waves.js b/server/match/waves.js
 index 3828854e..6d02f8e3 100644
 --- a/server/match/waves.js

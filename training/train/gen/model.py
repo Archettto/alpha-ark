@@ -9,6 +9,14 @@ tile of the state (row / col / class / route features / occupancy). A Transforme
                covered by its attack range, as features.encode_cand) and the piece already standing in front / behind.
 Generation places the pieces one by one (piece, tile, facing), so every layout it emits is legal by construction.
 
+Terrain (2026-12-15, `terrain` = number of tile-type ids, train/terrain.py): each tile token gets teremb(type of the tile:
+its special floor — mire, infection, speedup, duelGrass, … —, else blower airflow, else its kind: road / low ground enemies
+do not walk on / high)
+added to tile_in's output (the encoder's tile token and the place head's tv(ht) both read it). The embedding starts at zero
+(row 0, padding tiles, is a padding row: always zero), so a generator without it (an old checkpoint: add_terrain gives it
+the zero tensor) computes exactly what it did. The type of a tile comes from the state's stage index and the tile's board
+index through terrain.table() (a buffer, not saved).
+
 Training (teacher forcing, any order): a random subset of the target layout is already placed; the loss is
   −log Σ_{i remaining} p(i) p(tile*_i, dir*_i | i)        (the next placement is any remaining piece at its target)
   + β · mean_{i remaining} −log p(tile*_i, dir*_i | i)     (every remaining piece's conditional)
@@ -80,10 +88,32 @@ def geometry(tb, rg, tiles, route):
     return torch.stack([cov_g / 8, wsum / 16, prog, cov_f / 8, on_g, sp, rs], -1)
 
 
+def terrain_table():
+    """terrain.table(): int64 [stages, G + 1] (train/terrain.py; imported here so model.py needs the game data only with terrain)"""
+    import os, sys
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import terrain
+    return terrain.table()
+
+
+def add_terrain(cfg, sd, n=None):
+    """an old checkpoint (cfg / state dict without terrain) → the same with the terrain input at zero: Generator(**cfg) then
+    loads sd and computes exactly what the old model did (its terrain embedding starts at zero). In place; returns both."""
+    if n is None:
+        import os, sys
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import terrain
+        n = terrain.N
+    if 'teremb.weight' not in sd: sd['teremb.weight'] = torch.zeros(int(n), sd['typ.weight'].shape[1], dtype=sd['typ.weight'].dtype)
+    if not cfg.get('terrain'): cfg['terrain'] = int(sd['teremb.weight'].shape[0])
+    return cfg, sd
+
+
 class Generator(nn.Module):
-    def __init__(s, NB, FS, FG, FE, d=192, L=4, heads=6, dh=96, drop=0.05, beta=1.0, cond_start=0):
+    def __init__(s, NB, FS, FG, FE, d=192, L=4, heads=6, dh=96, drop=0.05, beta=1.0, cond_start=0, terrain=0):
         super().__init__()
         s.cfg = dict(NB=NB, FS=FS, FG=FG, FE=FE, d=d, L=L, heads=heads, dh=dh, drop=drop, beta=beta, cond_start=cond_start)
+        if terrain: s.cfg['terrain'] = int(terrain)   # only then: a checkpoint without terrain keeps its cfg
         s.cs = int(cond_start)   # variant: the built-in layout as an input (each piece's built-in tile / facing, built-in occupancy of each tile)
         s.idemb = nn.Embedding(NB, 32); s.kemb = nn.Embedding(4, 8)
         s.remb = nn.Embedding(NR + 1, 16); s.cemb = nn.Embedding(NC + 1, 16)     # +1: not on the board
@@ -103,6 +133,11 @@ class Generator(nn.Module):
         s.pu = nn.Linear(d, dh); s.tv = nn.Linear(d, dh); s.gg = nn.Linear(GEO + 2, dh); s.dd = nn.Embedding(4, dh)
         s.fr = nn.Linear(d, dh); s.bh = nn.Linear(d, dh); s.gc = nn.Linear(d, dh)
         s.place_head = nn.Sequential(nn.LayerNorm(dh), nn.GELU(), nn.Linear(dh, dh), nn.GELU(), nn.Linear(dh, 1))
+        s.ter = int(terrain)
+        if s.ter:   # created last: the other parameters draw the same initial values as without terrain
+            s.teremb = nn.Embedding(s.ter, d, padding_idx=0); nn.init.zeros_(s.teremb.weight)
+            s.register_buffer('ter_tab', torch.as_tensor(terrain_table()), persistent=False)
+            assert int(s.ter_tab.max()) < s.ter, f'tile-type ids up to {int(s.ter_tab.max())}, the embedding has {s.ter} rows'
 
     def forward(s, bt, cur_t, cur_d, geo):
         """bt: batch dict (see Data.batch); cur_t [B,T] deploy-tile index of every slot standing on the board (−1 not),
@@ -147,6 +182,8 @@ class Generator(nn.Module):
                                                                     F.one_hot(torch.where(bt['st_t'] >= 0, bt['st_d'], torch.full_like(bt['st_d'], 4)), 5).float())[:, :NT]
             tx = torch.cat([tx, socc[..., :4], socc[..., :4].sum(-1, keepdim=True)], -1)
         ht = s.tile_in(tx)
+        if s.ter:   # terrain of each deploy tile (padding tiles: none)
+            ht = ht + s.teremb(torch.where(tvalid, s.ter_tab[bt['stage'][:, None], tiles.clamp(min=0)], torch.zeros_like(tiles))).to(ht.dtype)
         nf = bt['fval'].float().sum(1, keepdim=True); npl = ((fpos >= 0) & bt['fval']).float().sum(1, keepdim=True)
         hg = s.glob_in(torch.cat([bt['gl'], bt['ecnt'], s.semb(bt['stage']), s.bemb(bt['bossid']), nf / 10, npl / 10], -1)).unsqueeze(1)
         x = torch.cat([hg + s.typ.weight[0], hp + s.typ.weight[1], ht + s.typ.weight[2]], 1)
@@ -235,6 +272,61 @@ def any_order_loss(model, bt, tgt_t, tgt_d, geo, gen):
         jp = (am.gather(1, pick[:, None]).squeeze(1) == tgt.gather(1, pick[:, None]).squeeze(1)).float()
         m = dict(loss=loss.detach(), marg=(l_marg.detach() * okf).sum() / nok, cond=(l_cond.detach() * okf).sum() / nok,
                  acc_tile=acc_tile, acc_td=acc_td, acc_joint=(jp * okf).sum() / nok)
+    return loss, m
+
+
+def path_loss(model, bt, tgt_t, tgt_d, geo, gen=None):
+    """The any-order loss on the prefixes a greedy decode of the target visits (2026-12-13, placement plan step 2): from
+    the tokens alone, each step takes any_order_loss's terms (marginal over the next piece + β × the remaining pieces'
+    conditionals) and then places the piece the model ranks first with its target tile (argmax of log p(piece) + log
+    p(target | piece)). any_order_loss's random prefixes moved a generator tuned by RL (t2g2) off its own greedy path: trained
+    on its own layouts, its greedy kept them in 30 % of the states (88 % before); this loss trains the steps greedy decoding
+    takes. P forward passes per batch (one per fielded piece). Tested the same day: no better — trained on its own layouts
+    (lr 1e-4, 3 epochs) the greedy kept them in 35 % of the states (any-order 29 %; any-order at lr 2e-6 still only 46 %): the
+    greedy layouts sit among many near-ties that any update reshuffles, whatever the prefixes."""
+    B, T = tgt_t.shape; P = bt['fsl'].shape[1]
+    fval = bt['fval']; ar = torch.arange(B, device=tgt_t.device)
+    ft = gslot(tgt_t, bt['fsl'], -1); fd = gslot(tgt_d, bt['fsl'], 0)
+    tgt = (ft.clamp(min=0) * 4 + fd.clamp(min=0))
+    cur_t = bt['tok_t'].clone(); cur_d = bt['tok_d'].clone()
+    tot = torch.zeros((), device=tgt_t.device); cnt = torch.zeros((), device=tgt_t.device)
+    sm = dict(marg=0., cond=0., acc_tile=0., acc_td=0., acc_joint=0.); nrem = torch.zeros((), device=tgt_t.device)
+    hit_t = torch.zeros((), device=tgt_t.device); hit_td = torch.zeros((), device=tgt_t.device); hit_j = torch.zeros((), device=tgt_t.device)
+    for _ in range(P):
+        plog, llog, legal, remaining = model(bt, cur_t, cur_d, geo)
+        remaining = remaining & fval
+        if not remaining.any(): break
+        lpp, lpl = step_logprobs(plog, llog, legal, remaining)
+        lt = torch.gather(lpl, 2, tgt.unsqueeze(-1)).squeeze(-1)
+        tlegal = torch.gather(legal.reshape(B, P, -1), 2, tgt.unsqueeze(-1)).squeeze(-1)
+        rem = remaining & tlegal & (ft >= 0)
+        ok = rem.any(1)
+        joint = (lpp + lt).masked_fill(~rem, -1e9)
+        l_marg = -torch.logsumexp(joint, 1)
+        l_cond = -(lt * rem.float()).sum(1) / rem.float().sum(1).clamp(min=1)
+        okf = ok.float()
+        tot = tot + ((l_marg + model.cfg['beta'] * l_cond) * okf).sum(); cnt = cnt + okf.sum()
+        with torch.no_grad():
+            am = lpl.argmax(2)
+            hit_t = hit_t + ((am // 4 == tgt // 4) & rem).float().sum(); hit_td = hit_td + ((am == tgt) & rem).float().sum(); nrem = nrem + rem.float().sum()
+            pick_m = lpp.masked_fill(~remaining, -1e9).argmax(1)
+            hit_j = hit_j + ((am.gather(1, pick_m[:, None]).squeeze(1) == tgt.gather(1, pick_m[:, None]).squeeze(1)).float() * okf).sum()
+            sm['marg'] = sm['marg'] + (l_marg * okf).sum(); sm['cond'] = sm['cond'] + (l_cond * okf).sum()
+            i = joint.detach().argmax(1)
+            act = ok
+            slot = torch.where(act, bt['fsl'][ar, i], torch.zeros_like(i))
+            cur_t = cur_t.clone(); cur_d = cur_d.clone()
+            cur_t[ar, slot] = torch.where(act, ft[ar, i], cur_t[ar, slot]); cur_d[ar, slot] = torch.where(act, fd[ar, i], cur_d[ar, slot])
+            # a step with no placeable target (illegal target tile): place the rest of that row's pieces at their targets too
+            stuck = remaining.any(1) & ~ok
+            if stuck.any():
+                for j in range(P):
+                    sl = bt['fsl'][:, j]; m = stuck & remaining[:, j] & (ft[:, j] >= 0)
+                    cur_t[ar, sl] = torch.where(m, ft[:, j], cur_t[ar, sl]); cur_d[ar, sl] = torch.where(m, fd[:, j], cur_d[ar, sl])
+    loss = tot / cnt.clamp(min=1)
+    n = cnt.clamp(min=1)
+    m = dict(loss=loss.detach(), marg=(sm['marg'] / n).detach() if torch.is_tensor(sm['marg']) else torch.zeros(()), cond=(sm['cond'] / n).detach() if torch.is_tensor(sm['cond']) else torch.zeros(()),
+             acc_tile=hit_t / nrem.clamp(min=1), acc_td=hit_td / nrem.clamp(min=1), acc_joint=hit_j / n)
     return loss, m
 
 

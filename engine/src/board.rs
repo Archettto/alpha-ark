@@ -5,7 +5,7 @@ use crate::game::{in_field, Key, FIELD_C0, FIELD_C1, FIELD_R0, FIELD_R1};
 const BOARD_ROWS_ABOVE_BOSS: i32 = 7;
 const BOSS_MIRROR_COL: i32 = 20;
 
-fn field_tile(field: &str, r: i32, c: i32) -> (i32, i32) {
+pub fn field_tile(field: &str, r: i32, c: i32) -> (i32, i32) {
     match field { "normal" => (r, c), "bossR" => (r - BOARD_ROWS_ABOVE_BOSS, BOSS_MIRROR_COL - c), _ => (r - BOARD_ROWS_ABOVE_BOSS, c) }
 }
 fn board_tile_of(field: &str, r: i32, c: i32) -> (i32, i32) {

@@ -28,7 +28,7 @@ import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from model import AttnNet, TI, TF  # noqa: E402
+from model import AttnNet, TI, TF, pad_emb  # noqa: E402
 
 MAGIC_HELLO, MAGIC_OK, MAGIC_BATCH, MAGIC_OUT = 0x53484948, 0x53484F4B, 0x53484242, 0x53484F55
 dev = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -64,14 +64,25 @@ def read_rust_net(path):
     return spec, sd
 
 
+def load_rust_net(m, spec, sd, path):
+    """an exported net into AttnNet m (in place): an export from before the last embedding sections ('stage', SH_MAP_FEAT) has a
+    smaller emb table — zero rows pad it, and m takes the export's own section table (its off: −1 where it has no section), so
+    the columns it never read stay unread, as in sh_env's CPU forward (attn.rs reads the same table)"""
+    m.load_state_dict(pad_emb(dict(sd), m))
+    off = torch.tensor(spec['off'], dtype=m.off.dtype)
+    assert off.shape == m.off.shape, f'{path}: section table {tuple(off.shape)}, model.py {tuple(m.off.shape)}'
+    mine = m.off.cpu()
+    assert bool(((off == mine) | (off < 0)).all()), f'{path}: section offsets differ from model.py'
+    with torch.no_grad(): m.off.copy_(off.to(m.off.device))
+
+
 class Net:
     """one net file's AttnNet on the device and its CUDA graphs by bucket"""
     def __init__(self, path):
         self.path, self.key, self.graphs = path, None, {}
         spec, sd = read_rust_net(path)
         self.m = AttnNet(d=spec['d'], layers=spec['layers'], heads=spec['heads'], ffn=spec['ffn'], dyn=spec['dyn'])
-        self.m.load_state_dict(sd)
-        assert self.m.off.tolist() == spec['off'], f'{path}: section offsets differ from model.py'
+        load_rust_net(self.m, spec, sd, path)
         self.m = self.m.to(dev).eval(); self.dyn = self.m.dyn
         self.key = self.file_key()
 
@@ -83,8 +94,10 @@ class Net:
         k = self.file_key()
         if k == self.key: return False
         spec, sd = read_rust_net(self.path)
-        with torch.no_grad():
+        with torch.no_grad():   # in place (the graphs read these tensors); an older export's smaller emb and section table as at load
+            sd = pad_emb(dict(sd), self.m)
             for n, t in self.m.state_dict().items(): t.copy_(sd[n])
+            self.m.off.copy_(torch.tensor(spec['off'], dtype=self.m.off.dtype))   # a non-persistent buffer: not in the state dict
         self.key = k
         return True
 
@@ -152,8 +165,7 @@ class EnsNet(Net):
         for p in paths:
             spec, sd = read_rust_net(p)
             m = AttnNet(d=spec['d'], layers=spec['layers'], heads=spec['heads'], ffn=spec['ffn'], dyn=spec['dyn'])
-            m.load_state_dict(sd)
-            assert m.off.tolist() == spec['off'], f'{p}: section offsets differ from model.py'
+            load_rust_net(m, spec, sd, p)
             ms.append(m)
         assert len({m.dyn for m in ms}) == 1, f'{listfile}: members read different dyn widths'
         self.m = EnsModule(ms, ENS_MODE).to(dev).eval(); self.dyn = ms[0].dyn

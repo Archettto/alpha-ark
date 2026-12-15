@@ -30,7 +30,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from model import AttnNet, symlog  # noqa: E402
+from model import AttnNet, symlog, pad_emb  # noqa: E402
 
 KD, OUT, VARS = sys.argv[1], sys.argv[2], sys.argv[3].split(',')
 EPOCHS = int(sys.argv[4]) if len(sys.argv) > 4 else 8
@@ -100,7 +100,7 @@ def make(v):
     probe, aux = 'probe' in v, 'aux' in v
     if v.startswith('init'):
         s = torch.load(INIT, map_location='cpu', weights_only=False); sd = s['net'] if 'net' in s else s.get('model', s)
-        base = AttnNet(dyn=sd['ldyn.weight'].shape[1]); base.load_state_dict(sd)
+        base = AttnNet(dyn=sd['ldyn.weight'].shape[1]); base.load_state_dict(pad_emb(dict(sd), base))
     elif v.startswith('big'):
         base = AttnNet(d=256, layers=6, heads=8, ffn=1024)
     else:

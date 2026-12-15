@@ -28,6 +28,31 @@ pub fn no_item_sell() -> bool { static M: std::sync::OnceLock<bool> = std::sync:
 /// field, equip …) and the offer is back as soon as a slot frees; ending the prep with it pending lets it expire.
 /// Off: the offer is dropped at once (its only candidate is skipOffer; ~2 % of games lost a tier-5/6 reward that way)
 pub fn offer_wait() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_OFFER_WAIT").ok().as_deref() == Some("1")) }
+/// SH_OFFER_LOCK == "1" (2026-12-14, from a comparison with official-game matches): a reward offer waiting for room (ECON_OFFER_WAIT)
+/// keeps the shop bar, as in the real game — no buy, refresh, shop level or freeze until it is taken or the prep ends (only
+/// selling, fielding, benching, equipping … stay). Off: the shop stays usable while the offer waits (in the official game those buys were
+/// skipped and only the sells ran: the lineup shrank). The offer itself never had a skip candidate while a slot can land.
+pub fn offer_lock() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_OFFER_LOCK").ok().as_deref() == Some("1")) }
+/// ECON_ITEM_DESTROY == "1" (2026-12-12, the real game's 销毁): a destroy candidate (items.js destroy, Game::destroy_item)
+/// for each unequipped item in the 整备区 or the equipment row (not the overflow queue). Encoded as the old item-sell candidate
+/// (T_SELL with the item, no price), which the net has an embedding for.
+pub fn item_destroy() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_ITEM_DESTROY").ok().as_deref() == Some("1")) }
+/// ECON_MERGE_FEAT == "1" (2026-12-12, the net held 拟态物质 for rounds without using it): the tokens say when a
+/// 拟态物质-like item (use_equip_reward_same_tier: a target with ≥ 2 normal copies gets one more) would complete a merge — the item
+/// card's float column 7 and each such operator's unit column 22, both unused before (tokens.rs), so a net with those input
+/// weights zeroed (attn/zero_inputs.py, ppo_attn ECON_ZERO_IN) is unchanged.
+pub fn merge_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_MERGE_FEAT").ok().as_deref() == Some("1")) }
+/// ECON_OFFER_FEAT == "1" (2026-12-12): the global token's float columns 30 / 31 (unused before) say what a reward offer waiting
+/// for room (ECON_OFFER_WAIT, an econ decision with the first offer blocked) holds: its best open slot's tier / 6, and 1 when an
+/// open operator slot would complete a merge. 0 otherwise.
+pub fn offer_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_OFFER_FEAT").ok().as_deref() == Some("1")) }
+/// SH_EQUIP_BAN (2026-12-15, analysis only — does the net's 伊比利亚骨刺刀 on 薇薇安娜 habit still pay?): a comma list
+/// of `item:chess` id prefixes (e.g. `chess_item_3_14:chess_char_5_11`); no equip candidate puts a matching item on a matching
+/// operator. Unset (the default): no change.
+pub fn equip_ban() -> &'static [(String, String)] {
+    static M: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    M.get_or_init(|| std::env::var("SH_EQUIP_BAN").ok().map(|s| s.split(',').filter_map(|x| x.split_once(':').map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))).collect()).unwrap_or_default())
+}
 /// ECON_MORPHFEAT == "1"
 pub fn morph_on() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_MORPHFEAT").ok().as_deref() == Some("1")) }
 /// cands.mjs DYN: 48, or 92 with ECON_MORPHFEAT=1
@@ -36,17 +61,17 @@ pub const MISC: usize = 2 * PIECE_DYN + 26;
 const LEADER_PAIRS: [&str; 10] = ["1000/25", "1100/60", "700/50", "500/50", "1030/20", "800/40", "600/30", "800/30", "1000/10", "1200/30"];
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Act { End, SkipOffer, Refresh, Level, Freeze, Buy(usize), Sell(u32), Offer(usize), Equip(u32, u32), Link(u32, u32), Bench(u32), Field(u32), Card(usize),
+pub enum Act { End, SkipOffer, Refresh, Level, Freeze, Buy(usize), Sell(u32), Offer(usize), Equip(u32, u32), Link(u32, u32), Bench(u32), Field(u32), Card(usize), Destroy(u32),
     /// 选择自编 (crate::diy): bring candidate (tier index, candidate index) of the table / stop bringing this tier
     Diy(usize, usize), DiyStop }
 impl Act {
     pub fn kind(&self) -> &'static str {
-        match self { Act::End => "end", Act::SkipOffer => "skipOffer", Act::Refresh => "refresh", Act::Level => "level", Act::Freeze => "freeze", Act::Buy(_) => "buy", Act::Sell(_) => "sell", Act::Offer(_) => "offer", Act::Equip(..) => "equip", Act::Link(..) => "link", Act::Bench(_) => "bench", Act::Field(_) => "field", Act::Card(_) => "card", Act::Diy(..) => "diy", Act::DiyStop => "diyStop" }
+        match self { Act::End => "end", Act::SkipOffer => "skipOffer", Act::Refresh => "refresh", Act::Level => "level", Act::Freeze => "freeze", Act::Buy(_) => "buy", Act::Sell(_) => "sell", Act::Offer(_) => "offer", Act::Equip(..) => "equip", Act::Link(..) => "link", Act::Bench(_) => "bench", Act::Field(_) => "field", Act::Card(_) => "card", Act::Destroy(_) => "destroy", Act::Diy(..) => "diy", Act::DiyStop => "diyStop" }
     }
     pub fn json(&self) -> String {
         match self {
             Act::Buy(i) | Act::Offer(i) | Act::Card(i) => json!({"kind": self.kind(), "idx": i}).to_string(),
-            Act::Sell(u) | Act::Bench(u) | Act::Field(u) => json!({"kind": self.kind(), "uid": u}).to_string(),
+            Act::Sell(u) | Act::Bench(u) | Act::Field(u) | Act::Destroy(u) => json!({"kind": self.kind(), "uid": u}).to_string(),
             Act::Equip(i, t) => json!({"kind": "equip", "item": i, "target": t}).to_string(),
             Act::Link(s, t) => json!({"kind": "link", "source": s, "target": t}).to_string(),
             _ => json!({"kind": self.kind()}).to_string(),
@@ -255,10 +280,11 @@ impl<'d> Game<'d> {
         let mut out = vec![];
         let hand_free = self.hand.iter().filter(|x| x.is_none()).count() as f64;
         { let mut c = cand(T_END, Act::End); self.misc(&mut c, 0.0, 0.0, hand_free); out.push(c); }
-        if self.shop.free_refreshes > 0 || self.funds >= 1.0 { let mut c = cand(T_REFRESH, Act::Refresh); self.misc(&mut c, 0.0, if self.shop.free_refreshes > 0 { 0.0 } else { 1.0 }, hand_free); out.push(c); }
-        if self.shop.level < d.max_shop_level() && self.funds >= crate::jsmath::max(0.0, self.shop.upgrade_price) { let mut c = cand(T_LEVEL, Act::Level); self.misc(&mut c, 0.0, crate::jsmath::max(0.0, self.shop.upgrade_price), hand_free); out.push(c); }
-        if !self.shop.frozen && !ex.froze { let mut c = cand(T_FREEZE, Act::Freeze); self.misc(&mut c, 0.0, 0.0, hand_free); out.push(c); }
-        for i in 0..self.shop.slots.len() {
+        let shop_open = !(offer_lock() && !self.offers.is_empty());   // SH_OFFER_LOCK: a waiting offer holds the shop bar
+        if shop_open && (self.shop.free_refreshes > 0 || self.funds >= 1.0) { let mut c = cand(T_REFRESH, Act::Refresh); self.misc(&mut c, 0.0, if self.shop.free_refreshes > 0 { 0.0 } else { 1.0 }, hand_free); out.push(c); }
+        if shop_open && self.shop.level < d.max_shop_level() && self.funds >= crate::jsmath::max(0.0, self.shop.upgrade_price) { let mut c = cand(T_LEVEL, Act::Level); self.misc(&mut c, 0.0, crate::jsmath::max(0.0, self.shop.upgrade_price), hand_free); out.push(c); }
+        if shop_open && !self.shop.frozen && !ex.froze { let mut c = cand(T_FREEZE, Act::Freeze); self.misc(&mut c, 0.0, 0.0, hand_free); out.push(c); }
+        for i in 0..if shop_open { self.shop.slots.len() } else { 0 } {
             let s = match &self.shop.slots[i] { Some(s) if !s.sold => s.clone(), _ => continue };
             let price = self.price_of(&s);
             if price > self.funds { continue; }
@@ -275,7 +301,9 @@ impl<'d> Game<'d> {
             out.push(c);
         }
         let bench_chess: Vec<Piece> = self.hand.iter().flatten().filter(|p| p.kind == Kind::Chess).cloned().collect();
-        let bench_items: Vec<Piece> = self.item_cards().into_iter().cloned().collect();
+        // SH_ITEM_ROW: the overflow queue's items cannot be equipped (or destroyed); they wait for a row slot
+        let overflow: Vec<u32> = self.temp.iter().skip(TEMP_SIZE).flatten().map(|p| p.uid).collect();
+        let bench_items: Vec<Piece> = self.item_cards().into_iter().filter(|p| !crate::game::item_row_only() || !overflow.contains(&p.uid)).cloned().collect();
         let temp_chess: Vec<Piece> = self.temp.iter().skip(TEMP_SIZE).flatten().filter(|p| p.kind == Kind::Chess).cloned().collect();
         let fielded: Vec<Piece> = self.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.clone()).collect();
         for (p, loc) in bench_chess.iter().map(|p| (p, "hand")).chain(fielded.iter().map(|p| (p, "board"))) {
@@ -293,6 +321,11 @@ impl<'d> Game<'d> {
         // the game refuses to sell an item ('items cannot be sold'): these candidates are no-ops, which the net learned to use as
         // a pass (13 failures end the prep), ~12 % of its decisions at T4 i39. ECON_NO_ITEM_SELL=1 leaves them out.
         if !no_item_sell() { for p in &bench_items { let mut c = cand(T_SELL, Act::Sell(p.uid)); c.i = tabs.vocab.item_idx[p.id as usize]; self.misc(&mut c, 0.0, 0.0, hand_free); out.push(c); } }
+        if item_destroy() {
+            for p in bench_items.iter().filter(|p| !overflow.contains(&p.uid)) {
+                let mut c = cand(T_SELL, Act::Destroy(p.uid)); c.i = tabs.vocab.item_idx[p.id as usize]; self.misc(&mut c, 0.0, 0.0, hand_free); out.push(c);
+            }
+        }
         for p in &temp_chess {
             let mut c = cand(T_SELL, Act::Sell(p.uid)); c.a = tabs.vocab.chess_idx[p.id as usize];
             let mut dy = c.dy; self.piece_dyn(tabs, p.id, p.items.len(), Some(p), "temp", 0.0, ctx, &mut dy, 0);
@@ -350,6 +383,7 @@ impl<'d> Game<'d> {
                 if !consume && p.items.len() >= cap { continue; }
                 // 信标: not on a 自选 piece (the game refuses it)
                 if self.diy.as_ref().map(|s| !s.roster.is_empty()).unwrap_or(false) && d.ch(p.id).is_diy && d.item_forbids_diy(it.id) { continue; }
+                if equip_ban().iter().any(|(a, b)| rec.id.starts_with(a.as_str()) && d.ch(p.id).id.starts_with(b.as_str())) { continue; }
                 let mut c = cand(T_EQUIP, Act::Equip(it.uid, p.uid));
                 c.i = tabs.vocab.item_idx[it.id as usize]; c.b = tabs.vocab.chess_idx[p.id as usize];
                 let items: Vec<u16> = p.items.iter().map(|x| x.id).collect();
@@ -377,6 +411,7 @@ impl<'d> Game<'d> {
             Act::Freeze => self.freeze().is_ok(),
             Act::Buy(i) => self.buy(*i).is_ok(),
             Act::Sell(u) => self.sell(*u).is_ok(),
+            Act::Destroy(u) => self.destroy_item(*u),
             Act::Offer(i) => self.pick_reward(*i).is_ok(),
             Act::Equip(i, t) => self.equip(*i, *t).is_ok(),
             Act::Link(s, t) => { if let Some(x) = self.econ_links.iter_mut().find(|x| x.0 == *s) { x.1 = *t; } else { self.econ_links.push((*s, *t)); } true }

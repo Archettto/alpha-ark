@@ -1,6 +1,9 @@
 //! The attention economy net's forward (stronghold-rl econ/full/attn/model.py AttnNet, exported by attn/export.py): token
 //! embeddings → pre-norm transformer → value and candidate logits. f32 throughout; matches PyTorch to rounding level
 //! (`sh_env attn-check`). Weights: `<net>` (f32 LE) + `<net>.json` {"kind": "attn", config, "tensors": [[name, shape], …]}.
+//! Every int column goes through the spec's `off` table (embedding row = off[type][column] + value; −1 = the net does not
+//! read the column): a net exported before a section existed — 'hcboss' (global column 5), 'stage' (global column 6,
+//! SH_MAP_FEAT) — ignores that column, and the float columns it never trained on are zeroed by attn/zero_inputs.py.
 use super::cands::Cand;
 use super::tokens::{Toks, TF, TI};
 use serde_json::Value;

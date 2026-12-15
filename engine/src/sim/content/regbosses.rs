@@ -1,6 +1,6 @@
 //! server/sim/content/regulation-bosses.js: the 规程·序列Ⅰ leaders and their parts (REGULATION_BOSS_KITS) —
 //! 假想敌：械 (+ 齿轮, 冲击之械), 假想敌：茧 (+ 网), 假想敌：鳍, 矩兽 / 后兽. bosses.rs on_spawn dispatches here by kit name.
-use super::ekits::{allies_all, all_targets, area_allies, blink_forward, can_cast, elem, hurt, hurt_with, lp_loss, nearest_ally, rsv, rtv, skb, sknum, spawn_fn, tick_fn, timed, timed_c, watch_deaths, ab_fn};
+use super::ekits::{allies_all, all_targets, area_allies, area_allies_in_tiles, blink_forward, can_cast, elem, hurt, hurt_with, lp_loss, nearest_ally, rsv, rtv, skb, sknum, spawn_fn, tick_fn, timed, timed_c, watch_deaths, ab_fn};
 use super::enemies::{Ability, EnemyAb};
 use crate::sim::attack::DmgOpts;
 use crate::sim::detmath::hypot;
@@ -333,10 +333,24 @@ fn pick_by_hp(b: &mut Battle, e: UId, max_target: f64, batch: f64) -> Vec<UId> {
     picked
 }
 
+/// SH_COCOON_FIX=1 (2026-12-13, upstream #1094 / 0e7ad8a3, DESIGN §37.516; found comparing the training env with the latest
+/// remake): 假想敌·茧's dodge only the first time its HP falls strictly below each threshold (75 / 50 / 25 %), one 15 s buff per
+/// threshold (several crossed at once: one refresh); off = 0.4.1's rule, which refreshes it on every tick and hit below 75 %, so
+/// the dodge never ends
+fn cocoon_fix() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COCOON_FIX").map(|v| v == "1").unwrap_or(false)) }
+
 fn refresh_evade(b: &mut Battle, e: UId, ratio: f64, prob: f64, dur: f64) {
     if !(ratio > 0.0) || !(prob > 0.0) { return; }
-    let steps = ((1.0 - b.units[e].hp_ratio()) / ratio + 1e-9).floor();
-    if steps <= 0.0 { return; }
+    if cocoon_fix() {
+        if !b.units[e].alive || b.units[e].hp_ratio() <= 0.0 { return; }
+        let steps = ((1.0 - b.units[e].hp_ratio()) / ratio - 1e-9).ceil() - 1.0;
+        let done = b.units[e].mem.get("cocoonEvadeSteps").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        if steps <= done { return; }
+        b.units[e].mem.insert("cocoonEvadeSteps".into(), serde_json::json!(steps));
+    } else {
+        let steps = ((1.0 - b.units[e].hp_ratio()) / ratio + 1e-9).floor();
+        if steps <= 0.0 { return; }
+    }
     let mut bs = BuffSpec::new("reg:evade"); bs.duration = Some(dur); bs.refresh = Some(Refresh::Replace); bs.mods = Some(vec![("dodgePhys".into(), prob), ("dodgeArts".into(), prob)]);
     b.add_buff(e, bs);
 }
@@ -454,7 +468,7 @@ fn kit_web(ab: &EnemyAb) -> Vec<Option<Ability>> {
 // 假想敌：鳍
 
 #[derive(Default)]
-struct EelSt { stacks: HashMap<u32, f64>, boost: bool, weather: f64, jump: Option<(u32, f64)> }
+struct EelSt { stacks: HashMap<u32, f64>, boost: bool, weather: f64, jump: Option<(u32, f64)>, last: Option<u32> }
 
 fn kit_eel(ab: &EnemyAb) -> Vec<Option<Ability>> {
     let ratio = rtv(ab, "Passive.attack@ep_damage_ratio", 0.4);
@@ -484,7 +498,7 @@ fn kit_eel(ab: &EnemyAb) -> Vec<Option<Ability>> {
                 }
                 if !(weather_iv > 0.0) { return; }
                 { let mut s = s1.borrow_mut(); s.weather += dt; if s.weather + 1e-9 < weather_iv { return; } s.weather = 0.0; }
-                strike_crowd(bt, e, weather.0, weather.1);
+                if crate::realfix::on(crate::realfix::STORM) { strike_dense(bt, e, weather.0, weather.1); } else { strike_crowd(bt, e, weather.0, weather.1); }
             }),
             hit_out: ab_fn(move |c, bt, _e, _a| {
                 let d = match &c.info { Some(d) => d.clone(), None => return false };
@@ -494,7 +508,14 @@ fn kit_eel(ab: &EnemyAb) -> Vec<Option<Ability>> {
                 if s.boost { d.borrow_mut().mul *= next_scale; s.boost = false; }
                 if !has_chain { return false; }
                 let id = bt.units[t].id;
+                // SH_REAL_FIXES=chargereset ("连续攻击同一目标时提升该次攻击造成的伤害，并增加跳跃次数"): the stacks count consecutive
+                // attacks on one target, so an attack on another target starts again at 1 (only the last target is kept). Off =
+                // the remake's per-target count that never resets (back on an earlier target it resumes its old count).
+                let switched = s.last.is_some() && s.last != Some(id);
+                if crate::realfix::on(crate::realfix::CHARGERESET) && s.last != Some(id) { s.stacks.clear(); }
+                s.last = Some(id);
                 let n = crate::jsmath::min(cap, s.stacks.get(&id).copied().unwrap_or(0.0) + 1.0);
+                if crate::realfix::trace_on() { crate::realfix::trace(bt, json!({ "k": "charge", "fix": crate::realfix::on(crate::realfix::CHARGERESET), "tid": id, "n": n, "switched": switched })); }
                 s.stacks.insert(id, n);
                 d.borrow_mut().mul *= 1.0 + n * bonus;
                 s.jump = Some((id, n));
@@ -509,13 +530,20 @@ fn kit_eel(ab: &EnemyAb) -> Vec<Option<Ability>> {
                 let mut from = t;
                 let mut seen = vec![bt.units[t].id];
                 let mut i = 0.0;
+                // SH_REAL_FIXES=chaindecay ("攻击会在多个我方单位间跳跃，每次跳跃伤害降低"; aceel_2 "每次传导都会衰减伤害"): the k-th jump
+                // deals chain.atk_scale^k (0.75, 0.5625, …) of the first jump's base, arts and neural alike — as the remake's other
+                // enemy chains (hidden 械 above, 黑巫师, 雪怪). Off = every jump at chain.atk_scale (the remake's).
+                let decay = crate::realfix::on(crate::realfix::CHAINDECAY);
+                let mut m = chain_scale;
                 while i < jumps && i < 8.0 {
                     let n = match nearest_ally(bt, e, from, range, &seen) { Some(n) => n, None => break };
                     seen.push(bt.units[n].id);
                     let atk = bt.units[e].s().atk;
-                    hurt(bt, e, n, atk * chain_scale * charge, "arts");
+                    hurt(bt, e, n, atk * m * charge, "arts");
+                    if crate::realfix::trace_on() { crate::realfix::trace(bt, json!({ "k": "jump", "fix": decay, "i": i, "stacks": stacks, "m": m, "arts": atk * m * charge, "neural": atk * ratio * m })); }
                     let atk = bt.units[e].s().atk;
-                    elem(bt, e, n, "neural", atk * ratio * chain_scale);
+                    elem(bt, e, n, "neural", atk * ratio * m);
+                    if decay { m *= chain_scale; }
                     from = n;
                     i += 1.0;
                 }
@@ -553,9 +581,47 @@ fn strike_crowd(b: &mut Battle, e: UId, scale: f64, ep: f64) {
         let better = match &best { None => true, Some(bl) => l.len() > bl.len() || (l.len() == bl.len() && b.units[l[0]].id < b.units[bl[0]].id) };
         if better { best = Some(l); }
     }
+    if crate::realfix::trace_on() {
+        let n = best.as_ref().map(|l| l.len()).unwrap_or(0);
+        let who: Vec<Value> = best.iter().flatten().map(|&u| json!([b.units[u].def_id, format!("{:?}", b.units[u].kind), b.units[u].tile_r, b.units[u].tile_c])).collect();
+        crate::realfix::trace(b, json!({ "k": "storm", "fix": false, "n": n, "who": who }));
+    }
     for u in best.unwrap_or_default() {
         let atk = b.units[e].s().atk; hurt(b, e, u, atk * scale, "arts");
         if ep > 0.0 { let atk = b.units[e].s().atk; elem(b, e, u, "neural", atk * ep); }
+    }
+}
+
+/// SH_REAL_FIXES=storm: hidden 鳍's 雷暴天气 "周期性雷击站位密集的我方单位" (Weather.interval 30, atk_scale 1, ep_damage_ratio 0.4;
+/// no radius in the data). The densest 3×3 of tiles (Chebyshev 1 — the season's other blast areas, 刺胄之弹 / 剑 / 锤's
+/// "周围8格", and for units on tiles the same set as a radius-1.5 circle around the centre tile) takes Weather.atk_scale ×ATK
+/// arts + ep_damage_ratio ×ATK neural on each unit there, selected as the leaders' other area effects (area_allies_in_tiles:
+/// no 隐匿 non-blocking or airborne one for this ground leader). Centres: every tile within 1 of one of our units, in (row,
+/// col) order; the first with the most units wins; at least 2 units (a lone unit is not 站位密集) [ASSUMED: the area, the
+/// minimum, the tie]. Off = strike_crowd above (two units on one tile, which placement never produces).
+fn strike_dense(b: &mut Battle, e: UId, scale: f64, ep: f64) {
+    let mut centres: Vec<(i32, i32)> = vec![];
+    for u in allies_all(b) {
+        if b.units[u].hidden { continue; }
+        let (r0, c0) = (b.units[u].tile_r, b.units[u].tile_c);
+        for dr in -1..=1 { for dc in -1..=1 { let k = (r0 + dr, c0 + dc); if !centres.contains(&k) { centres.push(k); } } }
+    }
+    centres.sort();
+    let mut best: Vec<UId> = vec![];
+    for (r, c) in centres {
+        let l = area_allies_in_tiles(b, e, r, c, false, 1);
+        if l.len() > best.len() { best = l; }
+    }
+    if crate::realfix::trace_on() {
+        let n = best.len();
+        let who: Vec<Value> = best.iter().map(|&u| json!([b.units[u].def_id, format!("{:?}", b.units[u].kind), b.units[u].tile_r, b.units[u].tile_c])).collect();
+        crate::realfix::trace(b, json!({ "k": "storm", "fix": true, "n": if n >= 2 { n } else { 0 }, "who": who }));
+    }
+    if best.len() < 2 { return; }
+    for u in best {
+        if !b.units[u].alive { continue; }
+        let atk = b.units[e].s().atk; hurt(b, e, u, atk * scale, "arts");
+        if ep > 0.0 && b.units[u].alive { let atk = b.units[e].s().atk; elem(b, e, u, "neural", atk * ep); }
     }
 }
 
@@ -584,7 +650,11 @@ fn kit_beast(ab: &EnemyAb) -> Vec<Option<Ability>> {
                 if !a.getb("over") && bt.units[e].hp_ratio() < 0.5 {
                     a.set("over", true.into());
                     let mut bs = BuffSpec::new("reg:overload"); bs.persist = true; bs.visible = true; bs.mods = Some(vec![("moveMul".into(), o_move), ("atkPct".into(), o_atk)]); bt.add_buff(e, bs);
-                    bt.units[e].block_weight = o_block;
+                    // SH_REAL_FIXES=beast: 【非命】 "自身占用阻挡数、攻击力与移动速度提升" — Overload.block_volume is added (最终攻势
+                    // h07_11's weight 2 under SH_DEV_FIXES=matrix → 3; 1 → 2 without it). Off = the remake's assignment (→ 1).
+                    let w0 = bt.units[e].block_weight;
+                    if crate::realfix::on(crate::realfix::BEAST) { bt.units[e].block_weight += o_block; } else { bt.units[e].block_weight = o_block; }
+                    if crate::realfix::trace_on() { let (w1, hr) = (bt.units[e].block_weight, bt.units[e].hp_ratio()); crate::realfix::trace(bt, json!({ "k": "beastOverload", "fix": crate::realfix::on(crate::realfix::BEAST), "before": w0, "after": w1, "hpRatio": hr })); }
                 }
                 let t = a.getn("tram") + dt;
                 if t + 1e-9 < tram_iv { a.set("tram", t.into()); return; }
@@ -593,8 +663,16 @@ fn kit_beast(ab: &EnemyAb) -> Vec<Option<Ability>> {
                 for u in area_allies(bt, e, x, y, tram_r) { let atk = bt.units[e].s().atk; hurt(bt, e, u, atk * tram_s, "phys"); }
             }),
             hit_in: ab_fn(move |c, bt, e, _a| {
+                // SH_REAL_FIXES=beast: 【明力】 "受到的物理与法术伤害大幅降低" — true damage passes uncut. Off = every type cut.
+                let other = c.info.as_ref().map(|d| { let t = &d.borrow().typ; t != "phys" && t != "arts" }).unwrap_or(false);
+                let pass = other && crate::realfix::on(crate::realfix::BEAST);
                 let stopped = bt.units[e].blocked_by.is_some() || bt.units[e].s().flags.has("noMove") || bt.units[e].route.wait_left.map(|w| w > 0.0).unwrap_or(false);
                 let dr = if stopped { low } else { high };
+                if other && crate::realfix::trace_on() {
+                    let (typ, amt) = c.info.as_ref().map(|d| (d.borrow().typ.clone(), d.borrow().amount)).unwrap_or_default();
+                    crate::realfix::trace(bt, json!({ "k": "beastHit", "fix": pass, "typ": typ, "amount": amt, "cut": if pass { 0.0 } else { dr } }));
+                }
+                if pass { return false; }
                 if let Some(d) = &c.info { d.borrow_mut().mul *= crate::jsmath::max(0.0, 1.0 - dr); }
                 false
             }),

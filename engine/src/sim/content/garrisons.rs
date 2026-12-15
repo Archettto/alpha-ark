@@ -501,10 +501,22 @@ pub fn install(b: &mut Battle) {
             if let Some(f) = ops.into_iter().find(|&t| b.units[t].home_r == fr && b.units[t].home_c == fc) { if ok(b, f) { targets.push(f); } }
         }
         let id2 = g2.get("garrisonId").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        // SH_DEV_FIXES=garrison (upstream #1089, 296bcc21, §37.509): a unit owns its own copy of a garrison id once, plus one
+        // copy per OTHER granter: a copy another unit grants is owned under `<gid>@<granter unit id>:<granter gid>` and caps
+        // under `gar:<gid>:<unit id>@<granter unit id>`, so each granter's copy works with its own per-battle cap — two 华法琳
+        // of one form facing one operator give it two garrison_143, two 阿米娅 two garrison_235, two elite 荒芜拉普兰德 every
+        // 【叙拉古】 two garrison_145_a. A self-grant (荒芜拉普兰德 to itself) keeps the plain key and adds nothing over a copy
+        // it already owns. Off = 0.4.1: one copy per (unit, gid), a second granter's dropped.
+        let per_granter = crate::devfix::on(crate::devfix::GARRISON);
+        let granter = all[i].gid.clone();
         for t in targets {
-            if owned.iter().any(|(x, y)| *x == t && *y == id2) { continue; }
-            owned.push((t, id2.clone()));
-            all.push(make_it(b, t, &g2, &id2));
+            let from = if per_granter && t != unit { Some(unit) } else { None };
+            let key = match from { Some(f) => format!("{}@{}:{}", id2, b.units[f].id, granter), None => id2.clone() };
+            if owned.iter().any(|(x, y)| *x == t && *y == key) { continue; }
+            owned.push((t, key));
+            let mut it = make_it(b, t, &g2, &id2);
+            if let Some(f) = from { it.cap_key = format!("{}@{}", it.cap_key, b.units[f].id); }
+            all.push(it);
         }
     }
     mark_payloads(&mut all);

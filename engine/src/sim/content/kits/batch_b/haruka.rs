@@ -150,8 +150,12 @@ pub fn haruka(b: &mut Battle, u: UId) -> Kit {
                 if bt.units[unit].skill.as_ref().map(|s| s.id != S2).unwrap_or(true) { return; }
                 // a self-heal (opts.self: 汲取者之喙 / 之镰's lifesteal) is no heal of hers (JS 5881e607, the owner's rule of 2026-12-02;
                 // counted, it was a heal → damage → lifesteal → heal cascade only the hook depth guard ended)
+                // SH_DEV_FIXES=haruka (upstream f5135bb3, round 96 §37.427, GitHub #1019 group 3): only 汲取者之喙's lifesteal
+                // (opts.lifesteal [ASSUMED upstream]) is left out; her other heals of herself (opts.self) splash. Off = 5881e607's
+                // rule above: every self-heal left out.
+                let skip_key = if crate::devfix::on(crate::devfix::HARUKA) { "lifesteal" } else { "self" };
                 bt.on("heal", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
-                    if c.source != Some(unit) || c.extra.get("regen").and_then(|x| x.as_bool()) == Some(true) || c.extra.get("self").and_then(|x| x.as_bool()) == Some(true) || !skill_on(b2, unit, S2) || !(c.amount > 0.0) || !(scale_x > 0.0) || nx == 0.0 { return; }
+                    if c.source != Some(unit) || c.extra.get("regen").and_then(|x| x.as_bool()) == Some(true) || c.extra.get(skip_key).and_then(|x| x.as_bool()) == Some(true) || !skill_on(b2, unit, S2) || !(c.amount > 0.0) || !(scale_x > 0.0) || nx == 0.0 { return; }
                     let t = c.target.unwrap();
                     let (tx, ty) = (b2.units[t].x, b2.units[t].y);
                     let foes = b2.foes_in_radius(tx, ty, rx, false);

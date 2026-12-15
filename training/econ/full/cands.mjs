@@ -312,7 +312,9 @@ export function enumerate(m, ps, ctx, phase, extra = {}) {
   const benchChess = [], benchItems = [];
   ps.hand.forEach((p) => { if (p && p.kind === 'chess') benchChess.push(p); });
   // every unequipped item card: the hand, the 装备区 (规程 keeps items in ps.temp's first slots) and the overflow
-  for (const p of (typeof ps.itemCards === 'function' ? ps.itemCards() : ps.hand.filter((x) => x && x.kind === 'item'))) benchItems.push(p);
+  // SH_ITEM_ROW=1 (stronghold-rs game::item_row_only): the overflow queue's items (ps.temp past the 5-slot row) cannot be equipped
+  const overflow = new Set((ps.temp || []).slice(5).filter(Boolean).map((p) => p.uid));
+  for (const p of (typeof ps.itemCards === 'function' ? ps.itemCards() : ps.hand.filter((x) => x && x.kind === 'item'))) if (process.env.SH_ITEM_ROW !== '1' || !overflow.has(p.uid)) benchItems.push(p);
   // chess gained with a full hand wait in the overflow: they can be sold
   const tempChess = ((typeof ps.tempPieces === 'function' ? ps.tempPieces() : []) || []).filter((p) => p?.kind === 'chess');
   const fielded = boardChess(ps).map(([, p]) => p);
@@ -324,6 +326,9 @@ export function enumerate(m, ps, ctx, phase, extra = {}) {
     misc(c); out.push(c);
   }
   for (const p of benchItems) { const c = cand(T.SELL, { kind: 'sell', uid: p.uid }); c.I = V.itemIdx.get(p.id) || 0; misc(c); out.push(c); }
+  // ECON_ITEM_DESTROY=1 (stronghold-rs cands::item_destroy): 销毁 an unequipped item of the 整备区 or the equipment row
+  // (items.js destroy), encoded as the item-sell candidate
+  if (process.env.ECON_ITEM_DESTROY === '1') for (const p of benchItems) if (!overflow.has(p.uid)) { const c = cand(T.SELL, { kind: 'destroy', uid: p.uid }); c.I = V.itemIdx.get(p.id) || 0; misc(c); out.push(c); }
   for (const p of tempChess) { const c = cand(T.SELL, { kind: 'sell', uid: p.uid }); c.A = V.chessIdx.get(p.id) || 0; pieceDyn(m, ps, gd, p, 'temp', ctx, c.dyn, 0); if (MORPH) morphPiece(m, ps, gd, p, c.dyn, MP_A); misc(c); out.push(c); }
   // field / bench
   const fieldedNow = extra.fielded || new Set(), benchedNow = extra.benched || new Set(), linkedNow = extra.linked || new Set();
@@ -393,6 +398,7 @@ export function apply(m, ps, c) {
     case 'freeze': return tryDo(() => ps.freeze());
     case 'buy': return tryDo(() => ps.buy(a.idx));
     case 'sell': return tryDo(() => ps.sell(a.uid));
+    case 'destroy': return tryDo(() => ps.destroy(a.uid));
     case 'offer': return tryDo(() => ps.pickReward(a.idx));
     case 'equip': return tryDo(() => ps.equip(a.item, a.target));
     case 'link': { (ps._econLinks ??= new Map()).set(a.source, a.target); return true; }
@@ -488,6 +494,7 @@ export function describe(m, ps, c, extra = {}) {
     case 'freeze': return '锁店';
     case 'buy': { const s2 = ps.shop.slots[a.idx]; if (!s2) return '买 ?'; return s2.kind === 'chess' ? `买 ${cn(s2.id)}（${gd.tierOf?.(s2.id) ?? ''}阶，${ps.priceOf(s2)} 资金）` : `买装备 ${inm(s2.id)}（${ps.priceOf(s2)} 资金）`; }
     case 'sell': { const l = ps.find(a.uid); return `卖${l?.area === 'board' ? '场上的' : ''} ${pc(a.uid)}`; }
+    case 'destroy': return `销毁 ${pc(a.uid)}`;
     case 'field': return `上场 ${pc(a.uid)}`;
     case 'bench': return `下场 ${pc(a.uid)}`;
     case 'equip': return `装备 ${pc(a.item)} → ${pc(a.target)}${MORPH ? morphNote(gd, c.dyn) : ''}`;

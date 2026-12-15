@@ -50,6 +50,9 @@ ap.add_argument('--threads', type=int, default=int(os.environ.get('GEN_THREADS',
 ap.add_argument('--dev', default='cpu'); ap.add_argument('--bf16', type=int, default=0)
 ap.add_argument('--max-batch', type=int, default=1); ap.add_argument('--batch-ms', type=float, default=0.0)
 ap.add_argument('--rate-b', type=int, default=1); ap.add_argument('--log', default=''); ap.add_argument('--dump', default='')
+# --a-leader greedy (2026-12-13, placement plan): in mode a, leader rounds take the greedy layout (as mode b) and only the normal
+# rounds go by the scorer — for a scorer trained on normal rounds alone (the ECON_GEN_LABEL records)
+ap.add_argument('--a-leader', default='scorer', choices=['scorer', 'greedy'])
 args = ap.parse_args()
 # every request runs on a handler thread; the model runs on one worker thread, but OpenMP must not grab every core
 os.environ['OMP_NUM_THREADS'] = str(args.threads); os.environ['MKL_NUM_THREADS'] = str(args.threads)
@@ -175,6 +178,7 @@ def process(reqs):
                 if g in seen: continue
                 seen[g] = len(cand); cand.append((plan, src))
             r['cand'] = cand
+            g0 = props[j][0][0]; r['gidx'] = seen.get(C.plan_sig(g0), 0) if g0 is not None else 0
             if r['mode'] == 'a' or args.rate_b:
                 items.append((s, [p for p, _ in cand] if r['mode'] == 'a' else [r['start']] + ([props[j][0][0]] if props[j][0][0] is not None else [])))
                 meta.append(j)
@@ -189,6 +193,7 @@ def process(reqs):
                 k = int(np.argmax(v))
                 if not args.builtin and len(cand) > 1: k = 1 + int(np.argmax(v[1:]))
                 elif not s['boss'] and v[k] - v[0] <= args.gate: k = 0
+                if s['boss'] and args.a_leader == 'greedy': k = r['gidx']
                 fb = None if len(cand) > 1 or not nill else f'no legal proposal ({reasons[0]})'
                 out[j] = dict(plan=cand[k][0], src=cand[k][1], vStart=float(v[0]), vPick=float(v[k]), fb=fb, nill=nill, reasons=reasons)
             else:

@@ -60,7 +60,20 @@ pub fn kit(b: &mut Battle, u: UId) -> Kit {
                         if rel.done || !up(bt, unit) || !bt.units[unit].skill.as_ref().map(|s| s.active).unwrap_or(false) { return; }
                     }
                     let lock = { let mut g = r2.borrow_mut(); let rel = g.as_mut().unwrap(); rel.cd -= c.dt; rel.lock };
-                    if let Some(l) = lock { if !bt.units[l].alive { let mut g = r2.borrow_mut(); let rel = g.as_mut().unwrap(); rel.done = true; rel.lock = None; return; } }
+                    if let Some(l) = lock { if !bt.units[l].alive {
+                        let mut g = r2.borrow_mut(); let rel = g.as_mut().unwrap(); rel.done = true; rel.lock = None;
+                        // SH_DEV_FIXES=kada (upstream bef1a5a6, round 107 §37.505; 「浮游单元锁敌后直至敌人被击杀或技能结束后返回干员
+                        // 身边」): the drone is home at the kill — the trait multiplier saved at the skill's start goes back on
+                        // the profile now (on_end writes the same one again). Off = 0.4.1: it stays off until the skill ends.
+                        if crate::devfix::on(crate::devfix::KADA) {
+                            if let Some(p) = bt.units[unit].profile.clone() {
+                                let mut p = (*p).clone();
+                                if rel.funnel_key { p.funnel_mul = rel.mul.clone(); } else { p.dmg_mul = rel.mul.clone(); p.dmg_mul_num = rel.mul_num; }
+                                p.pid = crate::sim::professions::new_pid(); bt.units[unit].profile = Some(Rc::new(p));
+                            }
+                        }
+                        return;
+                    } }
                     if lock.is_none() {
                         let first = enemies_in_grid(bt, unit, None, 0, None, true, false).first().copied();
                         let mut g = r2.borrow_mut(); let rel = g.as_mut().unwrap(); rel.lock = first; rel.scale = None;

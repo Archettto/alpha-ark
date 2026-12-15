@@ -20,7 +20,7 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from data import GenData
-from model import Generator, geometry, any_order_loss, decode
+from model import Generator, geometry, any_order_loss, path_loss, decode, add_terrain
 import evaluate, scorer_ref
 
 ap = argparse.ArgumentParser()
@@ -36,6 +36,9 @@ ap.add_argument('--patience', type=int, default=5); ap.add_argument('--eval-ever
 ap.add_argument('--K', type=int, default=16); ap.add_argument('--scorer', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../models/scorer_v5r.pt'))
 ap.add_argument('--max-hours', type=float, default=6.0); ap.add_argument('--memfrac', type=float, default=0.5)
 ap.add_argument('--dev', default=''); ap.add_argument('--bf16', type=int, default=1); ap.add_argument('--max-steps', type=int, default=0)
+ap.add_argument('--loss', default='any', choices=['any', 'path'])   # path: model.path_loss (the greedy decode's prefixes; 2026-12-13)
+# --terrain 1 (2026-12-15): the terrain input (model.py; zero at the start, an --init checkpoint without it gets it at zero); 0: the earlier network
+ap.add_argument('--terrain', type=int, default=1)
 args = ap.parse_args()
 
 E = os.environ
@@ -65,12 +68,20 @@ def guard():
     if os.path.exists(f'{args.out}/STOP'): raise Stop('STOP file')
     if (time.time() - T0) / 3600 > args.max_hours: raise Stop(f'time limit {args.max_hours} h')
 
+LOSS = path_loss if args.loss == 'path' else any_order_loss
 log(f'device {dev}, args {vars(args)}')
 D = GenData(args.data, dev)
 log(f'data {D.N} states, P {D.P}, NT {D.NT}, rss {rss_gb():.1f} GB' + (f', GPU {torch.cuda.memory_allocated()/2**30:.2f} GiB' if dev.type == 'cuda' else ''))
-model = Generator(D.info['NB'], D.info['FS'], D.info['FG'], D.info['FE'], d=args.d, L=args.L, heads=args.heads, dh=args.dh, drop=args.drop, beta=args.beta, cond_start=args.cond_start).to(dev)
+import terrain as TR   # train/terrain.py (common, imported by data, puts train/ on the path)
+model = Generator(D.info['NB'], D.info['FS'], D.info['FG'], D.info['FE'], d=args.d, L=args.L, heads=args.heads, dh=args.dh, drop=args.drop, beta=args.beta, cond_start=args.cond_start,
+                  terrain=TR.N if args.terrain else 0).to(dev)
+def load_sd(sd):
+    """a checkpoint from before the terrain input: it is added at zero (the same model)"""
+    sd = dict(sd)
+    if args.terrain: add_terrain(dict(model.cfg, terrain=0), sd, TR.N)
+    model.load_state_dict(sd)
 if args.init:
-    ck = torch.load(args.init, map_location=dev, weights_only=False); model.load_state_dict(ck['model']); log(f'init from {args.init} ({ck.get("stage")} epoch {ck.get("epoch")})')
+    ck = torch.load(args.init, map_location=dev, weights_only=False); load_sd(ck['model']); log(f'init from {args.init} ({ck.get("stage")} epoch {ck.get("epoch")})')
 log(f'params {sum(p.numel() for p in model.parameters())/1e6:.2f}M')
 scorer = scorer_ref.load_scorer(args.scorer, dev); log(f'scorer {args.scorer}')
 amp = (lambda: torch.autocast(device_type=dev.type, dtype=torch.bfloat16)) if (args.bf16 and dev.type == 'cuda') else (lambda: torch.autocast(device_type='cpu', enabled=False))
@@ -91,7 +102,7 @@ def val_loss(idx, target, n=8192):
         ii = torch.as_tensor(idx[a:a + args.bs], device=dev, dtype=torch.long)
         bt = D.batch(ii); geo = geometry(D.tb, bt['frg'], bt['tiles'], bt['route'])
         tt, td = D.targets(ii, target)
-        with amp(): loss, m = any_order_loss(model, bt, tt, td, geo, g)
+        with amp(): loss, m = LOSS(model, bt, tt, td, geo, g)
         agg.append(torch.stack(list(m.values())).float().cpu().numpy()); w.append(len(ii))
     model.train()
     A = np.average(np.array(agg), axis=0, weights=w)
@@ -134,7 +145,7 @@ def run_stage(stage):
             ii = torch.as_tensor(perm[a:a + args.bs], device=dev, dtype=torch.long)
             bt = D.batch(ii); tt, td = D.targets(ii, target)
             with torch.no_grad(): geo = geometry(D.tb, bt['frg'], bt['tiles'], bt['route'])
-            with amp(): loss, m = any_order_loss(model, bt, tt, td, geo, g)
+            with amp(): loss, m = LOSS(model, bt, tt, td, geo, g)
             opt.zero_grad(set_to_none=True); loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0); opt.step(); sched.step()
             agg += torch.stack(list(m.values())).float(); nb += 1; step += 1
@@ -162,7 +173,7 @@ def run_stage(stage):
         if args.max_steps and step >= args.max_steps: break
         guard()
     # final eval of the stage's best checkpoint
-    ck = torch.load(f'{args.out}/gen_{stage}_best.pt', map_location=dev, weights_only=False); model.load_state_dict(ck['model'])
+    ck = torch.load(f'{args.out}/gen_{stage}_best.pt', map_location=dev, weights_only=False); load_sd(ck['model'])
     log(f'stage {stage} best: epoch {ck["epoch"]}, val loss {ck["val"]["loss"]:.4f}')
     hist['best_epoch'] = ck['epoch']; hist['best_val'] = ck['val']
     hist['final_eval'] = evaluate.offline_eval(model, D, eval_keys, raws, scorer, dev, K=args.K, log=log, label=f'{stage} best val')
@@ -171,7 +182,7 @@ def run_stage(stage):
 try:
     for stage in args.stages:
         if stage == 'b' and 'a' not in args.stages and not args.init and os.path.exists(f'{args.out}/gen_a_best.pt'):
-            model.load_state_dict(torch.load(f'{args.out}/gen_a_best.pt', map_location=dev, weights_only=False)['model']); log('init from gen_a_best.pt')
+            load_sd(torch.load(f'{args.out}/gen_a_best.pt', map_location=dev, weights_only=False)['model']); log('init from gen_a_best.pt')
         run_stage(stage)
     log('done')
 except Stop as e:

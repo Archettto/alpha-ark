@@ -93,7 +93,7 @@ pub fn make_buff(b: &BuffSpec, seq: u64) -> Buff {
 /// aggregateMods(buffs)
 /// the summed / multiplied buff mods. Only the keys a reader asks for exist (recalc, and the two kits that re-aggregate
 /// a subset); a key no reader names is skipped. Per key the sum / product runs in buff order, as JS does.
-pub struct Agg { pub add: [f64; 28], pub mul: [f64; 20], pub flags: Flags, pub shield: f64, pub perm_range_extend: f64 }
+pub struct Agg { pub add: [f64; 28], pub mul: [f64; 21], pub flags: Flags, pub shield: f64, pub perm_range_extend: f64 }
 #[inline(always)]
 fn add_idx(k: &str) -> Option<usize> {
     match k {
@@ -151,6 +151,8 @@ fn mul_idx(k: &str) -> Option<usize> {
         "spRecoveryMul" => Some(17),
         "redeployMul" => Some(18),
         "costMul" => Some(19),
+        // SH_DEV_FIXES=tumor (upstream dcdda806, buffs.js MUL_KEYS): only 畸变恶性瘤's slow carries it — with none, ΠaspdMul = 1
+        "aspdMul" => Some(20),
         _ => None,
     }
 }
@@ -159,7 +161,7 @@ impl Agg {
     #[inline(always)] pub fn m(&self, k: &str) -> f64 { match mul_idx(k) { Some(i) => self.mul[i], None => panic!("Agg::m: unknown mod key {}", k) } }
 }
 pub fn aggregate_mods(buffs: &[BuffRef]) -> Agg {
-    let mut add = [0.0f64; 28]; let mut mul = [1.0f64; 20];
+    let mut add = [0.0f64; 28]; let mut mul = [1.0f64; 21];
     let mut flags = Flags::default(); let mut shield = 0.0; let mut perm = 0.0;
     // dodge: (n, p, miss)
     let mut dodge: [Option<(f64, f64, f64)>; 2] = [None, None];
@@ -314,7 +316,9 @@ impl Unit {
         let atk = crate::jsmath::max(0.0, fin(((b.atk + a("atkFlat")) * crate::jsmath::max(0.0, 1.0 + a("atkPct")) + a("atkFinal")) * m("atkMul") * cm_atk, fin(b.atk, 0.0)));
         let def = crate::jsmath::max(0.0, fin((b.def + a("defFlat")) * crate::jsmath::max(0.0, 1.0 + a("defPct")) * m("defMul") * cm_def, fin(b.def, 0.0)));
         let res = clamp(fin((b.res + a("resFlat")) * m("resMul"), fin(b.res, 0.0)), 0.0, 100.0);
-        let aspd = clamp(fin(b.aspd + a("aspd"), 100.0), ASPD_MIN, ASPD_MAX);
+        // aspd = clamp((base + Σaspd) × ΠaspdMul, 20, 600) (upstream dcdda806 units.js; the formula note of cb54c00b): ΠaspdMul is 1
+        // unless a buff carries aspdMul (SH_DEV_FIXES=tumor's slow only), and x × 1 is x bit for bit — 0.4.1's clamp(base + Σaspd)
+        let aspd = clamp(fin((b.aspd + a("aspd")) * m("aspdMul"), 100.0), ASPD_MIN, ASPD_MAX);
         let b_bat = if fin(b.bat, 1.0) > 0.0 { fin(b.bat, 1.0) } else { 1.0 };
         let bat = fin(b_bat * crate::jsmath::max(0.1, 1.0 + a("batPct")), b_bat);
         let msf = self.mem.get("moveSpeedFloor").and_then(|x| x.as_f64()).unwrap_or(0.0);

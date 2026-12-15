@@ -10,6 +10,17 @@ use serde_json::Value;
 
 pub const HAND_SIZE: usize = 10;
 pub const TEMP_SIZE: usize = 5;
+/// SH_ITEM_ROW == "1" (2026-12-12, as in the real game): an item can be
+/// equipped only from the 整备区 or the 5-slot equipment row, not from the overflow queue past it (the real game shows those at
+/// positions ≤ −5 and lets them in when a row slot frees). Off: any unequipped item can be equipped (the remake 0.4.1).
+/// SH_ITEM_W="<item id>:<w>,…" (2026-12-12, training only via ECON_TRAIN_ONLY: more 拟态物质 for the net to learn it from): the item's
+/// weight in the shop's and the effects' item picks (default 1, which leaves the picks and their RNG use unchanged)
+pub fn item_w(id: &str) -> f64 {
+    static M: std::sync::OnceLock<Vec<(String, f64)>> = std::sync::OnceLock::new();
+    let m = M.get_or_init(|| std::env::var("SH_ITEM_W").unwrap_or_default().split(',').filter_map(|kv| { let (k, v) = kv.split_once(':')?; Some((k.trim().to_string(), v.trim().parse::<f64>().ok()?)) }).collect());
+    m.iter().find(|x| x.0 == id).map(|x| x.1.max(0.0)).unwrap_or(1.0)
+}
+pub fn item_row_only() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_ITEM_ROW").ok().as_deref() == Some("1")) }
 pub const FIELD_R0: i32 = 9;
 pub const FIELD_R1: i32 = 12;
 pub const FIELD_C0: i32 = 2;

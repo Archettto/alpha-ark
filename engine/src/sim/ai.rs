@@ -205,12 +205,15 @@ pub fn attack_countdown(cd: f64, dt: f64) -> f64 { let l = cd - dt; if l > 1e-9 
     if prof.no_attack_unless_skill && !b.units[u].skill.as_ref().map(|s| s.active).unwrap_or(false) { return; }
     if b.units[u].s().flags.has("disarm") { return; }
     if b.units[u].atk_cd > 0.0 { return; }
+    // a skill's cast clip (SkillSpec `cast`, SH_DEV_FIXES=mephis's 莫菲丝 S1): no attack until it ends
+    if b.units[u].skill.as_ref().map(|s| s.cast.is_some()).unwrap_or(false) { return; }
     if let Some(ca) = prof.can_attack.clone() {
         if !ca(b, u) { if prof.store_energy.is_some() { b.units[u].mem.insert("_hadTarget".into(), false.into()); store_energy(b, u, &prof); } return; }
     }
     let mut targets = acquire_targets(b, u, &prof);
     // a DEFAULT charged heal can replace this attack with an eligible ally even when no enemy exists (#406)
     if targets.is_empty() && b.skill_trigger_allies(u) && b.skill_on_about_to_attack(u) {
+        if b.units[u].skill.as_ref().map(|s| s.cast.is_some()).unwrap_or(false) { return; }
         prof = effective_profile(b, u);
         if prof.no_attack || !b.units[u].alive { return; }
         targets = acquire_targets(b, u, &prof);
@@ -219,6 +222,8 @@ pub fn attack_countdown(cd: f64, dt: f64) -> f64 { let l = cd - dt; if l > 1e-9 
     if targets.is_empty() { b.units[u].mem.insert("_hadTarget".into(), false.into()); store_energy(b, u, &prof); return; }
     b.units[u].mem.insert("_hadTarget".into(), true.into());
     if b.units[u].skill.is_some() && b.skill_on_about_to_attack(u) {
+        // a cast clip replaces this attack: the unit attacks when the clip has ended
+        if b.units[u].skill.as_ref().map(|s| s.cast.is_some()).unwrap_or(false) { return; }
         prof = effective_profile(b, u);
         if prof.no_attack || !b.units[u].alive { return; }
         targets = acquire_targets(b, u, &prof);
@@ -237,7 +242,7 @@ pub fn enforce_block_capacity(b: &mut Battle, u: UId) {
     let mut used = b.units[u].blocking.iter().fold(0.0, |a, &e| a + b.units[e].block_weight);
     while used > cap && !b.units[u].blocking.is_empty() {
         let e = b.units[u].blocking.pop().unwrap();
-        if b.units[e].blocked_by == Some(u) { b.units[e].blocked_by = None; b.stealth_switch(e); }
+        if b.units[e].blocked_by == Some(u) { b.units[e].blocked_by = None; b.block_ended(e, u); }
         used -= b.units[e].block_weight;
     }
 }

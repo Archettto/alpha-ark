@@ -47,6 +47,18 @@ fn on_spawn(b: &mut Battle, e: UId) {
     let kit = match super::ids::boss_kit(b, &key) { Some(k) => k, None => return };
     if super::ids::boss_self_bound(b, &key) {
         let mut bs = BuffSpec::new("boss:selfBound"); bs.persist = true; bs.flags = Some(Flags::of(&["noMove", "selfBound", "unblockable"])); b.add_buff(e, bs);
+    } else if crate::devfix::on(crate::devfix::SELFBIND) {
+        // SH_DEV_FIXES=selfbind (upstream f02c37d1, round 97 §37.436, GitHub #1022): bosses.js REGULATION_SELF_BOUND — 规程's
+        // 假想敌：械 「持有自缚、不可阻挡、失衡免疫、被传送免疫」, 假想敌：茧 「持有自缚、不可阻挡、失衡免疫」 and 后兽 「自缚」 (PRTS) hold
+        // noMove + selfBound and the rest of their line (失衡免疫 = noDisplace); a 自缚 unit is no teleport target (余 S2,
+        // 克莱门莎's cabin, clemnt.rs cannot_carry). Kept apart from SELF_BOUND, which the bot's field layout keys on.
+        // Off = 0.4.1: none of them holds 自缚 (克莱门莎's cabin could carry a 失重 械; they wait on their tile either way).
+        let extra: Option<&[&str]> = match key.as_str() {
+            "enemy_9029_acfnc" | "enemy_9029_acfnc_2" | "enemy_9035_acspider" | "enemy_9035_acspider_2" => Some(&["noMove", "selfBound", "unblockable", "noDisplace"]),
+            "enemy_2123_dyjsww" => Some(&["noMove", "selfBound"]),
+            _ => None,
+        };
+        if let Some(fl) = extra { let mut bs = BuffSpec::new("boss:selfBound"); bs.persist = true; bs.flags = Some(Flags::of(fl)); b.add_buff(e, bs); }
     }
     let tpl = template_of(b);
     let ab = ab_of(b, e);
@@ -166,14 +178,20 @@ fn branch_spawn(b: &mut Battle, tpl: &Tpl, name: &str, phase_idx: usize, mods: &
 }
 
 /// summonMods(b, hpRatio): the round's enemy effects for a leader's mid-fight summon
-fn summon_mods(b: &Battle, hp_ratio: Option<f64>) -> Value {
+fn summon_mods(b: &Battle, hp_ratio: Option<f64>, key: &str) -> Value {
     let s = b.flags.raw.get("enemyScale").filter(|x| x.is_object());
     let s = match s { Some(s) => s, None => return match hp_ratio { Some(h) if h != 0.0 && !h.is_nan() => json!({ "hpMul": h }), _ => Value::Null } };
-    let hm = s.get("hpMul").and_then(|x| x.as_f64()).filter(|x| x.is_finite() && *x > 0.0).unwrap_or(1.0);
+    // SH_REAL_FIXES=summonexcl: under SH_ENEMY_BUFFS the round's scale carries `byKey`, the real buffs with each excluded key's own
+    // enemy_exclude (teach.rs boss_flag_scale); a summon whose key is there takes its own HP / ATK multipliers (刺胄之弹 and 余音
+    // skip 补给线 / 攻坚装备XXXVII / LIX's HP). Without the fix (or the key) the round's multipliers, as before.
+    let own = if crate::realfix::on(crate::realfix::SUMMONEXCL) { s.get("byKey").and_then(|m| m.get(key)).filter(|x| x.is_object()) } else { None };
+    let hm = own.unwrap_or(s).get("hpMul").and_then(|x| x.as_f64()).filter(|x| x.is_finite() && *x > 0.0).unwrap_or(1.0);
     let hr = hp_ratio.filter(|h| *h != 0.0 && !h.is_nan()).unwrap_or(1.0);
     // { ...s, hpMul }: every round field (aspdAdd, roundEnemyExcludeEffect, supplyHpMul …) rides along
     let mut m: Map<String, Value> = s.as_object().cloned().unwrap_or_default();
     m.insert("hpMul".into(), json!(hm * hr));
+    if crate::realfix::on(crate::realfix::SUMMONEXCL) { m.remove("byKey"); }
+    if let Some(a) = own.and_then(|o| o.get("atkMul")).filter(|x| x.is_number()) { m.insert("atkMul".into(), a.clone()); }
     Value::Object(m)
 }
 
@@ -256,7 +274,7 @@ fn fire_shell(b: &mut Battle, boss: UId, target: UId) -> Option<UId> {
     let (tr, tc) = (b.units[target].tile_r, b.units[target].tile_c);
     let (bx, by) = (b.units[boss].x, b.units[boss].y);
     let route = json!({ "motion": "FLY", "start": [by, bx], "end": [tr, tc], "steps": [{ "t": "wait", "s": 99999 }] });
-    let p = Pending { time: 0.0, enemy_key: SHELL_KEY.to_string(), route_index: 0, route, mods: summon_mods(b, None), source_player_id: None, bounty: Value::Null,
+    let p = Pending { time: 0.0, enemy_key: SHELL_KEY.to_string(), route_index: 0, route, mods: summon_mods(b, None, SHELL_KEY), source_player_id: None, bounty: Value::Null,
         tag: Some("part".into()), owner_player_id: b.units[boss].owner_id.clone(), pos: Some((by, bx)), seq: 0, count_in_total: Some(false), counted: false, in_total: false, precounted: false };
     let sh = b.spawn_enemy(SHELL_KEY, &p, false)?;
     if let Some(ab) = ab_of_opt(b, sh) { ab.borrow_mut().mem.insert("shell".into(), json!({ "tr": tr, "tc": tc, "boss": boss })); }
@@ -295,10 +313,10 @@ fn kit_helm(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>, tpl: &Tpl) -> Vec<Abi
             let bs = s.get("bs");
             let key = bs.and_then(|x| x.get("enemy_key")).and_then(|x| x.as_str()).unwrap_or("enemy_1005_yokai").to_string();
             let branch = bs.and_then(|x| x.get("branch_id")).and_then(|x| x.as_str()).unwrap_or("boss_summon_enemy").to_string();
-            let mods = summon_mods(bt, hp_mul);
+            let mods = summon_mods(bt, hp_mul, &key);
             let (x, y) = (bt.units[e2].x, bt.units[e2].y);
             let m2 = mods.clone();
-            let fb = move |b3: &mut Battle| -> Vec<UId> { let r = to_goal_m(b3, x, y, "FLY"); let m = summon_mods(b3, hp_mul); let _ = &m2; spawn(b3, &key, r, Some((y, x)), None, None, m).into_iter().collect() };
+            let fb = move |b3: &mut Battle| -> Vec<UId> { let r = to_goal_m(b3, x, y, "FLY"); let m = summon_mods(b3, hp_mul, &key); let _ = &m2; spawn(b3, &key, r, Some((y, x)), None, None, m).into_iter().collect() };
             let drones = branch_spawn(bt, &tpl, &branch, 0, &mods, Some((x, y)), Some(&fb));
             let ratio = skb(Some(&s), "hp_ratio", 0.0);
             let def_id = bt.units[e2].def_id.clone();
@@ -317,12 +335,42 @@ fn kit_helm(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>, tpl: &Tpl) -> Vec<Abi
     out
 }
 
+/// SH_REAL_FIXES=shellzone: one tick of 刺胄之弹's blast zone (PRTS 爆炸模式: "the blast leaves a zone over itself and the 8 tiles
+/// around for killed.duration s that every second deals killed.value no-source physical damage to the operators in it, each hit
+/// followed by a killed.stun stun"; acstmr talent killed.stun 2.1 / duration 10 / value 400): the units in the 3×3 now — selected
+/// as stunBlast does (area_allies_in_tiles of the shell, a flying unit, so an airborne 起飞 one is in) — take `dot` physical
+/// (无法闪避, ignoreSelect, credited to 胄 as the DoT was) and then a `stun` s stun
+fn shell_zone_tick(b: &mut Battle, src: UId, by: UId, r: i32, c: i32, dot: f64, stun: f64, i: u64) {
+    let l = super::ekits::area_allies_in_tiles(b, by, r, c, false, 1);
+    if crate::realfix::trace_on() { crate::realfix::trace(b, json!({ "k": "shellTick", "i": i, "n": l.len() })); }
+    for u in l {
+        if !b.units[u].alive { continue; }
+        if dot > 0.0 { b.deal_damage(Some(src), u, crate::sim::attack::DmgOpts { amount: dot, typ: "phys".into(), can_dodge: Some(false), ignore_select: true, tags: vec!["enemyAbility".into(), "helmShell".into()], ..Default::default() }); }
+        if stun > 0.0 && b.units[u].alive { b.apply_status(u, "stun", crate::sim::status::StatusOpts { duration: Some(stun), source: Some(src), ignore_select: true, ..Default::default() }); }
+    }
+}
+/// SH_REAL_FIXES=shellzone: the zone's ticks — at the blast and every second after while less than `dur` s have passed (duration
+/// 10: ticks at 0, 1, …, 9 s, ten hits of `dot` as the old 10 s DoT; the last stun ends at 9 + killed.stun s)
+fn shell_zone(b: &mut Battle, src: UId, by: UId, r: i32, c: i32, dur: f64, dot: f64, stun: f64) {
+    if !(dur > 0.0) { return; }
+    shell_zone_tick(b, src, by, r, c, dot, stun, 0);
+    let more = ((dur - 1e-9).ceil() as i64 - 1).max(0) as u64;
+    if more == 0 { return; }
+    b.every(1.0, Rc::new(move |bt: &mut Battle, st: &crate::sim::hooks::SchedRef| {
+        let i = st.borrow().count;
+        shell_zone_tick(bt, src, by, r, c, dot, stun, i);
+        if i >= more { st.borrow_mut().cancelled = true; }
+    }), Owner::None, false);
+}
+
 fn kit_shell(ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
     let a0 = ab.borrow();
     let (stun, dot) = (a0.t(&["killed.duration"]).unwrap_or(0.0), a0.t(&["killed.value"]).unwrap_or(0.0));
+    let tick_stun = a0.t(&["killed.stun"]).unwrap_or(0.0);
     vec![Ability {
         spawn: spawn_fn(|bt, e2, _a| {
             let h = token_hits(bt, e2); set_hits(bt, e2, h); hit_count(bt, e2, true, false);
+            if crate::realfix::trace_on() { let hits = bt.units[e2].base.max_hp; crate::realfix::trace(bt, json!({ "k": "shellHits", "fix": crate::realfix::on(crate::realfix::SUMMONEXCL), "hits": hits, "mods": bt.units[e2].mods.get("hpMul").cloned() })); }
             let mut bs = BuffSpec::new("boss:shellGuard"); bs.persist = true; bs.flags = Some(Flags::of(&["noDisplace"])); bt.add_buff(e2, bs);
         }),
         tick: tick_fn(move |bt, e2, a, dt| {
@@ -333,7 +381,12 @@ fn kit_shell(ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
             if !step_toward(bt, e2, tc, tr, sp) { return; }
             a.set("done", true.into());
             let boss = s["boss"].as_u64().map(|x| x as UId).filter(|&o| bt.units[o].alive).unwrap_or(e2);
-            stun_blast(bt, boss, e2, tr as i32, tc as i32, stun, dot, stun, "helmShell");
+            if crate::realfix::on(crate::realfix::SHELLZONE) {
+                shell_zone(bt, boss, e2, tr as i32, tc as i32, stun, dot, tick_stun);
+            } else {
+                if crate::realfix::trace_on() { let n = super::ekits::area_allies_in_tiles(bt, e2, tr as i32, tc as i32, false, 1).len(); crate::realfix::trace(bt, json!({ "k": "shellBlast", "fix": false, "n": n })); }
+                stun_blast(bt, boss, e2, tr as i32, tc as i32, stun, dot, stun, "helmShell");
+            }
             bt.kill(e2, None);
         }),
         ..Default::default()
@@ -985,7 +1038,7 @@ fn pipe_core(ab: &EnemyAb, tpl: &Tpl, form: &'static str, prefix: &str) -> Abili
     let p = Rc::new(RefCell::new((0.0f64, f64::INFINITY, 0.0f64))); // acc, atk, heldUntil
     let tpl = tpl.clone();
     let summon = move |bt: &mut Battle, e: UId| {
-        let mods = summon_mods(bt, None);
+        let mods = summon_mods(bt, None, &key);
         let (x, y) = (bt.units[e].x, bt.units[e].y);
         let k2 = key.clone(); let m2 = mods.clone();
         let fb = move |b3: &mut Battle| -> Vec<UId> { let r = to_goal(b3, x, y); spawn(b3, &k2, r, Some((y, x)), None, None, m2.clone()).into_iter().collect() };

@@ -15,5 +15,7 @@ export ECON_GEN_RS=${GENRS:-$SH_ROOT/models/placement-v0.1.0.genrs} ECON_GEN_MOD
 # the official 规程20 per-round enemy buffs (SH_ENEMY_BUFFS= empty: the remake's own table); 选择自编 offers tier 5 only
 # (ECON_DIY_TIERS= empty: tiers 5 and 6)
 export SH_ENEMY_BUFFS=${SH_ENEMY_BUFFS-$SH_ROOT/training/econ/full/enemy_buffs_single20.json} ECON_DIY_TIERS=${ECON_DIY_TIERS-5}
+# econ-v0.3.0 reads the map inputs: run it with SH_MAP_FEAT=1 (v0.2.0 and older nets without). The rule switches (SH_ITEM_ROW,
+# SH_DEV_FIXES, SH_REAL_FIXES, …) get their defaults in training/econ/full/formal/formal_test.sh.
 SH_BIN=${SH_BIN:-$SH_ROOT/engine/target/release/sh_env}
-NET=${NET:-$SH_ROOT/models/econ-v0.2.0}
+NET=${NET:-$SH_ROOT/models/econ-v0.3.0}

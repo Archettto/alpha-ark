@@ -45,6 +45,7 @@ fn rampage(b: &mut Battle, unit: UId, target: Option<UId>, ratio: f64, tags: &[&
 }
 
 pub fn caledo(b: &mut Battle, u: UId) -> Kit {
+    if crate::devfix::on(crate::devfix::MIRROR) { return caledo_dev(b, u); }
     let chess = b.units[u].def.op().raw.clone();
     let t0 = talent_bb(&chess, 0);
     let ep_scale = num(trait_bb(&chess).get("ep_damage_scale"), 1.0);
@@ -121,6 +122,133 @@ pub fn caledo(b: &mut Battle, u: UId) -> Kit {
     }
 }
 
+// ------------------------------------------------------------------------------------------------ 镜匠, upstream dev
+// SH_DEV_FIXES=mirror: upstream dev's ver-caledo.js (origin/dev 8772b8fc = round 96 11ccc306 + 17d291a6 "apply distinct
+// anger damage"; dev's element `anger` is our `rampage`, the 狂躁 gauge). What it changes against the kit above (0.4.1 /
+// our 1c23305f, which stays the switch-off behaviour):
+// - S2 多面镜's cut is a 伤判效果 (an `injury` buff `caledo:mirror` from the skill's start to its end, in the target's
+//   ordered injury chain) instead of a `damageApplying` hook, and the converted half fills the ATTACKER's 狂躁 gauge
+//   (ep_damage_ratio × the pre-cut amount at that step, from 镜匠, deferred until the hit settles; none when the source is
+//   gone, dead or 镜匠 himself) — not his own, so he never bursts on his own 狂躁 any more;
+// - the S1 / S2 riders fill 狂躁 only on 'main' victims (every blocked enemy is a main target under hitAllBlocked, so the
+//   same enemies as before), on any living target, tags ['skill'];
+// - 工匠的素养 is 生命回复速度 (an hpRegenRatio buff `caledo:craft`) while a burst lock of his runs — the 狂躁 one
+//   hp_ratio_2, else hp_ratio_1 — set at the burst and re-read every tick, instead of a heal once a second on a clock of
+//   its own; installed with the kit, not as a talent;
+// - PRP-X's × ep_damage_scale only when it is above 1 (the elite's 1.15; same result).
+const MIRROR_KEY: &str = "caledo:mirror";
+const CRAFT_KEY: &str = "caledo:craft";
+
+/// ver-caledo.js angerOnMain(battle, unit, target, kind, ratio)
+fn anger_on_main(b: &mut Battle, unit: UId, target: Option<UId>, kind: &str, ratio: f64) {
+    let t = match target { Some(t) => t, None => return };
+    if kind != "main" || !b.units[t].alive || !(ratio > 0.0) { return; }
+    let atk = b.units[unit].s().atk;
+    b.deal_damage_req(Some(unit), Some(unit), t, DmgOpts { amount: atk * ratio, typ: "element".into(), element: Some(RAMPAGE.into()),
+        tags: vec!["skill".into()], ..Default::default() }, None);
+}
+
+/// ver-caledo.js burstElement(unit): the element of his burst lock with the most time left (null when that buff is no
+/// `<element>Burst`)
+fn burst_element(b: &Battle, unit: UId) -> Option<String> {
+    let mut best: Option<String> = None;
+    let mut left = -1.0;
+    for bf in &b.units[unit].buffs {
+        let x = bf.borrow();
+        if !x.flags.map(|f| f.has("burstLock")).unwrap_or(false) || !(x.time_left > left) { continue; }
+        left = x.time_left;
+        best = Some(x.key.clone());
+    }
+    best.and_then(|k| k.strip_suffix("Burst").map(|s| s.to_string()))
+}
+
+/// ver-caledo.js setCraft(el)
+fn set_craft(b: &mut Battle, unit: UId, el: Option<&str>, ratio1: f64, ratio2: f64) {
+    let el = match el { Some(e) if up(b, unit) => e, _ => { if b.units[unit].find_buff(CRAFT_KEY).is_some() { b.remove_buff_key(unit, CRAFT_KEY); } return; } };
+    let ratio = if el == RAMPAGE { ratio2 } else { ratio1 };
+    if !(ratio > 0.0) { if b.units[unit].find_buff(CRAFT_KEY).is_some() { b.remove_buff_key(unit, CRAFT_KEY); } return; }
+    let cur = b.units[unit].find_buff(CRAFT_KEY)
+        .and_then(|c| c.borrow().mods.as_ref().and_then(|m| m.iter().find(|x| x.0 == "hpRegenRatio").map(|x| x.1)));
+    if cur == Some(ratio) { return; }
+    let mut bs = BuffSpec::new(CRAFT_KEY); bs.mods = Some(vec![("hpRegenRatio".into(), ratio)]); bs.refresh = Some(Refresh::Replace); bs.tags = vec!["talent".into()];
+    b.add_buff(unit, bs);
+}
+
+fn caledo_dev(b: &mut Battle, u: UId) -> Kit {
+    let chess = b.units[u].def.op().raw.clone();
+    let t0 = talent_bb(&chess, 0);
+    let ep_scale = num(trait_bb(&chess).get("ep_damage_scale"), 1.0);
+    let ratio1 = num(t0.get("hp_ratio_1"), 0.0);
+    let ratio2 = num(t0.get("hp_ratio_2"), 0.0);
+    let skill = kit_skill(b, u, |id, rec, sbb| {
+        if id == CALEDO_S2 {
+            let resist = crate::jsmath::max(0.0, crate::jsmath::min(1.0, num(sbb.get("damage_resistance"), 0.0)));
+            let ep = num(sbb.get("ep_damage_ratio"), 0.0);
+            let atk_ep = num(sbb.get("attack@ep_damage_ratio"), 0.0);
+            return SkillSpec { id: Some(id.into()), kind: Some("duration".into()), duration: pos_dur(rec),
+                mods: Some(vec![("atkPct".into(), num(sbb.get("atk"), 0.0)), ("hpPct".into(), num(sbb.get("max_hp"), 0.0))]),
+                attack: Some(ProfileOv { hit_all_blocked: Some(true),
+                    on_each_hit: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| { let k = c.kind.clone(); anger_on_main(bt, c.unit, c.target, &k, atk_ep) })), ..Default::default() }),
+                on_start: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
+                    let unit = c.unit;
+                    // mirrorCut(unit, resist, ep)
+                    let mut bs = BuffSpec::new(MIRROR_KEY); bs.tags = vec!["skill".into()];
+                    bs.injury_fn = Some(Rc::new(move |_b2: &mut Battle, ev: &mut crate::sim::attack::InjuryEvent| {
+                        if ev.typ != "phys" && ev.typ != "arts" { return; }
+                        let before = ev.amount;
+                        ev.amount = before * (1.0 - resist);
+                        let src = match ev.source { Some(s) => s, None => return };
+                        if !(ep > 0.0) || !(before > 0.0) || src == unit || !_b2.units[src].alive { return; }
+                        ev.defer(Rc::new(move |b3: &mut Battle| {
+                            if !b3.units[src].alive { return; }
+                            b3.deal_damage_req(Some(unit), Some(unit), src, DmgOpts { amount: before * ep, typ: "element".into(), element: Some(RAMPAGE.into()),
+                                tags: vec!["skill".into()], ..Default::default() }, None);
+                        }));
+                    }));
+                    bt.add_buff(unit, bs);
+                })),
+                on_end: Some(Rc::new(|bt: &mut Battle, c: &mut SkillCtx| { bt.remove_buff_key(c.unit, MIRROR_KEY); })),
+                ..Default::default() };
+        }
+        if id == CALEDO_S1 {
+            let ep = num(sbb.get("ep_damage_ratio"), 0.0);
+            return SkillSpec { id: Some(id.into()), kind: Some("instant".into()),
+                attack: Some(ProfileOv { atk_scale: Some(num(sbb.get("atk_scale"), 1.0)), hit_all_blocked: Some(true),
+                    on_each_hit: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| { let k = c.kind.clone(); anger_on_main(bt, c.unit, c.target, &k, ep) })), ..Default::default() }),
+                ..Default::default() };
+        }
+        SkillSpec { id: Some(id.into()), kind: Some("instant".into()), ..Default::default() }
+    });
+    Kit {
+        skill,
+        talents: vec![],
+        install: Some(Rc::new(move |bt: &mut Battle, unit: UId| {
+            if ep_scale > 1.0 {
+                bt.on("elementHit", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
+                    if c.source != Some(unit) { return; }
+                    let d = match &c.info { Some(d) => d.clone(), None => return };
+                    if d.borrow().typ != "element" { return; }
+                    let t = match c.target { Some(t) => t, None => return };
+                    if b2.units[t].side != Side::Enemy || b2.units[unit].blocking.is_empty() { return; }
+                    d.borrow_mut().mul *= ep_scale;
+                }), 0.0, Owner::Unit(unit), false);
+            }
+            if !(ratio1 > 0.0) && !(ratio2 > 0.0) { return; }
+            // the burst hook runs before the lock buff exists, so the element comes from the event
+            bt.on("elementBurst", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
+                if c.target != Some(unit) { return; }
+                let el = c.extra.get("element").and_then(|v| v.as_str()).map(|s| s.to_string());
+                set_craft(b2, unit, el.as_deref(), ratio1, ratio2);
+            }), 0.0, Owner::Unit(unit), false);
+            bt.on("tick", Rc::new(move |b2: &mut Battle, _c: &mut Ctx| {
+                let el = burst_element(b2, unit);
+                set_craft(b2, unit, el.as_deref(), ratio1, ratio2);
+            }), 0.0, Owner::Unit(unit), false);
+        })),
+        ..Default::default()
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------- 截云
 const BDHKGT_S1: &str = "skchr_bdhkgt_1";
 const BDHKGT_S2: &str = "skchr_bdhkgt_2";
@@ -159,6 +287,7 @@ fn wheel_pulse(b: &mut Battle, unit: UId, w: &Rc<RefCell<Wheel>>) {
 }
 
 pub fn bdhkgt(b: &mut Battle, u: UId) -> Kit {
+    if crate::devfix::on(crate::devfix::JIEYUN) { return bdhkgt_dev(b, u); }
     let chess = b.units[u].def.op().raw.clone();
     let t0 = talent_bb(&chess, 0);
     let pen = num(trait_bb(&chess).get("def_penetrate_fixed"), 0.0);
@@ -220,6 +349,90 @@ pub fn bdhkgt(b: &mut Battle, u: UId) -> Kit {
                     if let Some(d) = &c.info { let mut d = d.borrow_mut(); if d.is_attack { d.def_ignore_flat += pen; } }
                 }), 0.0);
             }
+        })),
+        ..Default::default()
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ 截云, upstream dev
+// SH_DEV_FIXES=jieyun: upstream dev's ver-bdhkgt.js (round 96 11ccc306, unchanged since; origin/dev 8772b8fc). What it
+// changes against the kit above (0.4.1 / our 1c23305f, the switch-off behaviour):
+// - S2 掷旧尘's wheel ([ASSUMED] upstream: no travel-speed key) lands at once on the farthest tile of her current attack
+//   range along her facing (one tile ahead when the range is empty) — not on the 3rd tile ahead after an 11 tiles/s
+//   flight — and pulses from the cast (`every`, immediate), its ATK read once per pulse, tags ['skill']; it stops when she
+//   is not up, the skill is not running S2 or projectile_delay_time has passed;
+// - ART-Y's def_penetrate_fixed is a persistent stat buff `bdhkgt:pierce` (defIgnoreFlat on every hit of hers, the wheel
+//   included), not a rider on her attacks;
+// - 初出荒野's ATK buff `bdhkgt:first` skips a 【移动】 deploy, installed with the kit, not as a talent.
+// S1 探前路 (the training default) is the same.
+
+/// ver-bdhkgt.js wheelTile(unit)
+fn wheel_tile_dev(b: &Battle, unit: UId) -> (i32, i32) {
+    let x = &b.units[unit];
+    let (fr, fc) = crate::game::rotate_offset(0, 1, x.dir);
+    let mut best: Option<(i32, i32)> = None;
+    let mut best_along = 0;
+    for &k in &x.range_keys {
+        let (r, c) = (k.div_euclid(crate::sim::COLS), k.rem_euclid(crate::sim::COLS));
+        let along = (r - x.tile_r) * fr + (c - x.tile_c) * fc;
+        if along > best_along { best_along = along; best = Some((r, c)); }
+    }
+    best.unwrap_or((x.tile_r + fr, x.tile_c + fc))
+}
+
+fn bdhkgt_dev(b: &mut Battle, u: UId) -> Kit {
+    let chess = b.units[u].def.op().raw.clone();
+    let tb = trait_bb(&chess);
+    let t0 = talent_bb(&chess, 0);
+    let skill = kit_skill(b, u, |id, rec, sbb| {
+        if id == BDHKGT_S1 {
+            return SkillSpec { id: Some(id.into()), kind: Some("duration".into()), duration: pos_dur(rec),
+                mods: Some(vec![("atkPct".into(), num(sbb.get("atk"), 0.0)), ("aspd".into(), num(sbb.get("attack_speed"), 0.0))]), ..Default::default() };
+        }
+        if id == BDHKGT_S2 {
+            let life = num(sbb.get("projectile_delay_time"), num(rec.and_then(|r| r.get("duration")), f64::NAN));
+            let radius = num(sbb.get("projectile_range"), 1.3);
+            let iv = crate::jsmath::max(0.05, num(sbb.get("interval"), 1.0));
+            let scale = num(sbb.get("atk_scale"), 1.0);
+            let slow = num(sbb.get("move_speed"), 0.0).abs();
+            let slow_dur = num(sbb.get("slow_down_duration"), 1.0);
+            return SkillSpec { id: Some(id.into()), kind: Some("duration".into()), duration: pos_dur(rec),
+                attack: Some(ProfileOv { no_attack: Some(true), ..Default::default() }),
+                on_start: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
+                    let unit = c.unit;
+                    let (r, cc) = wheel_tile_dev(bt, unit);
+                    let (x, y) = (cc as f64, r as f64);
+                    let born = bt.time;
+                    bt.every(iv, Rc::new(move |b2: &mut Battle, sc: &crate::sim::hooks::SchedRef| {
+                        let on = up(b2, unit) && b2.units[unit].skill.as_ref().map(|s| s.active && s.id == BDHKGT_S2).unwrap_or(false);
+                        if !on || b2.time > born + life + 1e-9 { sc.borrow_mut().cancelled = true; return; }
+                        let amount = b2.units[unit].s().atk * scale;
+                        for e in b2.foes_in_radius(x, y, radius, true) {
+                            if !b2.units[e].alive { continue; }
+                            b2.deal_damage_req(Some(unit), Some(unit), e, DmgOpts { amount, typ: "phys".into(), is_skill: true, tags: vec!["skill".into()], ..Default::default() }, None);
+                            if slow > 0.0 && b2.units[e].alive { b2.apply_status(e, "slow", StatusOpts { value: Some(slow), duration: Some(slow_dur), source: Some(unit), ..Default::default() }); }
+                        }
+                    }), Owner::Unit(unit), true);
+                })),
+                ..Default::default() };
+        }
+        SkillSpec { id: Some(id.into()), kind: Some("instant".into()), ..Default::default() }
+    });
+    let pen = tb.get("def_penetrate_fixed").filter(|v| !v.is_null()).map(|v| num(Some(v), 0.0));
+    let atk = num(t0.get("atk"), 0.0);
+    Kit {
+        skill,
+        talents: vec![],
+        install: Some(Rc::new(move |bt: &mut Battle, unit: UId| {
+            if let Some(p) = pen { super::stat_buff(bt, unit, "bdhkgt:pierce", vec![("defIgnoreFlat".into(), p)]); }
+            if !(atk > 0.0) { return; }
+            bt.on("deploy", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
+                let moved = c.extra.get("move").map(|x| crate::jsv::truthy(Some(x))).unwrap_or(false);
+                if c.unit != Some(unit) || moved || crate::jsv::truthy(b2.units[unit].mem.get("bdhkgtFirst")) { return; }
+                b2.units[unit].mem.insert("bdhkgtFirst".into(), true.into());
+                let mut bs = BuffSpec::new("bdhkgt:first"); bs.mods = Some(vec![("atkPct".into(), atk)]); bs.tags = vec!["talent".into()];
+                b2.add_buff(unit, bs);
+            }), 0.0, Owner::Unit(unit), false);
         })),
         ..Default::default()
     }

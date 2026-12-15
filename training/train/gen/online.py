@@ -9,7 +9,8 @@
   with an extra (tile, facing) mask (`xmask`), so their summons stay legal. The 指令 marks (enemy_9038_achest) are not in
   the state: such a plan comes back with err.
 - `plan_of` (generated slots -> plan with every board piece), `plan_legal` (the same checks in Python),
-  `load_gen` (a checkpoint, id embedding widened for operators the V3_1 index never saw: mean row, as the scorer)
+  `load_gen` (a checkpoint, id embedding widened for operators the V3_1 index never saw: mean row, as the scorer; a
+  checkpoint without the terrain input gets it at zero, model.add_terrain)
 
 Works on any ECON_VERSION: features.py maps ids into the frozen V3_1 index spaces; placement classes and range grids
 come from the version's own data (common.place_class agrees with the evaluator's tables on all 312 V3_1_1 chess ids).
@@ -19,7 +20,7 @@ import numpy as np
 import torch
 
 import common as C
-from model import Generator, Tables
+from model import Generator, Tables, add_terrain
 Fe = C.Fe
 T, G, NR, NC = C.T, C.G, C.NR, C.NC
 DIRS = C.DIRS                       # UP RIGHT DOWN LEFT (generator / features order)
@@ -268,11 +269,15 @@ def plan_legal(s, plan):
     return None
 
 
-def load_gen(path, dev):
+def load_gen(path, dev, terrain=True):
+    """terrain (2026-12-15): a checkpoint from before the terrain input gets it at zero (model.add_terrain: the same outputs),
+    so every generator trained from here on (gen_critic / rl_gen --init, the placement loop's rounds) learns it; terrain=False
+    loads it as it was"""
     ck = torch.load(path, map_location='cpu', weights_only=False)
     cfg = dict(ck['cfg']); sd = dict(ck['model'])
     nb = len(Fe.BASES) + 1
     if cfg['NB'] < nb:
         w = sd['idemb.weight']; w2 = w.mean(0, keepdim=True).repeat(nb, 1); w2[:cfg['NB']] = w; sd['idemb.weight'] = w2; cfg['NB'] = nb
+    if terrain: add_terrain(cfg, sd)
     m = Generator(**cfg); m.load_state_dict(sd); m.eval()
     return m.to(dev), ck

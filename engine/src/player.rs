@@ -698,10 +698,11 @@ impl<'d> Game<'d> {
     fn item_pick(&mut self, ids: &[IId]) -> Option<IId> {
         let mut list: Vec<IId> = vec![];
         for &id in ids { if !list.contains(&id) && self.item_can_gain(id) { list.push(id); } }
-        let total = list.len() as f64;
+        let w: Vec<f64> = list.iter().map(|&id| crate::game::item_w(&self.d.it(id).id)).collect();
+        let total: f64 = w.iter().sum();
         if !(total > 0.0) { return None; }
         let mut r = self.rng_shop.next() * total;
-        for &id in &list { r -= 1.0; if r < 0.0 { return Some(id); } }
+        for (k, &id) in list.iter().enumerate() { r -= w[k]; if r < 0.0 { return Some(id); } }
         list.last().copied()
     }
     /// rollShop({ keepFrozen })
@@ -712,7 +713,11 @@ impl<'d> Game<'d> {
         let (lc, _) = self.shop.layout.unwrap_or((old.len(), 0));
         let old_chess: Vec<Option<Slot>> = old.iter().take(lc).cloned().collect();
         let old_items: Vec<Option<Slot>> = old.iter().skip(lc).cloned().collect();
-        let keep = |s: &Option<Slot>, kind: Kind| -> Option<Slot> { match s { Some(x) if keep_frozen && x.kind == kind && !x.sold && x.frozen => Some(x.clone()), _ => None } };
+        // SH_DEV_FIXES=frozen (upstream d8e567ad, §37.477): a frozen card keeps its position whatever its kind (an operator in an
+        // equipment position, or the reverse, stays too); sold / empty / unfrozen positions are rolled as their position's kind.
+        // Off = 0.4.1: a frozen card is kept only where its kind matches the position's, else that position is rolled again.
+        let any_kind = crate::devfix::on(crate::devfix::FROZEN);
+        let keep = |s: &Option<Slot>, kind: Kind| -> Option<Slot> { match s { Some(x) if keep_frozen && (any_kind || x.kind == kind) && !x.sold && x.frozen => Some(x.clone()), _ => None } };
         let mut slots: Vec<Option<Slot>> = vec![];
         let mut fresh: Vec<usize> = vec![];
         for i in 0..n_chess {
@@ -1102,6 +1107,7 @@ impl<'d> Game<'d> {
     pub fn equip(&mut self, item_uid: u32, target_uid: u32) -> R {
         self.gate()?;
         let iloc = match self.find(item_uid) { Some(l) if self.at(l).kind == Kind::Item && matches!(l, Loc::Hand(_) | Loc::Temp(_)) => l, _ => return Err(ERR_BAD_TARGET) };
+        if crate::game::item_row_only() && matches!(iloc, Loc::Temp(i) if i >= TEMP_SIZE) { return Err(ERR_BAD_TARGET); }
         let iid = self.at(iloc).id;
         let rec = self.d.it(iid);
         if rec.item_type != "EQUIP" { return Err(ERR_BAD_TARGET); }

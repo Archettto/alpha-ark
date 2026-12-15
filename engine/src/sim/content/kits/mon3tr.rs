@@ -58,7 +58,7 @@ const PROSTS_ABN_KEY: &str = "monstr:prosts:abnormal";
 const S3_UNDEAD_KEY: &str = "skill:monstr:undead";
 const TAG_PROSTS_BLEED: &str = "monstr:prostsBleed";
 const TAG_S3_BLEED: &str = "monstr:meltdownBleed";
-const HEAL_OPTS: HealOpts = HealOpts { self_: false, silent: false, regen: false, restore: false, ignore_heal_free: true, overheal: false, hot: false, aura: false, skill_heal: false };
+const HEAL_OPTS: HealOpts = HealOpts { self_: false, silent: false, regen: false, restore: false, ignore_heal_free: true, overheal: false, hot: false, aura: false, skill_heal: false, lifesteal: false };
 
 fn is_prosts_of(b: &Battle, t: UId, unit: UId) -> bool { let x = &b.units[t]; x.kind == Kind::Token && x.def_id == PROSTS && x.owner_unit == Some(unit) }
 fn prosts_of(b: &Battle, unit: UId) -> Vec<UId> { b.ally_units.iter().copied().filter(|&t| is_prosts_of(b, t, unit)).collect() }

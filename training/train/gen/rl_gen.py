@@ -162,7 +162,10 @@ opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd, be
 ST = dict(it=0, cursor=args.seed0, beta=args.beta, adv_std={'normal': None, 'leader': None}, best_hold=-1e9, hold_hist=[], states=0, battles=0, restarts=0, obj=OBJ)
 if args.resume and os.path.exists(f'{args.out}/cur.pt'):
     ck = torch.load(f'{args.out}/cur.pt', map_location=dev, weights_only=False)
-    model.load_state_dict(ck['model']); opt.load_state_dict(ck['opt']); ST.update(ck['st'])
+    if 'teremb.weight' in ck['model']: model.load_state_dict(ck['model']); opt.load_state_dict(ck['opt'])
+    else:   # a cur.pt from before the tile-type input (2026-12-15): the input at zero, Adam's moments rebuilt (one more parameter)
+        model.load_state_dict(dict(ck['model'], **{'teremb.weight': torch.zeros_like(model.teremb.weight)})); log('cur.pt without the tile-type input: added at zero, optimizer state reset')
+    ST.update(ck['st'])
     rng.set_state(ck['rng']); torch.set_rng_state(ck['torch_rng'].cpu())   # map_location moved it to the GPU
     log(f'resumed from cur.pt: iteration {ST["it"]}, seed cursor {ST["cursor"]}')
     _prev = ck['st'].get('obj', 'old')   # a cur.pt from before 2026-12-02 has no tag: the old objective

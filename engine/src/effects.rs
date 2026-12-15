@@ -263,6 +263,30 @@ impl<'d> Game<'d> {
             }
             return;
         }
+        // SH_LIVE_LAYERS toplayer (crate::livefix::TOPLAYER, 2026-12-14): the real game runs the 休整期结束时 traits in its piece
+        // order — the 整备区 first (slot 0 → 9), then the board from the lowest row, left to right (the server's position code
+        // ascending: 整备区 -9…0, board (row − 7) << 16 | col). Evidence (official-game prep ends of 12-13 / 12-14, re-done
+        // in the engine from the game's state), the traits that read the layers others add (夏栎 / 星源, the most-layer bond):
+        //   m06 R13 星源 (整备区) +2 went to 莱塔尼亚 218 over 灵巧 217 — before the board's 隐德来希 +12 灵巧;
+        //   m02 R6 夏栎 (整备区) +1 to 精准 20 over 灵巧 19 — before 卡达★ / 淬羽赫默 on the board;
+        //   m10 R8 夏栎 (整备区) +1 to 奥术 26 > 灵巧 24, the board's 夏栎 (10,6) +1 to 灵巧 after 隐德来希 (9,3) +12;
+        //   m03 R4 / R5, m06 R4 / R5: 夏栎★ +2 to 奇迹 before the 卡达 / 卡达★ (+灵巧) further on — 夏栎★ (10,5) / 卡达
+        //   (10,7), (10,4) / (12,5), (10,6) / (11,6), (10,8) / (11,6); m06 R6: 卡达★ (10,5) before 夏栎★ (10,6), but 星源
+        //   (整备区) had lifted 奇迹 17 → 19 over 灵巧 16 first, so 夏栎★ still found 奇迹 on top (real 奇迹 +6).
+        // The engine's order mismatched all seven (the board's top row first, the 整备区 last); this order matches all 269 prep ends.
+        // Off (0.4.1 order): the board top row first (board.js boardOrder), then the 整备区.
+        if hook == Hook::PrepEnd && crate::livefix::on(crate::livefix::TOPLAYER) {
+            for i in 0..HAND_SIZE {
+                let p = match &self.hand[i] { Some(p) if p.kind == Kind::Chess => p.clone(), _ => continue };
+                self.run_piece_garrisons(&p, "hand", hook, ev);
+            }
+            let snapshot: Vec<Piece> = self.board_pos_order().into_iter().map(|k| self.board.get(k).unwrap().clone()).filter(|p| p.kind == Kind::Chess).collect();
+            for p in snapshot {
+                let live = self.piece(p.uid).cloned().unwrap_or(p);
+                self.run_piece_garrisons(&live, "board", hook, ev);
+            }
+            return;
+        }
         let snapshot: Vec<Piece> = self.board.order().into_iter().map(|k| self.board.get(k).unwrap().clone()).filter(|p| p.kind == Kind::Chess).collect();
         for p in snapshot {
             let live = self.piece(p.uid).cloned().unwrap_or(p);
@@ -272,6 +296,12 @@ impl<'d> Game<'d> {
             let p = match &self.hand[i] { Some(p) if p.kind == Kind::Chess => p.clone(), _ => continue };
             self.run_piece_garrisons(&p, "hand", hook, ev);
         }
+    }
+    /// SH_LIVE_LAYERS toplayer: the board keys in the real game's position-code order (lowest row first, then column)
+    fn board_pos_order(&self) -> Vec<Key> {
+        let mut ks: Vec<Key> = self.board.v.iter().map(|x| x.0).collect();
+        ks.sort();
+        ks
     }
     fn run_piece_garrisons(&mut self, piece: &Piece, area: &'static str, hook: Hook, ev: &mut Ev) {
         let gids = self.d.ch(piece.id).garrisons.clone();
@@ -460,7 +490,7 @@ impl<'d> Game<'d> {
     fn item_pick_meta(&mut self, ids: &[IId], weights: Option<&[(IId, f64)]>) -> Option<IId> {
         let mut list: Vec<IId> = vec![];
         for &id in ids { if !list.contains(&id) && self.item_can_gain(id) { list.push(id); } }
-        let pairs: Vec<(IId, f64)> = list.iter().map(|&id| (id, match weights { Some(w) => { let x = w.iter().rev().find(|p| p.0 == id).map(|p| p.1).unwrap_or(0.0); if x.is_nan() { 0.0 } else { x.max(0.0) } } None => 1.0 })).collect();
+        let pairs: Vec<(IId, f64)> = list.iter().map(|&id| (id, crate::game::item_w(&self.d.it(id).id) * match weights { Some(w) => { let x = w.iter().rev().find(|p| p.0 == id).map(|p| p.1).unwrap_or(0.0); if x.is_nan() { 0.0 } else { x.max(0.0) } } None => 1.0 })).collect();
         let total: f64 = pairs.iter().map(|p| p.1.max(0.0)).sum();
         if !(total > 0.0) { return None; }
         let mut r = self.rng_meta.next() * total;
@@ -787,6 +817,22 @@ impl<'d> Game<'d> {
                     "round_gain_char" => { let n = capped(self.rc.gained_chess as f64 * multi); self.add_all(&bonds, n, ra); }
                     "hand_count" => { let c = self.hand.iter().flatten().filter(|p| p.kind == Kind::Chess).count() as f64; let n = capped(c * multi); self.add_all(&bonds, n, ra); }
                     "same_row" => { let n = capped(self.same_row_count(me) as f64 * multi); self.add_all(&bonds, n, ra); }
+                    // SH_LIVE_LAYERS difflv (crate::livefix::DIFFLV, 2026-12-14): the real game counts the distinct tiers of the
+                    // board's operators of the FIRST listed bond only (维娜·维多利亚 garrison_86: 「场上每有一名不同阶的【维多利亚】
+                    // 干员」) and gives that count × multi to every listed bond (【维多利亚】【奇迹】). Evidence, the official-game prep ends
+                    // re-done in the engine: every round with 维娜 on the board — m06 R11 /
+                    // R12, m12 R9 (one 维多利亚 tier, 维娜's 5; 奇迹 also has 复奏 or 云迹★ at tier 2 there): real 奇迹 +2, the
+                    // engine +4; m10 R8 / R9 (same, + 镜匠★'s +1): real +3, the engine +5. Off: each listed bond counts its
+                    // own members' tiers (upstream meta.js, as 0.4.1).
+                    "same_bond_diff_lv" if crate::livefix::on(crate::livefix::DIFFLV) => {
+                        let first = bonds.first().and_then(|b| self.d.bid(b));
+                        let mut tiers: Vec<i64> = vec![];
+                        if let Some(bi) = first {
+                            for v in self.board_views() { if v.kind == Kind::Chess && self.meta_bonds_uid(v.uid, None).contains(&bi) { let t = self.d.ch(v.id).tier.unwrap_or(1); if !tiers.contains(&t) { tiers.push(t); } } }
+                        }
+                        let n = capped(tiers.len() as f64 * multi);
+                        for b in &bonds { if self.d.bid(b).is_some() { self.add_all(&[b.clone()], n, ra); } }
+                    }
                     "same_bond_diff_lv" => {
                         for b in &bonds {
                             let bi = match self.d.bid(b) { Some(x) => x, None => continue };
@@ -800,9 +846,23 @@ impl<'d> Game<'d> {
                 }
             }
             "SERVER_ADD_BOND_ACTIVATED_MOST_LAYER" => {
+                // SH_LIVE_LAYERS toplayer (crate::livefix::TOPLAYER): a tie goes to the bond met first on the board in the real game's
+                // piece order (lowest row first, left to right; each operator's bonds in their order), the rest after in bond id
+                // order. Evidence (official-game prep ends), the three ties seen (no layers before the prep end): m03 R4 灵巧 = 奇迹,
+                // 星极 (9,3) first → 奇迹 (real); m06 R4 灵巧 = 奇迹, 复奏 (10,5) before 云迹 (10,7) / 卡达 (11,6) → 奇迹;
+                // m06 R3 助力 = 奇迹, 星源 (10,4) 助力 before its 奇迹 → 助力 (real 助力 +5 = 2 + 夏栎 1 + 星源 2). Off: the earlier bond id.
+                let order: Vec<BId> = if crate::livefix::on(crate::livefix::TOPLAYER) {
+                    let mut o: Vec<BId> = vec![];
+                    for k in self.board_pos_order() {
+                        let p = match self.board.get(k) { Some(p) if p.kind == Kind::Chess => p.uid, _ => continue };
+                        for b in self.meta_bonds_uid(p, None) { if !o.contains(&b) { o.push(b); } }
+                    }
+                    for &b in &self.d.bond_ids { if !o.contains(&b) { o.push(b); } }
+                    o
+                } else { self.d.bond_ids.clone() };
                 let mut best = None; let mut bl = -1.0;
                 // topActiveBondMeta (0.4.1: a 规程 noStack bond is never the top one)
-                for &b in &self.d.bond_ids { if !self.bond_active(b) || self.d.no_layers(b) { continue; } let l = self.layers_of(b); if l > bl { bl = l; best = Some(b); } }
+                for b in order { if !self.bond_active(b) || self.d.no_layers(b) { continue; } let l = self.layers_of(b); if l > bl { bl = l; best = Some(b); } }
                 if let Some(b) = best { self.add_layers(b, bnum(bb.get("count"), 0.0), true, &key_s); }
             }
             "SERVER_ADD_BOND_IN_HAND" => {
@@ -873,10 +933,14 @@ impl<'d> Game<'d> {
             "SERVER_MOST_BOND" => {
                 let (live, me) = self.self_view(&piece);
                 if !self.row_condition(&bb, &bbs, me, copied_from.as_ref(), &event_type, &piece) { return; }
+                // SH_DEV_FIXES=mostbond (upstream f53a69e4): the count-only bonds (countMode BOARD_ALL_CHESS, 绝技 — no member
+                // operators to draw) are skipped on every trigger, the prep-start ones (机械师 garrison_174) too, so 4 elites on
+                // the board no longer make 机械师 pick 绝技 and grant nothing. Off = 0.4.1: skipped on the sale trigger (伊桑) only.
                 let sold = event_type == "SERVER_CHESS_SOLD";
+                let skip_count_only = sold || crate::devfix::on(crate::devfix::MOSTBOND);
                 let mut best: Vec<BId> = vec![]; let mut bc = 0.0;
                 for &b in &self.d.bond_ids {
-                    if sold && self.d.bond(b).raw.get("countMode").and_then(|x| x.as_str()) == Some("BOARD_ALL_CHESS") { continue; }
+                    if skip_count_only && self.d.bond(b).raw.get("countMode").and_then(|x| x.as_str()) == Some("BOARD_ALL_CHESS") { continue; }
                     let c = self.bond_count(b);
                     if c > bc { bc = c; best = vec![b]; } else if c == bc && c > 0.0 { best.push(b); }
                 }
@@ -1039,6 +1103,21 @@ impl<'d> Game<'d> {
                 if take > 0.0 { if let Some(bi) = self.d.bid(&pool) { self.add_layers(bi, take, false, ""); } }
             }
             "SERVER_ADD_BOND_BOARD_SELL_PRICE" => {
+                // SH_DEV_FIXES=thorns (upstream 811854b8, round 96): bbStr.bond may list several bonds (棘刺 V3_1_1 garrison_32:
+                // "iberiaShip,arcaneShip"); every listed bond gets the same capped total (sum of the board's sell prices ×
+                // multi, at most max), an inactive one is skipped on its own (addAll, requireActive per bond; reason = the
+                // source key). Off = 0.4.1: the whole string is looked up as one bond id, which does not exist, so 棘刺
+                // grants nothing.
+                if crate::devfix::on(crate::devfix::THORNS) {
+                    let bonds = ids(bbs.get("bond"));
+                    if bonds.is_empty() { return; }
+                    let mut sum = 0.0;
+                    for v in self.board_views() { if v.kind == Kind::Chess { sum += self.piece(v.uid).map(|p| self.sell_price_of(p)).unwrap_or(0.0); } }
+                    let mut n = sum * bnum(bb.get("multi"), 1.0);
+                    if has_key(&bb, "max") { n = n.min(bnum(bb.get("max"), 0.0)); }
+                    if n > 0.0 { for b in &bonds { if let Some(bi) = self.d.bid(b) { self.add_layers(bi, n, ra, &key_s); } } }
+                    return;
+                }
                 let bond = match bbs.get("bond").and_then(|x| x.as_str()).and_then(|s| self.d.bid(s)) { Some(b) => b, None => return };
                 if ra && !self.bond_active(bond) { return; }
                 let mut sum = 0.0;
@@ -1138,11 +1217,24 @@ impl<'d> Game<'d> {
                 "equip_destory_first_bond_char" => {
                     let n = 1f64.max(bint(params.get("count"), 1.0));
                     if let Some(&first) = self.meta_bonds_uid(target, None).first() {
-                        let exempt = vec![self.d.base_chess(self.piece(target).map(|p| p.id).unwrap_or(0))];
+                        let tid = self.piece(target).map(|p| p.id).unwrap_or(0);
+                        let exempt = vec![self.d.base_chess(tid)];
+                        // SH_DEV_FIXES=comm (upstream #1088, 296bcc21, §37.509): each draw first rolls among the first bond's
+                        // operators other than the holder's own (charId differs); only when that finds nobody (no rng drawn:
+                        // an empty roll returns before it) the old roll, which may give the holder's operator again. Off =
+                        // 0.4.1: one roll over the whole bond, the holder included (复奏 drew herself 2 times in 3).
+                        let own: Option<String> = if crate::devfix::on(crate::devfix::COMM) { self.d.ch(tid).char_id.clone().filter(|c| !c.is_empty()) } else { None };
                         let mut k = 0.0;
                         while k < n {
                             let lvl = self.shop.level;
-                            if let Some(id) = self.roll_chess(lvl, None, Some(first), None, false, &exempt) { self.grant_chess(id, false, true, "item:chess_item_2_06_e"); }
+                            let mut got = None;
+                            if let Some(o) = own.as_deref() {
+                                let d = self.d;
+                                let other = move |c: CId| d.ch(c).char_id.as_deref() != Some(o);
+                                got = self.roll_chess(lvl, None, Some(first), Some(&other), false, &exempt);
+                            }
+                            if got.is_none() { got = self.roll_chess(lvl, None, Some(first), None, false, &exempt); }
+                            if let Some(id) = got { self.grant_chess(id, false, true, "item:chess_item_2_06_e"); }
                             k += 1.0;
                         }
                     }

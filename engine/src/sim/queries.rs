@@ -353,13 +353,23 @@ impl Battle {
         let bl = match self.units[e].blocked_by { Some(b) => b, None => return };
         if let Some(i) = self.units[bl].blocking.iter().position(|&x| x == e) { self.units[bl].blocking.remove(i); }
         self.units[e].blocked_by = None;
-        self.stealth_switch(e);
+        self.block_ended(e, bl);
     }
     /// releaseBlocked(u)
     pub fn release_blocked(&mut self, u: UId) {
         if self.units[u].blocking.is_empty() { return; }
         let was = std::mem::take(&mut self.units[u].blocking);
-        for e in was { if self.units[e].blocked_by == Some(u) { self.units[e].blocked_by = None; self.stealth_switch(e); } }
+        for e in was { if self.units[e].blocked_by == Some(u) { self.units[e].blocked_by = None; self.block_ended(e, u); } }
+    }
+    /// _blockEnded(e, blocker) (upstream 260a5a2b, r112): a block on enemy `e` by `blocker` just ended — every release goes
+    /// through here (unblock: displacement, hiding, the enemy's removal; release_blocked: the blocker's death, retreat or
+    /// substitution; ai.rs enforce_block_capacity: a block count drop), `e.blocked_by` already cleared and `e` already out of
+    /// `blocker.blocking`: the enemy's 隐匿 switch-off (stealth_switch, as 0.4.1) and an 'unblocked' { unit: blocker, enemy }
+    /// event in the phase that ended the block, before the allies' swings that tick. Only SH_DEV_FIXES=tumor listens
+    /// (content/enemies.rs), so with it off no event is built and this is 0.4.1's stealth_switch.
+    pub fn block_ended(&mut self, e: UId, blocker: UId) {
+        self.stealth_switch(e);
+        if self.has_hook("unblocked") { let mut c = Ctx { unit: Some(blocker), enemy: Some(e), ..Default::default() }; c.extra.insert("blocker".into(), (blocker as u64).into()); self.emit("unblocked", &mut c); }
     }
     /// _stealthSwitch(e)
     pub fn stealth_switch(&mut self, e: UId) {

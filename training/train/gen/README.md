@@ -311,3 +311,23 @@ sh_env（stronghold-rs src/gen.rs）直接在对局线程里算 rl1_final 的站
 - 对局（EPYC 7713P，E_119）：不设开关时 300/300 局和生产版逐局相同；开了以后贪心 4000 局（seed 9,400,000）对 F_E119_g 3894/4000 局相同，打穿核心 74.92%（F_E119_g 74.88%），R 34.751（34.74）；采样 3000 局 2826/3000 局相同，ΔR −0.013 ± 0.028。
 - 速度（44 线程）：pickMs 每局 1532 → 306，每局时间 2.24 → 1.02 s；采样 3000 局（训练一轮的采样）140.7 → 53.3 s；评估 4000 局 3:06 → 1:10。单请求：EPYC 15 ms、Gold 6126 23 ms、Mac 12 ms。
 
+
+# 地形 / 地块类型输入（2026-12-15，生成器 + 打分器）
+
+有些地图的部署格上有特殊地板（V3_1 / V3_1_1：m04 源石地板 infection、m06 泥沼 mire、m09 隐匿地板 duelGrass、m12 加速 speedup，两个棋盘区都有；旧版本还有 smog、deepsea）和鼓风机气流（m05，站在气流里的干员和气流同向 / 逆向 ATK ±0.3），引擎实现了效果（stronghold-rs src/grid.rs、sim/content/devices.rs），但生成器和打分器以前看不到（生成器的格子类别 `tcls` 只分近战 / 远程格）。现在两者都多了一个「地块类型」嵌入，**初始为零**，所以从老模型接着训练时一开始输出完全不变，再慢慢学。
+
+- **类型表**（`train/terrain.py`）：类型是（地图，行，列）的固定函数，从每张图的 `rows` + 图例 `tiles` + `devices` 通用地推出来（按引擎 `grid.rs default_legend / norm_entry` 读图例项：key、高度、通行、terrain、special；气流按 devices.rs：激活的 blower 的 rangeTiles），不写任何坐标。编号：
+  - 0–8 和经济模型的地图词元（stronghold-rs map-tok `tokens.rs build_map_tiles`，同一规则）一致，1–6 也是引擎 devices.rs 的地形码：0 无、1 泥沼 mire、2 烟雾 smog、3 深海 deepsea、4 感染 infection、5 加速 speedup、6 决斗草地 duelGrass、7 其他特殊地块（不认识的 special / terrain / tileKey；现有数据没有）、8 鼓风机气流 airflow（编号不带气流方向——V3_1_1 只有 m05 有，全部向下吹；模型由地图、格子和朝向自己组合）；
+  - 其余格子给它的地块种类（影响站在上面的干员的战斗：能不能阻挡要看是不是地面敌人走的低地，groundOnly 的敌人只打低地上的干员）：9 road（地面敌人走的低地：tile_road、tile_floor，站上去能阻挡）、10 lowNoWalk（地面敌人不走的低地：tile_fence_bound）、11 high（高台：tile_wall、tile_acbag / achand、forbidden）；
+  - 12 start、13 end、14 telin、15 telout：出怪点 / 终点 / 传送门，**不可部署**，所以生成器的部署格词元和打分器的干员格子都读不到它们，只是让表完整；它们对敌人走位的作用本来就通过路线特征进模型（波次路线用的地图 groundPaths 经过它们，离终点的进度）。
+  - 优先级：特殊地板（1–7）> 气流（8）> 种类。0 只用于不在棋盘上（替补）和填充格。V3_1_1 的部署格：近战格 road、lowNoWalk、四种特殊地板、气流；远程格 high、road、lowNoWalk。和经济模型的 `sh_env map-tiles` 对照：10 张图 × 3 个场地的棋盘格里 1–8 号 54 格，两边 54/54 相同。
+  - `terrain.table()` = [冻结的地图下标（features.STI.get(stage, 0)，打分器 npz 的 `s_meta[:, 3]`、生成器数据的 `stage`），棋盘下标 r·21+c，最后一列 = 不在棋盘上] → 编号。**不往任何数据集加列**：模型在前向里用已有的地图下标和格子下标查表（表是非持久 buffer，不进检查点），所以循环已有的标注 / 特征文件（npz、build_data 目录）照用。
+- **生成器**（`model.py`，cfg `terrain` = 16）：每个部署格词元 `ht = tile_in(tx) + teremb(该格类型)`（编码器的格子词元和放置头的 `tv(ht)` 都读它）。**打分器**（`scorer_ref.py`、`train_scorer_v4.py`、`serve_scorer.py`）：每个干员词元 `x = tok(…) + teremb(所站格子的类型)`。`teremb` 都是 `nn.Embedding(16, d, padding_idx=0)`，全零初始化，第 0 行永远是零。
+- **老模型**：`online.load_gen` / `scorer_ref.load_scorer` 给没有 `teremb` 的检查点补一个零张量（`model.add_terrain` / `scorer_ref.add_terrain`，`terrain=False` 可关），`train_scorer_v4` 的 `SCORER_INIT` / `EVAL_ONLY`、`train_gen --init`、`rl_gen` 的续跑也补零。所以循环每轮的「从上一轮初始化」（`gen_critic.py --init gen_{i-1}.pt --ref gen_{i-1}.pt`、`SCORER_INIT=sc_{i-1}.pt`）不用改：第一轮从零开始学，以后各轮接着学。新训练：`train_gen --terrain 1`（默认；0 = 以前的网络），`SCORER_TERRAIN=1`（默认；0 = 以前的网络）。打分器训练现在要 import features.py 读地图，所以要设好 ECON_VERSION / SP_REPO（循环本来就设了）。
+- **导出 / Rust**：`export_gen_rs.py` 的 `tab.terrain`、`export_scorer_rs.py` 头里的 `terrain` = 类型表（编号名、各行的地图名、每张图 [[棋盘下标, 编号], …]）。stronghold-rs（gen-terrain 分支）有 `teremb.weight` 张量时加嵌入，没有就和以前一样。`teremb` 不全为零的包文件头写 `SHGENRS2` / `SHSCORE2`（全零的仍是 `SHGENRS1` / `SHSCORE1`）：**旧的 sh_env 拒绝学过地形的包**，不会悄悄忽略它去解码别的布局——循环从第一个带地形的轮次起，`LOOP_BIN` 必须换成带地形的 sh_env。
+- **核对**（Mac，2026-12-15；循环第 9 轮的 gen_9 / sc_9）：
+  - **老包在新 sh_env 里和 main（10fa2c7）逐局相同**：正式测试 A 的设置（t5i1299_10k/meta.json 的开关，T5 i1299，SH_PLANS=1 记下每次站位，含六个隐秘核心分支）200 局、4 线程：t2g2.genrs 17,764 次站位全部相同；gen_9.genrs + sc_9.bin（ECON_GEN_SCORER，领袖也挑）17,690 次全部相同；两者的数组文件逐字节相同，games.json 只差 pickMs。
+  - **老模型补零**：Python 300 个局面（一半在特殊地板的图上，170 个领袖局面）第一步 logit、贪心 / 采样解码（600/600）、3,696 个候选的打分全部逐位相同；Rust：gen_9 / sc_9 用 main 的导出和零地形导出各跑上面的 200 局，17,690 次站位全部相同、数组逐字节相同。
+  - **地形权重随机**（1–15 行标准差 0.5，第 0 行为零）：Rust 对 Python（serve_gen 的 process()，`export_gen_rs.py ref --feats`）300 个局面第一步 logit 最大差 2.5e-5（174,356 个合法项），打分器 3,696 个候选的头最大差 1.9e-6；sh_gen 对 serve_gen mode b 300/300、mode a 候选列表 300/300 相同（早先 15 个编号的一版有 1 个 mode b 不同：同一干员的两个副本特征相同，最优和次优只差 2.4e-7，浮点平局）。
+  - **一小步训练**：`train_scorer_v4`（SCORER_INIT=sc_9.pt，第 9 轮的 3,000 个局面 1 轮）后数据里有的九种（四种特殊地板、气流、road / lowNoWalk / high）行 L2 ≈ 0.01，其余为 0；`gen_critic.py`（--init / --ref gen_9.pt，5 次迭代）第 1 次迭代 KL = 0（起点 = 参考），之后抽到的类型的行动了（~7e-4）。两者导出为 SHGENRS2 / SHSCORE2：新 sh_env 和 Python 一致（mode b 120/120、mode a 120/120，打分最大差 2.4e-6），main 的 sh_env 拒绝它们；serve_scorer.py 读带地形的打分器，目标值和 scorer_ref 相同。
+  - 顺带发现（和这次改动无关）：同一个 gen_9.pt 在 Linux 服务器和 Mac 上导出的 `.genrs` 只有 `tab.log1p` 不同（numpy float32 log1p 在两个平台差最后一位），200 局里 295 / 17,690 次站位因此不同。

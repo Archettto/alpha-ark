@@ -105,8 +105,10 @@ pub fn reserve_transfer(c: &mut Ctx, ratio: f64, tag: &str, apply: TransferFn) -
     amount
 }
 
+/// heal(…, opts); `lifesteal`: an item's lifesteal (汲取者之喙 / 之镰, upstream f5135bb3 opts.lifesteal) — only 遥 S2 reads it,
+/// under SH_DEV_FIXES=haruka
 #[derive(Default, Clone)]
-pub struct HealOpts { pub self_: bool, pub silent: bool, pub regen: bool, pub restore: bool, pub ignore_heal_free: bool, pub overheal: bool, pub hot: bool, pub aura: bool, pub skill_heal: bool }
+pub struct HealOpts { pub self_: bool, pub silent: bool, pub regen: bool, pub restore: bool, pub ignore_heal_free: bool, pub overheal: bool, pub hot: bool, pub aura: bool, pub skill_heal: bool, pub lifesteal: bool }
 
 impl Battle {
     /// element.js gaugeMax (Unit): leaders 2000, else 1000
@@ -242,9 +244,13 @@ impl Battle {
                     let mut bs = BuffSpec::new("rampageBurst"); bs.duration = Some(15.0); bs.visible = true; bs.on_expire = Some(reset.clone()); bs.on_remove = Some(reset.clone());
                     bs.mods = Some(vec![("aspd".into(), 50.0)]); bs.flags = Some(Flags::of(&["burstLock"])); bs.interval = 1.0;
                     bs.data.insert("x".into(), 100.0.into()); bs.data.insert("step".into(), 50.0.into()); bs.data.insert("max".into(), 600.0.into());
+                    // SH_DEV_FIXES=rampage (upstream 3fb192b2, r104 §37.485): ep_break_anger_char is a plain NoSourceDamage — PURE,
+                    // attack type NORMAL, no dot tag (it counts for 受击 SP and can open a TAKE_DAMAGE skill like any hit). Off =
+                    // ad43be96's tick: attack type BUFF with the dot tag (the enemy side keeps those: BleedingDamagePerSec).
+                    let plain = crate::devfix::on(crate::devfix::RAMPAGE);
                     bs.on_tick = Some(Rc::new(move |b: &mut Battle, _u: UId, bf: &BuffRef, _dt: f64| {
                         let x = bf.borrow().data.get("x").and_then(|v| v.as_f64()).unwrap_or(100.0);
-                        h2(b, crate::jsmath::min(600.0, x), "true", false, Some("BUFF"), true);
+                        if plain { h2(b, crate::jsmath::min(600.0, x), "true", false, None, false); } else { h2(b, crate::jsmath::min(600.0, x), "true", false, Some("BUFF"), true); }
                     }));
                     self.add_buff(target, bs);
                 }
@@ -267,7 +273,10 @@ impl Battle {
             if let Some(x) = x.filter(|x| x.is_finite()) { bm.data.insert("x".into(), crate::jsmath::min(max, x + step).into()); }
         }
         self.on("attack", Rc::new(|b: &mut Battle, c: &mut Ctx| bump(b, c.attacker)), 0.0, super::hooks::Owner::None, false);
-        self.on("skillStart", Rc::new(|b: &mut Battle, c: &mut Ctx| bump(b, c.unit)), 0.0, super::hooks::Owner::None, false);
+        // SH_DEV_FIXES=rampage (upstream 02a798fc / 3fb192b2, §37.485): the ramp follows the unit's attack events only — once
+        // per attack, skill attacks and heals included, no step at a skill's start [ASSUMED upstream]. Off = ad43be96: a step
+        // on each skillStart too.
+        if !crate::devfix::on(crate::devfix::RAMPAGE) { self.on("skillStart", Rc::new(|b: &mut Battle, c: &mut Ctx| bump(b, c.unit)), 0.0, super::hooks::Owner::None, false); }
     }
     /// dealDamage(source, target, dmg, opts) (legacy positional)
     pub fn deal_damage(&mut self, source: Option<UId>, target: UId, d: DmgOpts) -> f64 {
@@ -532,7 +541,7 @@ impl Battle {
         if !(amt > 0.0) || !amt.is_finite() { return 0.0; }
         if !restore && self.has_hook("heal") {
             let mut c = Ctx { source, target: Some(target), amount: amt, ..Default::default() };
-            for (k, on) in [("hot", o.hot), ("aura", o.aura), ("regen", o.regen), ("skillHeal", o.skill_heal), ("self", o.self_)] { if on { c.extra.insert(k.into(), true.into()); } }
+            for (k, on) in [("hot", o.hot), ("aura", o.aura), ("regen", o.regen), ("skillHeal", o.skill_heal), ("self", o.self_), ("lifesteal", o.lifesteal)] { if on { c.extra.insert(k.into(), true.into()); } }
             self.emit("heal", &mut c);
             if !regen { amt = if c.amount.is_finite() { crate::jsmath::max(0.0, c.amount) } else { 0.0 }; }
             if !self.units[target].alive || !self.units[target].deployed { return 0.0; }
