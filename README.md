@@ -148,6 +148,8 @@ English summary: [below](#english).
 
 v0.2.0 的成绩（95.2%）是在旧规则下测的（上面这些新开关都还没有），和这里不可比；v0.2.0 在同样条件下的 6 个隐藏核心平均通过率是 95.8%。
 
+**网页复刻版上的成绩**：在未修改的网页复刻版（上游 dev 分支 8772b8fc，按它自己的规则，不含上面引擎里的修正；敌人血量和攻击与实机一致，移动速度不加成）上，同一个模型打 1000 局：突袭前阵亡 0.4%，突袭通过 99.6%，打过本局的隐藏核心 98.6%（95% 置信区间 97.7%–99.2%）。复刻版每局只打本局自己的隐藏核心（上表是 6 个都打）；站位由 placement-v0.1.0 生成 16 个候选，再由站位打分器挑一个（打分器和对接复刻版的脚本还没有公开）。
+
 正式测试的完整规则见 [`training/econ/full/formal/README.md`](training/econ/full/formal/README.md)。
 
 ### 训练范围
@@ -204,6 +206,7 @@ by Hypergryph or Yostar; non-commercial use only.**
   bond-layer traits).
 - Results above: model v0.3.0 (release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules: 96.6% mean hidden-core clear rate over all six cores and all games, 1.8% eliminated before the Final Assault, 97.9% Final Assault wins (v0.2.0 under the same rules: 95.8%). Skills are fixed by hand
   per operator; only the 复奏 strategy was trained.
+- On the unmodified web remake (upstream dev 8772b8fc, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with the same model: 0.4% eliminated before the Final Assault, 99.6% Final Assault wins, 98.6% of games clear their own hidden core (95% CI 97.7–99.2%). Placement: placement-v0.1.0 samples 16 layouts and a placement scorer picks one (the scorer and the remake adapter are not released yet).
 - v0.3.0 reads map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it.
 - Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.3.0 release assets in `models/`, then
   `SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.0 v0.3.0 10000`.
