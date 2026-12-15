@@ -19,9 +19,9 @@ English summary: [below](#english).
 | 目录 | 内容 |
 |---|---|
 | `engine/` | Rust 引擎，主程序 `sh_env`。移植了复刻版的经济规则（休整期、商店、盟约、装备、选择自编）和战斗模拟（`server/sim`），并内置站位生成器和注意力网络的 CPU 推理；也可以把推理交给 GPU 服务。开发时的名字是 stronghold-rs。 |
-| `training/` | 训练与评估。`econ/full/attn/` 是注意力经济模型与 PPO 训练；`train/gen/` 是站位生成器（先模仿学习，再用真实战斗做强化学习）；`econ/full/formal/` 是正式测试；`econ/full/*.mjs` 是 JS 参考环境。开发时的名字是 stronghold-rl，代码注释里出现这两个名字时分别指 `engine/` 和 `training/`。 |
+| `training/` | 训练与评估。`econ/full/attn/` 是注意力经济模型与 PPO 训练；`train/gen/` 是站位生成器（先模仿学习，再用真实战斗做强化学习）；`econ/full/formal/` 是正式测试；`econ/full/*.mjs` 是 JS 参考环境；`demo/` 是网页复刻版上的评估（AI 作为玩家直接在上游复刻版里对局）。开发时的名字是 stronghold-rl，代码注释里出现这两个名字时分别指 `engine/` 和 `training/`。 |
 | `data/` | 生成好的运行数据（战斗模拟数据、装备配置、自选池），以及对上游复刻版的补丁和固定版本（`upstream.env`）。 |
-| `scripts/` | `fetch_upstream.sh`：把上游复刻版拉到 `third_party/` 并打补丁。 |
+| `scripts/` | `fetch_upstream.sh`：把上游复刻版拉到 `third_party/` 并打补丁；`--dev` 拉取不打补丁的上游 dev 分支，供网页复刻版上的评估使用。 |
 | `env.sh` | 训练和评估用的对局设置（真实战斗、实机敌人增益、自选只开放 5 阶等）。 |
 
 ## 引擎
@@ -148,7 +148,7 @@ English summary: [below](#english).
 
 v0.2.0 的成绩（95.2%）是在旧规则下测的（上面这些新开关都还没有），和这里不可比；v0.2.0 在同样条件下的 6 个隐藏核心平均通过率是 95.8%。
 
-**网页复刻版上的成绩**：在未修改的网页复刻版（上游 dev 分支 8772b8fc，按它自己的规则，不含上面引擎里的修正；敌人血量和攻击与实机一致，移动速度不加成）上，同一个模型打 1000 局：突袭前阵亡 0.4%，突袭通过 99.6%，打过本局的隐藏核心 98.6%（95% 置信区间 97.7%–99.2%）。复刻版每局只打本局自己的隐藏核心（上表是 6 个都打）；站位由 placement-v0.1.0 生成 16 个候选，再由站位打分器挑一个（打分器和对接复刻版的脚本还没有公开）。
+**网页复刻版上的成绩**：在未修改的网页复刻版（上游 dev 分支 8772b8fc，按它自己的规则，不含上面引擎里的修正；敌人血量和攻击与实机一致，移动速度不加成）上，同一个模型打 1000 局：突袭前阵亡 0.4%，突袭通过 99.6%，打过本局的隐藏核心 98.6%（95% 置信区间 97.7%–99.2%）。复刻版每局只打本局自己的隐藏核心（上表是 6 个都打）；站位由 placement-v0.1.0 生成 16 个候选，再由站位打分器 placement-scorer-v0.1.0 挑一个。复现方法见[在网页复刻版上复现](#在网页复刻版上复现)。
 
 正式测试的完整规则见 [`training/econ/full/formal/README.md`](training/econ/full/formal/README.md)。
 
@@ -179,6 +179,22 @@ ECON_OFFER_FEAT=0 ECON_MERGE_FEAT=0 SH_ITEM_ROW=0 SH_NO_AUTOSELL=0 SH_OFFER_LOCK
 
 JS 参考环境（`training/econ/env.mjs`、`econ/full/env_full.mjs`、`engine/tools/jsref.mjs`）还依赖 [GarrisonFarm](https://github.com/UnknownGlyph/GarrisonFarm) 的 `garrison_sim`：它没有许可证文件，所以不随本仓库分发，用 `scripts/fetch_upstream.sh --garrisonfarm` 从原仓库拉取。`sh_env` 和正式测试不需要它。
 
+## 在网页复刻版上复现
+
+「网页复刻版上的成绩」由 `training/demo/` 测出：AI 作为一名玩家，直接在未修改的上游复刻版里打单人「规程 20」（`mode_single_20`）对局，不经过 `engine/`。经济模型在 JS 里推理（`training/econ/full/attn/attn.mjs`，与 `sh_env` 逐行对应），站位由本地的 `training/train/gen/serve_gen.py` 服务给出（placement-v0.1.0 生成 16 个候选，placement-scorer-v0.1.0 挑一个；首领回合用生成器的贪心站位）。需要 Node.js 22+ 和 [uv](https://docs.astral.sh/uv/)（`serve_gen.py` 由 uv 自动装好 numpy 和 PyTorch；用已经装好这两个包的 Python 时设 `GEN_PY=python3`）。上游不需要 `npm install`。
+
+```bash
+scripts/fetch_upstream.sh --dev     # 上游 dev 分支 8772b8fc，不打补丁 → third_party/Stronghold-Protocol-dev
+# 从 Releases 下载 econ-v0.3.0、econ-v0.3.0.json、placement-v0.1.0.pt、placement-scorer-v0.1.0.pt 到 models/
+SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.0 v0.3.0 1000 9700000 8
+```
+
+- 参数依次是模型、标签、局数、起始种子、并行数。上面的成绩是种子 9,700,000–9,700,999 这 1000 局；每局只由种子决定，并行数不影响结果。8 个并行在一台 Mac Studio 上约 35 分钟。
+- 结果在 `runs/upeval/v0.3.0/`：`games.jsonl`（每局一行：地图、领袖、隐藏核心、核心组、每回合 LP、突袭和隐藏核心的胜负与击杀用时、阵容）、`meta.json`（设置）、`run.log`，以及统计 `stats.md` / `stats.json`。
+- 站位服务默认用 8881–8883 端口（`GEN_PORTS` 可改），没有在监听时自动启动，`STOP_GEN=1` 在结束时关掉；日志在 `runs/upeval/logs/`。
+- 只重算统计：`SP_REPO=third_party/Stronghold-Protocol-dev python3 training/demo/upeval_stats.py runs/upeval/v0.3.0 --label v0.3.0 --md runs/upeval/v0.3.0/stats.md`。
+- `placement-scorer-v0.1.0.bin` 是同一个打分器的 `sh_env` 格式：正式测试加上 `ECON_GEN_SCORER=models/placement-scorer-v0.1.0.bin`，引擎里普通回合的站位也由打分器从生成器的候选里挑。
+
 ## 许可证
 
 - **代码**：GPL-3.0-or-later（见 [LICENSE](LICENSE)）。引擎移植自 GPL-3.0-or-later 的 Stronghold-Protocol，属于其衍生作品。
@@ -206,7 +222,8 @@ by Hypergryph or Yostar; non-commercial use only.**
   bond-layer traits).
 - Results above: model v0.3.0 (release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules: 96.6% mean hidden-core clear rate over all six cores and all games, 1.8% eliminated before the Final Assault, 97.9% Final Assault wins (v0.2.0 under the same rules: 95.8%). Skills are fixed by hand
   per operator; only the 复奏 strategy was trained.
-- On the unmodified web remake (upstream dev 8772b8fc, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with the same model: 0.4% eliminated before the Final Assault, 99.6% Final Assault wins, 98.6% of games clear their own hidden core (95% CI 97.7–99.2%). Placement: placement-v0.1.0 samples 16 layouts and a placement scorer picks one (the scorer and the remake adapter are not released yet).
+- On the unmodified web remake (upstream dev 8772b8fc, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with the same model: 0.4% eliminated before the Final Assault, 99.6% Final Assault wins, 98.6% of games clear their own hidden core (95% CI 97.7–99.2%). Placement: placement-v0.1.0 samples 16 layouts and the placement scorer placement-scorer-v0.1.0 picks one. To reproduce: `scripts/fetch_upstream.sh --dev` (upstream dev 8772b8fc, unmodified), put econ-v0.3.0 (+ .json), placement-v0.1.0.pt and placement-scorer-v0.1.0.pt in `models/`, then
+  `SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.0 v0.3.0 1000 9700000 8` (needs Node.js 22+ and uv; results and `stats.md` in `runs/upeval/v0.3.0/`).
 - v0.3.0 reads map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it.
 - Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.3.0 release assets in `models/`, then
   `SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.0 v0.3.0 10000`.
