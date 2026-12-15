@@ -1,4 +1,4 @@
-# Stronghold AI · 卫戍协议 AI
+# AlphaArk · 卫戍协议 AI
 
 《明日方舟》季节性玩法「卫戍协议：盟约」的强化学习 AI，基于同人复刻版
 [Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol)。仓库包含两部分：
