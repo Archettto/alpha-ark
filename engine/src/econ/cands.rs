@@ -288,7 +288,10 @@ impl<'d> Game<'d> {
             let s = match &self.shop.slots[i] { Some(s) if !s.sold => s.clone(), _ => continue };
             let price = self.price_of(&s);
             if price > self.funds { continue; }
-            if self.hand_slot(s.kind).is_none() && !(s.kind == Kind::Chess && self.completes_chess_merge(s.id)) { continue; }
+            // The real game's buy refuses a full hand even when this copy would complete a merge
+            // (player.rs::buy_js returns ERR_HAND_FULL before acquire_chess). Never offer a Buy the
+            // runtime is guaranteed to reject: the policy would otherwise waste a decision on it.
+            if self.hand_slot(s.kind).is_none() { continue; }
             let mut c = cand(T_BUY, Act::Buy(i));
             if s.kind == Kind::Chess {
                 c.a = tabs.vocab.chess_idx[s.id as usize];
@@ -377,10 +380,15 @@ impl<'d> Game<'d> {
         for it in &bench_items {
             let rec = d.it(it.id);
             if rec.item_type != "EQUIP" { continue; }
+            let rejects_golden_target = Self::equip_rejects_golden_target(&rec.raw);
             for (p, loc) in &targets {
                 let cap = d.equip_slots(p.id) as usize;
                 let consume = rec.kind.as_deref().map(|k| k.starts_with("consume_on_equip")).unwrap_or(false);
                 if !consume && p.items.len() >= cap { continue; }
+                // 博士投影的两种形态（普通/金）在 Hook::Equip 里都会对已精锐目标返回 BAD_TARGET
+                // （effects.rs: equip_round_start_upgrade_char / use_equip_upgrade_char）。
+                // 先过滤掉必然回滚的候选，避免策略尝试不可能执行的装备动作。
+                if rejects_golden_target && d.ch(p.id).is_golden { continue; }
                 // 信标: not on a 自选 piece (the game refuses it)
                 if self.diy.as_ref().map(|s| !s.roster.is_empty()).unwrap_or(false) && d.ch(p.id).is_diy && d.item_forbids_diy(it.id) { continue; }
                 if equip_ban().iter().any(|(a, b)| rec.id.starts_with(a.as_str()) && d.ch(p.id).id.starts_with(b.as_str())) { continue; }
@@ -401,6 +409,17 @@ impl<'d> Game<'d> {
         }
         self.diy_y(tabs, &mut out);
         out
+    }
+
+    /// Whether an equipment's Hook::Equip handler refuses an already-golden target.
+    /// Mirrors effects.rs `equip_round_start_upgrade_char` / `use_equip_upgrade_char` (both return BAD_TARGET
+    /// for is_golden targets). Candidate enumeration must share this legality check with the runtime; otherwise
+    /// the model is offered an EQUIP action that equip() rolls back.
+    fn equip_rejects_golden_target(raw: &serde_json::Value) -> bool {
+        raw.get("buffs").and_then(serde_json::Value::as_array).map(|a| a.iter().any(|b| {
+            matches!(b.get("key").and_then(serde_json::Value::as_str),
+                Some("equip_round_start_upgrade_char") | Some("use_equip_upgrade_char"))
+        })).unwrap_or(false)
     }
     /// apply(m, ps, c) → ok
     pub fn apply_cand(&mut self, act: &Act) -> bool {
@@ -486,4 +505,21 @@ impl<'d> Game<'d> {
     }
     pub fn extra_size(tabs: &Tabs) -> usize { 64 + tabs.vocab.items.len() + 16 + 12 }
     pub fn ban_size(tabs: &Tabs) -> usize { 2 * 26 + tabs.vocab.chess.len() }
+}
+
+#[cfg(test)]
+mod legality_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn doctor_projection_blocks_golden_target_only_for_upgrade_equip_effects() {
+        let normal = json!({"buffs": [{"key": "equip_round_start_upgrade_char"}]});
+        let merged = json!({"buffs": [{"key": "use_equip_upgrade_char"}]});
+        let ordinary = json!({"buffs": [{"key": "attr_common_global_buff"}]});
+        assert!(Game::equip_rejects_golden_target(&normal));
+        assert!(Game::equip_rejects_golden_target(&merged));
+        assert!(!Game::equip_rejects_golden_target(&ordinary));
+        assert!(!Game::equip_rejects_golden_target(&json!({})));
+    }
 }
