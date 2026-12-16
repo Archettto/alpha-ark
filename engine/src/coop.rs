@@ -68,12 +68,31 @@ impl<'d> Coop<'d> {
         &mut self.seats[i]
     }
     pub fn alive(&self) -> Vec<usize> { (0..SEATS).filter(|&i| self.seats[i].alive).collect() }
+    /// the shared chess pool's invariant across the seats (pool.js: raw left + Σ held copies == cap): for every pool chess, the
+    /// copies left in the one pool (the holder's) plus the copies every seat's pieces hold (piece.poolCopies, board + hand +
+    /// temp, normal 1 / elite 3) equal its cap
+    pub fn pool_check(&self) -> Result<(), String> {
+        let pool = &self.seats[self.holder].pool;
+        let d = self.seats[0].d;
+        for &c in &pool.order {
+            let e = pool.entries[c as usize].unwrap();
+            let mut held = [0i64; SEATS];
+            for (i, g) in self.seats.iter().enumerate() {
+                for u in g.all_chess() { let p = g.piece(u).unwrap(); if d.base_chess(p.id) == c { held[i] += p.pool_copies; } }
+            }
+            let sum: i64 = held.iter().sum();
+            if e.left + sum != e.cap { return Err(format!("pool {}: left {} + held {:?} != cap {}", d.ch(c).id, e.left, held, e.cap)); }
+        }
+        Ok(())
+    }
     fn set_all(&mut self, f: impl Fn(&mut Game<'d>)) { for g in self.seats.iter_mut() { f(g); } }
 }
 
 /// one seat's policy state (env.rs run_game_cap's locals)
 struct SeatRun { ec: EncCache, fwd: Fwd, rs: DoubleLcg, steps: Vec<Step>, st: St, last: Option<ScoreOut>, phi: f64, tr: Vec<String>, dec_n: usize,
-    scores: Vec<(i64, f64, f64, f64, f64)>, lp_real: Vec<Vec<Value>>, fa_lp: Option<f64>, hand_full: Vec<i64>, auto_sold: Vec<i64>, diy_out: Option<(Vec<Value>, Vec<usize>)>, unite: Vec<Value> }
+    scores: Vec<(i64, f64, f64, f64, f64)>, lp_real: Vec<Vec<Value>>, fa_lp: Option<f64>, hand_full: Vec<i64>, auto_sold: Vec<i64>, diy_out: Option<(Vec<Value>, Vec<usize>)>, unite: Vec<Value>,
+    /// the layout tools' records (env.rs `picks`) and the teacher stream the scorer picker draws on
+    picks: Vec<Value>, trnd: crate::teach::TeachRng }
 
 /// the battle cap of a server-run field (fields.js HARD_CAP_SECONDS)
 fn cap_ticks() -> usize { (3700.0 / crate::sim::TICK).ceil() as usize }
@@ -513,6 +532,27 @@ fn prep_seat(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, bans_on: bo
     }
     if cfg.no_hunt { g.bot_fa_hunt = Some(r); }
     g.bot_resolve_temp();
+    // the layout tools of the solo env, per seat: the scorer picker (ECON_PICK) or the placement generator (ECON_GEN / ECON_GEN_RS),
+    // every round with ECON_REAL_PICK=all, else the boss rounds. They place the seat's own board as solo (a pair field mirrors the
+    // right seat's board in the sim); the 联防 field is not part of their objective.
+    if let Some(pc) = cfg.pick.as_ref() {
+        if pc.all || g.wave.is_none() {
+            match crate::teach::pick_noeval(g, &mut sr.trnd, pc) {
+                Ok(Some(p)) => { let ok = if p.changed { crate::teach::apply_plan(g, &crate::teach::plan_out(&p.pick), 4) } else { false }; sr.picks.push(json!([r, if p.changed { 1 } else { 0 }, if ok { 1 } else { 0 }])); }
+                Ok(None) => {}
+                Err(e) => sr.picks.push(json!([r, -1, 0, 0, e.chars().take(200).collect::<String>()])),
+            }
+        }
+    }
+    if let Some(gc) = cfg.gen.as_ref() {
+        if gc.all || g.wave.is_none() {
+            match crate::teach::gen_pick_or_search(g, gc) {
+                Ok(Some(rec)) => sr.picks.push(rec),
+                Ok(None) => {}
+                Err(e) => sr.picks.push(json!([r, -1, 0, 0, e.chars().take(200).collect::<String>()])),
+            }
+        }
+    }
     if g.hand.iter().all(|x| x.is_some()) {
         if !no_autosell() { if g.sell_weakest_hand(true, false) && !sr.auto_sold.contains(&r) { sr.auto_sold.push(r); } }
         else if !sr.hand_full.contains(&r) { sr.hand_full.push(r); }
@@ -539,7 +579,8 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
     let obs_dim = base + ext + if bans_on { ban } else { 0 } + if diy_obs { crate::diy::DIY_OBS } else { 0 };
     let rs0 = { let prod = seed as f64 * 2654435761.0; let a = crate::jsmath::to_u32(prod); let b = (cfg.salt as i64 as i32 as u32).wrapping_mul(0x9e37_79b1); a ^ b };
     let mut runs: Vec<SeatRun> = (0..SEATS).map(|i| SeatRun { ec: c.seats[i].enc_cache(), fwd: Fwd::new(), rs: DoubleLcg { s: rs0 ^ (i as u32).wrapping_mul(0x85eb_ca6b) },
-        steps: vec![], st: St::default(), last: None, phi: 0.0, tr: vec![], dec_n: 0, scores: vec![], lp_real: vec![], fa_lp: None, hand_full: vec![], auto_sold: vec![], diy_out: None, unite: vec![] }).collect();
+        steps: vec![], st: St::default(), last: None, phi: 0.0, tr: vec![], dec_n: 0, scores: vec![], lp_real: vec![], fa_lp: None, hand_full: vec![], auto_sold: vec![], diy_out: None, unite: vec![],
+        picks: vec![], trnd: crate::teach::TeachRng::new(seed ^ (i as u32).wrapping_mul(0x9e37_79b9)) }).collect();
     // ---- INFO_CHECK (co-op: no core-group choice) / BAND_DRAFT
     c.set_all(|g| g.phase = Phase::InfoCheck);
     c.set_all(|g| g.phase = Phase::BandDraft);
@@ -698,6 +739,8 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
             c.take(i);
             crate::teach::settle_normal_ex(&mut c.seats[i], &pp, leaker_surv, up.as_ref());
         }
+        // SH_COOP_POOLCHECK=1: the shared pool's invariant after every settle (a debugging check)
+        if std::env::var("SH_COOP_POOLCHECK").map(|v| v == "1").unwrap_or(false) { if let Err(e) = c.pool_check() { panic!("SH_COOP_POOLCHECK round {}: {}", r, e); } }
         if c.alive().is_empty() { outcome = Some((false, false, false)); break; }
     }
     // ---- the four GameOut: the team's outcome in every seat's `real`
@@ -716,6 +759,7 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
         let o = v.as_object_mut().unwrap();
         if !sr.auto_sold.is_empty() { o.insert("autoSell".into(), json!(sr.auto_sold)); }
         if !sr.hand_full.is_empty() { o.insert("handFull".into(), json!(sr.hand_full)); }
+        if !sr.picks.is_empty() { o.insert("picks".into(), Value::Array(sr.picks)); }
         let diy = sr.diy_out.map(|(picks, nsteps)| json!({ "picks": picks, "steps": nsteps, "stock": g.diy_stock_json() }));
         outs.push(GameOut { seed, hard_ban: false, rounds: g.round, scores: sr.scores, err: None, bounty: g.econ_bounty, steps: sr.steps, trace: sr.tr, obs_dim,
             pdata: vec![], lp_track: vec![], teach: vec![], fin: None, score_cut: None, real: Some(v.to_string()), r_real: Some(r_real), band: g.band_id.clone().unwrap_or_default(),

@@ -233,7 +233,7 @@ fn main() {
     let teach = !real && std::env::var("ECON_TEACH").map(|v| v == "1").unwrap_or(false);
     if coop {
         if !real { eprintln!("ECON_MODE={}: the co-op match needs ECON_REAL=1 (real battles: 联防 and the shared boss fields)", econ_mode); std::process::exit(2); }
-        for k in ["ECON_GEN", "ECON_PICK", "SH_HC_BRANCH"] { if std::env::var(k).map(|v| !v.is_empty() && v != "0").unwrap_or(false) { eprintln!("ECON_MODE={}: {} is not ported for the co-op match (the built-in layout is used)", econ_mode, k); std::process::exit(2); } }
+        if std::env::var("SH_HC_BRANCH").map(|v| !v.is_empty() && v != "0").unwrap_or(false) { eprintln!("ECON_MODE={}: SH_HC_BRANCH is not ported for the co-op match", econ_mode); std::process::exit(2); }
         if std::env::var("SH_BOSSRULES").map(|v| v.is_empty()).unwrap_or(true) { eprintln!("ECON_MODE={}: set SH_BOSSRULES to the mode's boss rules (data/bossrules_{}.json)", econ_mode, econ_mode); std::process::exit(2); }
     }
     for k in ["ECON_TRACE", "ECON_DIAG", "ECON_FORCE_SPEND", "ECON_FORCE_FIELD", "ECON_BANOBS"] {
