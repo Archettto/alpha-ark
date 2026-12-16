@@ -124,6 +124,72 @@ fn coop_nets() -> &'static Vec<(String, crate::econ::attn::AttnNet)> {
 }
 fn coop_net(band: &str) -> Option<&'static crate::econ::attn::AttnNet> { coop_nets().iter().find(|x| x.0 == band).map(|x| &x.1) }
 
+/// one attention net export, checked as ECON_COOP_NETS checks it (`what` names the switch in the messages)
+fn load_coop_export(what: &str, b: &str, p: &str) -> crate::econ::attn::AttnNet {
+    if !PORTED_BANDS.contains(&b) { panic!("{}: {} is not a ported band ({})", what, b, PORTED_BANDS.join(", ")); }
+    if !crate::econ::attn::AttnNet::is_attn(p) { panic!("{}: {} ({}) is not an attention net export", what, p, b); }
+    let n = crate::econ::attn::AttnNet::load(p);
+    if n.dyn_w != crate::econ::cands::dyn_w() { panic!("{}: {} reads {} dyn features, the candidates carry {} (ECON_MORPHFEAT)", what, p, n.dyn_w, crate::econ::cands::dyn_w()); }
+    n
+}
+
+/// ECON_COOP_POOL=<band>=<net>|<net>…,<band>=…: the historical opponent pool (酒馆战棋 / league play, 2026-12-16): per band earlier
+/// exports of its net, loaded once per process. With it, each seat of each match independently plays — with probability
+/// ECON_COOP_POOL_P (default 0.5) — a uniformly drawn net of its band's pool instead of its band's current net (ECON_COOP_NETS);
+/// the draw is a hash of (seed, seat[, dup rotation]) (pool_pick), none of the match streams. Such a seat is recorded as
+/// real.coop.net "pool:<index>" and games[] "frozen": true (the trainer leaves it out of its band's update). Unset / empty: off.
+pub fn coop_pool() -> &'static Vec<(String, Vec<crate::econ::attn::AttnNet>)> {
+    static C: std::sync::OnceLock<Vec<(String, Vec<crate::econ::attn::AttnNet>)>> = std::sync::OnceLock::new();
+    C.get_or_init(|| {
+        let v = match std::env::var("ECON_COOP_POOL") { Ok(v) if !v.trim().is_empty() => v, _ => return vec![] };
+        v.split(',').filter(|e| !e.trim().is_empty()).map(|e| {
+            let (b, ps) = e.split_once('=').unwrap_or_else(|| panic!("ECON_COOP_POOL: {} is not <band>=<net>|<net>…", e));
+            let b = b.trim();
+            let nets: Vec<_> = ps.split('|').map(|p| p.trim()).filter(|p| !p.is_empty()).map(|p| load_coop_export("ECON_COOP_POOL", b, p)).collect();
+            (b.to_string(), nets)
+        }).filter(|x| !x.1.is_empty()).collect()
+    })
+}
+fn pool_p() -> f64 {
+    static C: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var("ECON_COOP_POOL_P").ok().filter(|s| !s.trim().is_empty()).map(|s| s.trim().parse::<f64>().unwrap_or_else(|_| panic!("ECON_COOP_POOL_P={}: not a number", s))).unwrap_or(0.5))
+}
+/// whether seat `seat` of the match (seed, dup rotation) plays a pool net of a pool with `n` nets, and which: Some(index) or None
+/// (the current net). Deterministic and apart from every match stream: h = splitmix64(seed, seat, rotation + 1 or 0, a salt); the
+/// seat is on the pool when (h >> 40) / 2^24 < p, its net index (h & 0xffff_ffff) mod n.
+pub fn pool_pick(seed: u32, seat: usize, rot: Option<usize>, n: usize, p: f64) -> Option<usize> {
+    if n == 0 || !(p > 0.0) { return None; }
+    let mut z = (seed as u64) ^ ((seat as u64) << 32) ^ ((rot.map(|r| r as u64 + 1).unwrap_or(0)) << 40) ^ 0x5eed_c00b_9a11_0000;
+    // splitmix64 (twice: a full avalanche of the key)
+    for _ in 0..2 {
+        z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+    }
+    let u = (z >> 40) as f64 / (1u64 << 24) as f64;
+    if u >= p { return None; }
+    Some((z & 0xffff_ffff) as usize % n)
+}
+
+/// ECON_COOP_DUP=1 (麻将's 复式 / duplicate, 2026-12-16): sh_env plays game index g on seed seed0 + g / 4 with the bands rotated by
+/// g % 4 over the seats (dup_bands), so each deal is played four times with every strategy once in every seat; real.coop.dup = the
+/// rotation, dupSeed = the deal's seed
+pub fn dup_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_COOP_DUP").map(|v| v == "1").unwrap_or(false)) }
+/// the base band order of the duplicate rotation: ECON_COOP_BANDS when it names four distinct ported bands, else the bands of
+/// ECON_COOP_NETS in their order when they are four, else PORTED_BANDS
+pub fn dup_base() -> Vec<String> {
+    let four = |v: Vec<String>| -> Option<Vec<String>> {
+        let mut u = v.clone(); u.sort(); u.dedup();
+        if v.len() == SEATS && u.len() == SEATS && v.iter().all(|b| PORTED_BANDS.contains(&b.as_str())) { Some(v) } else { None }
+    };
+    coop_bands().clone().and_then(four)
+        .or_else(|| four(coop_nets().iter().map(|x| x.0.clone()).collect()))
+        .unwrap_or_else(|| PORTED_BANDS.iter().map(|s| s.to_string()).collect())
+}
+/// seat i's band in rotation `rot` of a duplicate deal: base[(i + rot) mod 4]
+pub fn dup_bands(rot: usize) -> Vec<String> { let b = dup_base(); (0..SEATS).map(|i| b[(i + rot) % SEATS].clone()).collect() }
+
 /// a seat acting: its own net (ECON_COOP_NETS) and its teammates as of the last snapshot (crate::econ::team) on this thread,
 /// cleared when dropped
 struct Acting;
@@ -140,7 +206,7 @@ impl Drop for Acting { fn drop(&mut self) { Acting::clear(); } }
 /// match/phases.js enterBandDraft + pickBand / skipBand: the order shuffled on the draft stream (co-op), each seat one skip
 /// (refused to the last one left to pick; the skipper goes to the end), no two seats on one band. The seats choose among
 /// the ported strategies (crate::env::PORTED_BANDS) of the mode.
-fn band_draft(c: &mut Coop) -> Vec<Value> {
+fn band_draft(c: &mut Coop, dup: Option<&[String]>) -> Vec<Value> {
     let d = c.seats[0].d;
     let offered: Vec<String> = d.band_ids().into_iter().filter(|b| PORTED_BANDS.contains(&b.as_str())).collect();
     let mut order: Vec<usize> = c.alive();
@@ -153,7 +219,7 @@ fn band_draft(c: &mut Coop) -> Vec<Value> {
         let i = order[k];
         let free: Vec<String> = offered.iter().filter(|b| !taken.contains(b)).cloned().collect();
         if free.is_empty() { panic!("联合模拟: {} seats but only {} ported strategies ({})", order.len(), offered.len(), offered.join(", ")); }
-        let want = coop_bands().as_ref().and_then(|v| v.get(i).cloned());
+        let want = match dup { Some(v) => v.get(i).cloned(), None => coop_bands().as_ref().and_then(|v| v.get(i).cloned()) };
         // a seat whose asked band a later seat holds first would skip to wait — no chooser does that yet; the mechanism:
         let skip = false;
         if skip && skips[i] > 0 && k + 1 < order.len() { skips[i] -= 1; let s = order.remove(k); order.push(s); log.push(json!([i, "skip"])); continue; }
@@ -643,11 +709,16 @@ fn prep_finish(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, r: i64) {
 /// Each seat decides with its band's net (ECON_COOP_NETS) and sees its teammates as of the last snapshot (crate::econ::team):
 /// the match start (after BAND_DRAFT), every round's start (after onRoundStart + recompute) and end (after SETTLE / a boss
 /// round). The round-start snapshot follows the previous round-end one before any decision, so it is the one the seats read.
-pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> { run_coop_cap(sh, cfg, seed, None) }
+/// real.coop.hcDmgAll / faDmgAll: the four seats' hcDmg / faDmg in seat order (every seat's record; the reward's relative part).
+pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> { run_coop_ex(sh, cfg, seed, None, None) }
+/// run_coop as rotation `rot` (0–3) of a duplicate deal (ECON_COOP_DUP: sh_env's game index g → seed0 + g / 4, rotation g % 4): the
+/// seats ask for dup_bands(rot) at BAND_DRAFT; None = run_coop
+pub fn run_coop_dup(sh: &Shared, cfg: &Cfg, seed: u32, rot: Option<usize>) -> Vec<GameOut> { run_coop_ex(sh, cfg, seed, None, rot) }
 /// run_coop with the placement generator's capture (crate::serve coop_states): one CapRound per normal round after its 联防.
 /// The capture only clones; the match is the same with or without it.
+pub fn run_coop_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, capture: Option<CapFn<'_, 'd>>) -> Vec<GameOut> { run_coop_ex(sh, cfg, seed, capture, None) }
 #[allow(unused_assignments)]
-pub fn run_coop_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<CapFn<'_, 'd>>) -> Vec<GameOut> {
+fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<CapFn<'_, 'd>>, dup: Option<usize>) -> Vec<GameOut> {
     let d = &sh.d;
     let _view = crate::diy::ViewGuard::new();
     let _blend = crate::teach::BlendGuard::new(seed);
@@ -666,12 +737,21 @@ pub fn run_coop_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Optio
     // ---- INFO_CHECK (co-op: no core-group choice) / BAND_DRAFT
     c.set_all(|g| g.phase = Phase::InfoCheck);
     c.set_all(|g| g.phase = Phase::BandDraft);
-    let draft = band_draft(&mut c);
-    // the seats' nets (ECON_COOP_NETS: each band its own; the main net otherwise) and the teammate snapshots (crate::econ::team):
-    // the match start, then every round's start and end
+    let dup_b = dup.map(dup_bands);
+    let draft = band_draft(&mut c, dup_b.as_deref());
+    // the seats' nets (ECON_COOP_NETS: each band its own; the main net otherwise; ECON_COOP_POOL: a seat may play an earlier net of
+    // its band instead) and the teammate snapshots (crate::econ::team): the match start, then every round's start and end
     Acting::clear();
     if !coop_nets().is_empty() && sh.attn.is_none() { panic!("ECON_COOP_NETS needs an attention net as the main net"); }
-    let nets: [Option<&'static crate::econ::attn::AttnNet>; SEATS] = std::array::from_fn(|i| c.seats[i].band_id.as_deref().and_then(coop_net));
+    if !coop_pool().is_empty() && sh.attn.is_none() { panic!("ECON_COOP_POOL needs an attention net as the main net"); }
+    let pool_ix: [Option<usize>; SEATS] = std::array::from_fn(|i| {
+        let pool = c.seats[i].band_id.as_deref().and_then(|b| coop_pool().iter().find(|x| x.0 == b)).map(|x| x.1.len()).unwrap_or(0);
+        pool_pick(seed, i, dup, pool, pool_p())
+    });
+    let nets: [Option<&'static crate::econ::attn::AttnNet>; SEATS] = std::array::from_fn(|i| match pool_ix[i] {
+        Some(k) => c.seats[i].band_id.as_deref().and_then(|b| coop_pool().iter().find(|x| x.0 == b)).map(|x| &x.1[k]),
+        None => c.seats[i].band_id.as_deref().and_then(coop_net),
+    });
     let snap_all = |c: &Coop| -> Vec<SeatSnap> { c.seats.iter().map(|g| team::snap(g, &sh.tabs)).collect() };
     let mut snaps = snap_all(&c);
     c.set_all(|g| g.phase = Phase::CustomCheck);
@@ -891,6 +971,14 @@ pub fn run_coop_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Optio
         if !sr.hand_full.is_empty() { o.insert("handFull".into(), json!(sr.hand_full)); }
         if !sr.picks.is_empty() { o.insert("picks".into(), Value::Array(sr.picks)); }
         if prep_seq_on() { o["coop"].as_object_mut().unwrap().insert("prepSeq".into(), prep_seq.clone()); }
+        {
+            // every seat's leader damage in seat order (the reward's relative part, real_reward.py), then the league / duplicate records
+            let co = o["coop"].as_object_mut().unwrap();
+            let all = |b: &Option<BossOut>| Value::Array((0..SEATS).map(|j| jn(crate::jsmath::fixed_num(b.as_ref().map(|x| x.dmg[j]).unwrap_or(0.0), 6))).collect());
+            co.insert("hcDmgAll".into(), all(&hc)); co.insert("faDmgAll".into(), all(&fa));
+            if !coop_pool().is_empty() { co.insert("net".into(), json!(match pool_ix[i] { Some(k) => format!("pool:{}", k), None => "cur".to_string() })); }
+            if let Some(r) = dup { co.insert("dup".into(), json!(r)); co.insert("dupSeed".into(), json!(seed)); }
+        }
         let diy = sr.diy_out.map(|(picks, nsteps)| json!({ "picks": picks, "steps": nsteps, "stock": g.diy_stock_json() }));
         outs.push(GameOut { seed, hard_ban: false, rounds: g.round, scores: sr.scores, err: None, bounty: g.econ_bounty, steps: sr.steps, trace: sr.tr, obs_dim,
             pdata: vec![], lp_track: vec![], teach: vec![], fin: None, score_cut: None, real: Some(v.to_string()), r_real: Some(r_real), band: g.band_id.clone().unwrap_or_default(),

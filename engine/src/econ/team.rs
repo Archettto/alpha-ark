@@ -31,11 +31,16 @@ const F_BAND: usize = 56;
 
 /// one seat as the others see it (a snapshot)
 #[derive(Clone, Debug)]
-pub struct SeatSnap { pub u: Vec<[i16; TM_UI]>, pub f: [f32; TM_F] }
+pub struct SeatSnap { pub u: Vec<[i16; TM_UI]>, pub f: [f32; TM_F],
+    /// SH_POOL_FEAT=1 (crate::econ::tokens pool_feat): the shared-pool copies the seat holds per base chess (piece.poolCopies over board,
+    /// hand and overflow: normal 1, elite 3), indexed by CId; empty without the switch
+    pub held: Vec<i64> }
 
 /// the three teammates of the acting seat: units TM_N × TM_UNITS × TM_UI, floats TM_N × TM_F
 #[derive(Clone, Debug)]
-pub struct Team { pub u: Vec<i16>, pub f: Vec<f32> }
+pub struct Team { pub u: Vec<i16>, pub f: Vec<f32>,
+    /// SH_POOL_FEAT=1: the three teammates' held pool copies per base chess as of the snapshot (Σ SeatSnap.held); empty without it
+    pub held: Vec<i64> }
 
 /// seat g's snapshot
 pub fn snap(g: &Game, tabs: &Tabs) -> SeatSnap {
@@ -66,17 +71,22 @@ pub fn snap(g: &Game, tabs: &Tabs) -> SeatSnap {
     f[F_LP + 2] = g.shop.level as f32 / 6.0;
     f[F_LP + 3] = if g.alive { g.deploy_count() as f32 / 10.0 } else { 0.0 };
     if let Some(b) = g.band_id.as_deref().and_then(|b| TM_BANDS.iter().position(|x| *x == b)) { f[F_BAND + b] = 1.0; }
-    SeatSnap { u, f }
+    let held = if super::tokens::pool_feat() { held_copies(g) } else { vec![] };
+    SeatSnap { u, f, held }
 }
 
 /// the team input of seat i from the seats' snapshots (seat i+1, i+2, i+3 mod n)
 pub fn assemble(snaps: &[SeatSnap], i: usize) -> Team {
     let n = snaps.len();
-    let mut t = Team { u: vec![0; TM_N * TM_UNITS * TM_UI], f: vec![0.0; TM_N * TM_F] };
+    let mut t = Team { u: vec![0; TM_N * TM_UNITS * TM_UI], f: vec![0.0; TM_N * TM_F], held: vec![] };
     for j in 0..TM_N.min(n.saturating_sub(1)) {
         let s = &snaps[(i + 1 + j) % n];
         for (k, r) in s.u.iter().take(TM_UNITS).enumerate() { t.u[(j * TM_UNITS + k) * TM_UI..(j * TM_UNITS + k + 1) * TM_UI].copy_from_slice(r); }
         t.f[j * TM_F..(j + 1) * TM_F].copy_from_slice(&s.f);
+        if !s.held.is_empty() {
+            if t.held.is_empty() { t.held = vec![0; s.held.len()]; }
+            for (a, b) in t.held.iter_mut().zip(&s.held) { *a += *b; }
+        }
     }
     t
 }
@@ -87,3 +97,12 @@ thread_local! {
 }
 pub fn set(t: Option<Arc<Team>>) { CUR.with(|c| *c.borrow_mut() = t); }
 pub fn current() -> Option<Arc<Team>> { CUR.with(|c| c.borrow().clone()) }
+
+/// the shared-pool copies seat g holds per base chess (CId index): Σ piece.poolCopies over its board, hand and overflow chess (the
+/// pool's own accounting, coop.rs pool_check)
+pub fn held_copies(g: &Game) -> Vec<i64> {
+    let d = g.d;
+    let mut h = vec![0i64; d.chess.len()];
+    for u in g.all_chess() { if let Some(p) = g.piece(u) { h[d.base_chess(p.id) as usize] += p.pool_copies; } }
+    h
+}
