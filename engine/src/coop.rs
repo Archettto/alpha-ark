@@ -425,7 +425,9 @@ pub fn pair_seats(alive: &[usize], seed: u32, salt: &str) -> Vec<Vec<usize>> {
 /// one boss round's outcome: the pool share depleted, victory, the team LP after
 struct BossOut { victory: bool, share: f64,
     /// each seat's damage to the shared leader pool (perPlayer bossDamage) ÷ the pool's HP (0: a seat not in the fight)
-    dmg: [f64; SEATS] }
+    dmg: [f64; SEATS],
+    /// the leader pool's HP (dmg × pool = the damage in HP)
+    pool: f64 }
 
 /// startFinalAssault(hidden) → the round's boss fields (one per pair, the pairs drawn at the round's start) on one shared leader
 /// pool and the team LP (enemyLeak / lpLoss, the overtime drain from bossOvertimeAfterReal — a team with AI seats), stepped
@@ -505,7 +507,7 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
         }
     }
     sync_team_lp(c, *team_lp, lp_at_final);
-    BossOut { victory, share: crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - pool / max_hp)), dmg }
+    BossOut { victory, share: crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - pool / max_hp)), dmg, pool: max_hp }
 }
 
 /// _syncTeamLp: the team LP shown per seat in proportion to each seat's LP at the Final Assault (largest remainders, ties by
@@ -710,6 +712,7 @@ pub fn run_coop_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Optio
     let (mut fa, mut hc): (Option<BossOut>, Option<BossOut>) = (None, None);
     let mut outcome: Option<(bool, bool, bool)> = None; // (victory, hiddenReached, hiddenCleared)
     let mut pairs_log: Vec<Value> = vec![];
+    let (mut unite_n, mut lp_saved) = (0i64, [0.0f64; SEATS]);   // 联防 fields this match, the LP 联防 saved each seat
     let mut prep_seq: Vec<Value> = vec![];
     for r in 1..=last_round {
         let alive = c.alive();
@@ -845,9 +848,16 @@ pub fn run_coop_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Optio
         }
         // ---- SETTLE
         c.set_all(|g| g.phase = Phase::Settle);
+        if plan.is_some() && surv.is_some() { unite_n += 1; }
         for &i in &alive {
             let pp = results[i].clone().unwrap_or_else(crate::teach::empty_per_player);
             let leaker_surv = match (&plan, surv) { (Some(p), Some(s)) if p.leakers.contains(&i) => Some(s[i]), _ => None };
+            // the LP 联防 saved this seat: what its own counted leaks would cost (min(cap, counted)) minus what it pays (min(cap, survivors))
+            if let Some(sv) = leaker_surv {
+                let cap = d.lp_cap_per_round() as f64;
+                let counted = pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.iter().filter(|l| l.is_object() && l.get("counted") != Some(&json!(false))).count()).unwrap_or(0) as f64;
+                lp_saved[i] += crate::jsmath::max(0.0, crate::jsmath::min(cap, counted) - crate::jsmath::min(cap, sv));
+            }
             let up = unite.as_ref().and_then(|u| u.get("perPlayer")).and_then(|x| x.get(pid(i))).cloned();
             c.take(i);
             crate::teach::settle_normal_ex(&mut c.seats[i], &pp, leaker_surv, up.as_ref());
@@ -871,7 +881,11 @@ pub fn run_coop_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Optio
             "faLp": sr.fa_lp.map(jn).unwrap_or(Value::Null), "faEndLp": fa.as_ref().map(|_| jn(g.lp)).unwrap_or(Value::Null), "hidSum": jn(g.hidden_layer_sum),
             "dead": !g.alive && g.round < d.boss_round(), "round": g.round, "lp": sr.lp_real, "lvl": g.shop.level,
             "coop": { "mode": d.mode_id, "seat": i, "seats": SEATS, "draft": draft, "pairs": pairs_log, "teamLp": jn(team_lp), "unite": sr.unite,
-                "hcDmg": jn(crate::jsmath::fixed_num(hc.as_ref().map(|x| x.dmg[i]).unwrap_or(0.0), 6)), "faDmg": jn(crate::jsmath::fixed_num(fa.as_ref().map(|x| x.dmg[i]).unwrap_or(0.0), 6)) } });
+                "hcDmg": jn(crate::jsmath::fixed_num(hc.as_ref().map(|x| x.dmg[i]).unwrap_or(0.0), 6)), "faDmg": jn(crate::jsmath::fixed_num(fa.as_ref().map(|x| x.dmg[i]).unwrap_or(0.0), 6)),
+                // the monitor's fields (training/econ/full/attn/coop_watch.py): the Hidden Core damage in HP and that pool's HP, the match's
+                // 联防 fields, the LP 联防 saved this seat
+                "hcHp": jn(hc.as_ref().map(|x| (x.dmg[i] * x.pool).round()).unwrap_or(0.0)), "hcPool": hc.as_ref().map(|x| jn(x.pool)).unwrap_or(Value::Null),
+                "uniteN": unite_n, "lpSaved": jn(lp_saved[i]) } });
         let o = v.as_object_mut().unwrap();
         if !sr.auto_sold.is_empty() { o.insert("autoSell".into(), json!(sr.auto_sold)); }
         if !sr.hand_full.is_empty() { o.insert("handFull".into(), json!(sr.hand_full)); }
