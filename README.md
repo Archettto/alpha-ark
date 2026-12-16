@@ -217,6 +217,19 @@ engine/target/release/sh_env runs/coop policy 100 1 models/econ-v0.3.0        # 
 ECON_ROLL_TMP=1 ECON_ROLL_RM=1 ECON_SAVE_EVERY=5 python training/econ/full/attn/ppo_attn.py --mode multi_abyss --coop-nets models/econ-v0.3.0.pt runs/ppo_coop4 150 400 14   # 每轮 750 局，每个策略 750 条轨迹
 ```
 
+### 经济模型与站位生成器轮流训练
+
+一块显卡同时放不下两种训练，所以 `scripts/coop_alt.sh` 让两边轮流：站位生成器一段（默认 3.5 小时，`training/train/gen/rl_gen.py`，新的站位得分，七成是联合模拟局面），然后经济模型一段（默认 3.5 小时，`ppo_attn.py --coop-nets`，每轮 800 局），如此交替。每一段都从自己上一段的检查点继续，并使用对方最新的模型：经济模型用生成器上一段导出的 `final.genrs` 摆站位，生成器用经济模型上一段的 4 个网络打联合模拟对局采集局面和评估。
+
+```bash
+scripts/coop_alt.sh start          # 后台运行（默认两边各 6 段）；已有生成器段在跑时先等它结束
+scripts/coop_alt.sh status         # 当前在哪一段
+scripts/coop_alt.sh stop           # 当前这段保存、导出后结束
+python3 training/econ/full/attn/coop_watch.py runs/coop_alt --follow   # 两边的指标合在一起看（side 列：gen / econ）
+```
+
+在 Windows 的 PowerShell 里直接看：`wsl -d Ubuntu-24.04 -- bash -lc "cd ~/alpha-ark && python3 training/econ/full/attn/coop_watch.py runs/coop_alt --follow"`。环境设置在 `scripts/coop_env.sh`（WSL 里的 Rust、Node、ROCm 版 PyTorch 虚拟环境 `~/rlq/.venv`，以及正式测试的规则开关）。
+
 ### 训练监控与内存
 
 - 每轮对局数据（每局约 12.5 MB，400 局约 5 GB）放在内存盘里：`ECON_ROLL_TMP=1`（放到 `/dev/shm/ppo_<运行名>`）配合 `ECON_ROLL_RM=1`（读进训练进程后立刻删除），磁盘上只留日志和检查点。`ECON_SAVE_EVERY=5` 每 5 轮存一次 `state.pt`。WSL 默认能用一半内存作 `/dev/shm`，每轮的局数要让数据放得下（建议 400 局）。
