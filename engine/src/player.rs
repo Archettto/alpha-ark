@@ -73,6 +73,9 @@ impl<'d> Game<'d> {
         while j < self.temp.len() {
             if let Some(p) = &self.temp[j] {
                 let kind = p.kind;
+                // SH_OVERFLOW_STAY=1 (winpc live 12-15 m08 R13 and 22:52 R13): the real game leaves an overflow item outside
+                // when the equipment row frees a slot; it is gone at the end of the prep. Operators still refill.
+                if kind == Kind::Item && crate::game::overflow_stay() { j += 1; continue; }
                 if let Some(i) = self.hand_slot(kind) {
                     let p = self.temp[j].take().unwrap();
                     self.temp_due_delete(p.uid);

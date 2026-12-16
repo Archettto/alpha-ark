@@ -16,7 +16,10 @@ use super::tokens::Toks;
 use half::f16;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(not(unix))] // Windows build (local test only): the remote batcher is unused here
+use std::net::TcpStream as UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Condvar, Mutex, OnceLock};
 
