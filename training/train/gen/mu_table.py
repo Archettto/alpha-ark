@@ -3,7 +3,7 @@ the current models in solo play — battle layer gains + temporary layers + posi
 evaluator, the same quantity the objective normalises) of the layout the game actually fights with.
 
 States: `sh_env serve` states with real battles and the in-process generator (ECON_GEN_RS, mode b) laying out every round, the
-economy net greedy (as the formal test), every normal round of every game (pn 1, no leader rounds); each state's own layout (the
+economy net greedy (as the formal test; the 选择自编 bring by the net, ECON_DIY), every normal round of every game (pn 1, no leader rounds); each state's own layout (the
 generator's, `start`) evaluated after the prep end (prepEnd) on --seeds seeds. Output JSON: {"mu": {round: μ}, "n", "sd",
 "gains": {round: mean battle gains alone}, "how": …}.
 
@@ -22,8 +22,8 @@ ap.add_argument('--positions', type=int, default=3000); ap.add_argument('--seed0
 ap.add_argument('--threads', type=int, default=12); ap.add_argument('--chunk', type=int, default=500)
 args = ap.parse_args()
 log = lambda *a: print(time.strftime('%H:%M:%S'), *a, flush=True)
-ev = Evaluator(args.sh_env, args.threads, cap=args.chunk + 10, log=log, stderr_path=args.out + '.serve.err', t_states=3600, eval_extra={'prepEnd': True},
-               states_extra={'real': True, 'gen': True, 'greedy': True})
+ev = Evaluator(args.sh_env, args.threads, cap=args.chunk + 10, log=log, stderr_path='/dev/shm/mu_table.serve.err', t_states=3600, eval_extra={'prepEnd': True},
+               states_extra={'real': True, 'gen': True, 'greedy': True, 'diy': True})
 seeds = [int(x) for x in np.random.RandomState(11).randint(1, 2 ** 31 - 1, args.seeds)]
 rows = {}; gains = {}; games = 0; cursor = args.seed0
 t0 = time.time()
