@@ -302,7 +302,9 @@ export function enumerate(m, ps, ctx, phase, extra = {}) {
     if (!s || s.sold) return;
     const price = ps.priceOf(s);
     if (price > ps.funds) return;
-    if (ps.handSlot(s.kind) < 0 && !(s.kind === 'chess' && ps.completesChessMerge?.(s.id))) return;
+    // The real game refuses a purchase when the hand is full, even if this copy would complete a
+    // merge (stronghold-rs player.rs::buy_js returns ERR_HAND_FULL first). Do not emit an illegal Buy.
+    if (ps.handSlot(s.kind) < 0) return;
     const c = cand(T.BUY, { kind: 'buy', idx: i });
     if (s.kind === 'chess') { c.A = V.chessIdx.get(s.id) || 0; pieceDyn(m, ps, gd, { id: s.id, slot: s }, 'shop', ctx, c.dyn, 0); bondDelta(ps, gd, { id: s.id }, 0, ctx, c.dyn, 2 * PIECE_DYN); }
     else c.I = V.itemIdx.get(s.id) || 0;
@@ -359,10 +361,13 @@ export function enumerate(m, ps, ctx, phase, extra = {}) {
   const mc = {};                                                       // ECON_MORPHFEAT: bonds now / greyed set, computed once when needed
   for (const it of benchItems) {
     const rec = gd.item(it.id); if (!rec || rec.itemType !== 'EQUIP') continue;
+    // Same legality as effects.rs Hook::Equip: the two 博士投影 forms reject an already-golden target.
+    const rejectsGoldenTarget = Array.isArray(rec.buffs) && rec.buffs.some((b) => b && (b.key === 'equip_round_start_upgrade_char' || b.key === 'use_equip_upgrade_char'));
     for (const [p, loc] of equipTargets) {
       const cap = typeof gd.equipSlots === 'function' ? gd.equipSlots(p.id) : 2;
       const consume = typeof rec.kind === 'string' && rec.kind.startsWith('consume_on_equip');
       if (!consume && (p.items?.length || 0) >= cap) continue;
+      if (rejectsGoldenTarget && gd.chess(p.id)?.isGolden) continue;
       if (ps._diyRecords?.size && chessIsDiy(gd.chess(p.id)) && itemForbidsDiy(rec)) continue;   // 信标: not on a 自选 piece (the game refuses it)
       const c = cand(T.EQUIP, { kind: 'equip', item: it.uid, target: p.uid });
       c.I = V.itemIdx.get(it.id) || 0; c.B = V.chessIdx.get(p.id) || 0; pieceDyn(m, ps, gd, p, loc, ctx, c.dyn, PIECE_DYN);
