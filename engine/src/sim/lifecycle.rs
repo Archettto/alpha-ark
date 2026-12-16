@@ -37,16 +37,29 @@ impl Battle {
         for t in summons { self.deploy_seq += 1; self.units[t].aggro_seq = self.deploy_seq as i64; }
         for i in 0..self.ally_units.len() {
             let u = self.ally_units[i];
-            if self.units[u].kind == Kind::Op && self.units[u].alive && self.units[u].carry.get("down").and_then(|x| x.as_bool()) == Some(true) { todo!("联防 forced exit"); }
+            if self.units[u].kind == Kind::Op && self.units[u].alive && self.units[u].carry.get("down").and_then(|x| x.as_bool()) == Some(true) { self.safe("forcedExit", |b| { b.units[u].hp = 0.0; b.retreat(u, super::FORCED_EXIT, false, false); }); }
         }
         let mut c = Ctx::default();
         self.emit("battleStart", &mut c);
-        if self.kind == "unite" { todo!("联防 carry restore"); }
+        // 联防 restores the previous phase's state after the opening effects set the new stats (HP ratio for an operator, SP for
+        // every unit; a fractional survivor is not healed)
+        if self.kind == "unite" {
+            for i in 0..self.ally_units.len() {
+                let u = self.ally_units[i];
+                let cs = self.units[u].carry.clone();
+                if cs.is_null() || cs.get("down").and_then(|x| x.as_bool()) == Some(true) { continue; }
+                { let x = &self.units[u]; if !x.alive || !x.deployed || x.deploy_seq <= seq0 { continue; } }
+                if self.units[u].kind == Kind::Op { if let Some(h) = cs.get("hpPct").and_then(|x| x.as_f64()).filter(|h| h.is_finite() && *h > 0.0) { let mh = self.units[u].s().max_hp; self.units[u].hp = mh * crate::jsmath::min(1.0, h); } }
+                if let Some(sp) = cs.get("sp").and_then(|x| x.as_f64()).filter(|x| x.is_finite()) { if self.units[u].skill.is_some() { self.skill_set_sp_total(u, sp); } }
+            }
+        }
         for i in 0..self.ally_units.len() {
             let u = self.ally_units[i];
             let un = &self.units[u];
             if un.kind != Kind::Op || un.alive || un.removed || un.remove_reason.as_deref() != Some(super::FORCED_EXIT) { continue; }
-            todo!("re-read forced-exit redeploy timers");
+            // a battleStart redeploy-time effect covers the operators forced out above: their timer is re-read
+            let t = { let x = &mut self.units[u]; x.death_at + crate::jsmath::max(0.0, x.base.respawn_time * x.persist_redeploy_mul * x.s().redeploy_mul) };
+            self.units[u].respawn_at = t;
         }
     }
 

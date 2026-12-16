@@ -7,6 +7,8 @@ Files in a run directory (next to games.json, obs.f16, kc.i32, ct.u8, cA.u16, �
   tf.f16    token float columns (T × TF)
   cp.i16    per candidate two pointers into its step's tokens (K × 2, −1 none)
   lg.f32    per candidate the policy's logit (K; 0 at single-candidate steps)
+  tmu.i16 / tmf.f16  联合模拟 only (tok.json "team" {N, U, UI, F}): per step the acting seat's teammates (model.py TM_*), N × U × UI
+            ints and N × F floats
 
 usage: python tokens.py <run dir> [max steps to check]   (checks tokens against obs / candidates / logp, prints a summary)
 """
@@ -45,6 +47,9 @@ class Run:
         self.value = np.fromfile(os.path.join(d, 'value.f32'), np.float32)
         self.round = np.fromfile(os.path.join(d, 'round.i16'), np.int16)
         self.obs = m('obs.f16', np.float16, (self.N, self.D)) if obs and os.path.exists(os.path.join(d, 'obs.f16')) else None
+        tm = self.meta.get('team')   # 联合模拟: the teammate input per step (or None)
+        self.tmu = m('tmu.i16', np.int16, (self.N, tm['N'], tm['U'], tm['UI'])) if tm and self.N else None
+        self.tmf = m('tmf.f16', np.float16, (self.N, tm['N'], tm['F'])) if tm and self.N else None
 
     def step(self, s):
         t0, t1, k0, k1 = self.toff[s], self.toff[s + 1], self.koff[s], self.koff[s + 1]

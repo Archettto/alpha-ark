@@ -29,7 +29,11 @@ fight (win / hcl), ECON_REAL_TB_MODE:
   nothing (the old reward exactly).
 ECON_REAL_RW=1 makes PPO (rl/full_net.py, rl/ppo_full.py) train on it; ppo_full's logged R / median (and so pick_best.py's
 eval metric), report_real.py, ban_real.py, diy_stats.py and run_real.sh's init eval line all call reward() / summary().
-CLI: python3 real_reward.py <run_dir>   prints the env-style summary line with this R (for run_real.sh's init eval)."""
+CLI: python3 real_reward.py <run_dir>   prints the env-style summary line with this R (for run_real.sh's init eval).
+
+联合模拟 (2026-12-16; a games.json `real` with a `coop` record, stronghold-rs src/coop.rs): R = COOP_RW_SCALE × coop.hcDmg — the
+seat's own damage to the Hidden Core's shared pool ÷ the pool's HP (0 if the Hidden Core was not reached or the seat was out);
+ECON_COOP_RW_SCALE, default 30. coop.faDmg (the same for the Final Assault) is recorded for information only."""
 import os, sys, json
 
 SURV = float(os.environ.get('ECON_REAL_SURV', 5))
@@ -49,6 +53,7 @@ TB_T0 = float(os.environ.get('ECON_REAL_TB_T0') or 15)             # inverse: ki
 TB_FA_MAX = float(os.environ.get('ECON_REAL_TB_FA_MAX') or 30)     # inverse: the stage's total (clear value + full bonus)
 TB_HC_MAX = float(os.environ.get('ECON_REAL_TB_HC_MAX') or 50)
 TB_ON = TB_MODE != 'off'
+COOP_RW_SCALE = float(os.environ.get('ECON_COOP_RW_SCALE') or 30)   # 联合模拟: R = scale × own Hidden Core damage share
 TB_DESC = {'off': 'off', 'linear': f'linear k {TB_FA:g} / {TB_HC:g}' + (f', full at ≤ {TB_CAP:g} s' if TB_CAP > 0 else '') + (f', reciprocal k {TB_K:g}' if TB_K > 0 else ''), 'inverse': f'inverse T0 {TB_T0:g} s, max {TB_FA_MAX:g} / {TB_HC_MAX:g}'}[TB_MODE]
 
 def survived(real):
@@ -77,6 +82,7 @@ def time_bonus(real, mode=None):
 
 def reward(real):
     if not real: return 0.0
+    if real.get('coop') is not None: return COOP_RW_SCALE * float(real['coop'].get('hcDmg') or 0.0)
     s = survived(real)
     R = SURV * s * (s + 1) / (N * (N + 1)) + FA * real['fa'] + HC * real['hc']
     if TB_ON: R += time_bonus(real)

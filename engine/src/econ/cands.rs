@@ -8,6 +8,9 @@ use serde_json::{json, Value};
 
 pub const T_END: u8 = 0; pub const T_BUY: u8 = 1; pub const T_SELL: u8 = 2; pub const T_REFRESH: u8 = 3; pub const T_LEVEL: u8 = 4; pub const T_FREEZE: u8 = 5;
 pub const T_FIELD: u8 = 6; pub const T_BENCH: u8 = 7; pub const T_EQUIP: u8 = 8; pub const T_OFFER: u8 = 9; pub const T_CARD: u8 = 10; pub const T_LINK: u8 = 11;
+/// ECON_CMD_CAND=1: use the strategy's command (cands.mjs T.CMD = TYPES.length + 1, after 选择自编's T_DIY = 12); a net needs
+/// 14 type rows (rl/widen_cmd.py)
+pub const T_CMD: u8 = 13;
 pub const BONDS: [&str; 26] = ["yanShip", "sargonShip", "victoriaShip", "kjeragShip", "egirShip", "siracusaShip", "kazimierzShip", "ursusShip", "iberiaShip", "lethaniaShip", "preciShip", "swiftShip", "skillfulShip", "steadShip", "deputShip", "visiShip", "miraShip", "investShip", "raidShip", "indomShip", "maniShip", "emptyShip", "soloShip", "suntShip", "docShip", "arcaneShip"];
 pub const PIECE_DYN: usize = 8;
 /// the dyn width the vocab files, the 选择自编 table and every unwidened net have (cands.mjs DYN_BASE)
@@ -46,6 +49,10 @@ pub fn merge_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::O
 /// for room (ECON_OFFER_WAIT, an econ decision with the first offer blocked) holds: its best open slot's tier / 6, and 1 when an
 /// open operator slot would complete a merge. 0 otherwise.
 pub fn offer_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_OFFER_FEAT").ok().as_deref() == Some("1")) }
+/// ECON_CMD_CAND == "1" (2026-12-16): an econ candidate (T_CMD) uses the strategy's command when the live row is a usable
+/// ACTIVE NO_TARGET command whose use is ported (Game::command_usable_no_target). Off (default): never offered — the nets
+/// trained so far have 12 / 13 candidate types.
+pub fn cmd_cand() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_CMD_CAND").ok().as_deref() == Some("1")) }
 /// SH_EQUIP_BAN (2026-12-15, analysis only — does the net's 伊比利亚骨刺刀 on 薇薇安娜 habit still pay?): a comma list
 /// of `item:chess` id prefixes (e.g. `chess_item_3_14:chess_char_5_11`); no equip candidate puts a matching item on a matching
 /// operator. Unset (the default): no change.
@@ -63,10 +70,12 @@ const LEADER_PAIRS: [&str; 10] = ["1000/25", "1100/60", "700/50", "500/50", "103
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act { End, SkipOffer, Refresh, Level, Freeze, Buy(usize), Sell(u32), Offer(usize), Equip(u32, u32), Link(u32, u32), Bench(u32), Field(u32), Card(usize), Destroy(u32),
     /// 选择自编 (crate::diy): bring candidate (tier index, candidate index) of the table / stop bringing this tier
-    Diy(usize, usize), DiyStop }
+    Diy(usize, usize), DiyStop,
+    /// ECON_CMD_CAND: use the live NO_TARGET command (crate::command use_command; 小贾斯汀 私募基金)
+    Command }
 impl Act {
     pub fn kind(&self) -> &'static str {
-        match self { Act::End => "end", Act::SkipOffer => "skipOffer", Act::Refresh => "refresh", Act::Level => "level", Act::Freeze => "freeze", Act::Buy(_) => "buy", Act::Sell(_) => "sell", Act::Offer(_) => "offer", Act::Equip(..) => "equip", Act::Link(..) => "link", Act::Bench(_) => "bench", Act::Field(_) => "field", Act::Card(_) => "card", Act::Destroy(_) => "destroy", Act::Diy(..) => "diy", Act::DiyStop => "diyStop" }
+        match self { Act::End => "end", Act::SkipOffer => "skipOffer", Act::Refresh => "refresh", Act::Level => "level", Act::Freeze => "freeze", Act::Buy(_) => "buy", Act::Sell(_) => "sell", Act::Offer(_) => "offer", Act::Equip(..) => "equip", Act::Link(..) => "link", Act::Bench(_) => "bench", Act::Field(_) => "field", Act::Card(_) => "card", Act::Destroy(_) => "destroy", Act::Diy(..) => "diy", Act::DiyStop => "diyStop", Act::Command => "command" }
     }
     pub fn json(&self) -> String {
         match self {
@@ -284,6 +293,8 @@ impl<'d> Game<'d> {
         if shop_open && (self.shop.free_refreshes > 0 || self.funds >= 1.0) { let mut c = cand(T_REFRESH, Act::Refresh); self.misc(&mut c, 0.0, if self.shop.free_refreshes > 0 { 0.0 } else { 1.0 }, hand_free); out.push(c); }
         if shop_open && self.shop.level < d.max_shop_level() && self.funds >= crate::jsmath::max(0.0, self.shop.upgrade_price) { let mut c = cand(T_LEVEL, Act::Level); self.misc(&mut c, 0.0, crate::jsmath::max(0.0, self.shop.upgrade_price), hand_free); out.push(c); }
         if shop_open && !self.shop.frozen && !ex.froze { let mut c = cand(T_FREEZE, Act::Freeze); self.misc(&mut c, 0.0, 0.0, hand_free); out.push(c); }
+        // ECON_CMD_CAND: the command (refresh-style misc: its cost, 0 for 小贾斯汀); not held by a waiting offer's shop lock
+        if cmd_cand() { if let Some(e) = self.command_usable_no_target() { let cost = self.command.as_ref().and_then(|c| c.records.iter().find(|r| r.effect_id == e)).map(|r| r.current_cost).unwrap_or(0.0); let mut c = cand(T_CMD, Act::Command); self.misc(&mut c, 0.0, cost, hand_free); out.push(c); } }
         for i in 0..if shop_open { self.shop.slots.len() } else { 0 } {
             let s = match &self.shop.slots[i] { Some(s) if !s.sold => s.clone(), _ => continue };
             let price = self.price_of(&s);
@@ -428,6 +439,7 @@ impl<'d> Game<'d> {
             Act::Refresh => self.refresh().is_ok(),
             Act::Level => self.level_up().is_ok(),
             Act::Freeze => self.freeze().is_ok(),
+            Act::Command => match self.command_usable_no_target() { Some(e) => self.use_command(e).is_ok(), None => false },
             Act::Buy(i) => self.buy(*i).is_ok(),
             Act::Sell(u) => self.sell(*u).is_ok(),
             Act::Destroy(u) => self.destroy_item(*u),

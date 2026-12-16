@@ -116,7 +116,7 @@ fn real_override(d: &Data, r: i64, key: &str, is_boss: bool, mods: &mut Map<Stri
     }
 }
 /// a leader field's flags.enemyScale (bossRules, the round's scale for mid-fight summons) under SH_ENEMY_BUFFS
-fn boss_flag_scale(d: &Data, br: &Value, r: i64) -> Value {
+pub fn boss_flag_scale(d: &Data, br: &Value, r: i64) -> Value {
     let base = br["enemyScale"][r.to_string()].clone();
     match real_mul(d, r, "") {
         Some((hp, atk)) => {
@@ -190,12 +190,12 @@ fn round_mods(scale: &Map<String, Value>, is_boss: bool) -> Map<String, Value> {
 }
 fn enemy_rank(d: &Data, key: &str) -> Option<String> { crate::waves::enemy(d, key).and_then(|e| e.get("rank")).and_then(|x| x.as_str()).map(|s| s.to_string()) }
 /// previewInfo(gd, key, route, boss, leader)
-fn preview_info(d: &Data, key: &str, route: Option<&Value>, boss: bool, leader: Option<bool>) -> Value {
+pub fn preview_info(d: &Data, key: &str, route: Option<&Value>, boss: bool, leader: Option<bool>) -> Value {
     let start = route.and_then(|r| r.get("start")).and_then(|s| s.as_array()).map(|a| Value::Array(a.iter().take(2).cloned().collect()));
     let elite = enemy_rank(d, key).map(|r| !r.is_empty() && r != "NORMAL").unwrap_or(false);
     json!({ "gate": gate_of(start.as_ref(), leader), "start": start.clone().unwrap_or(Value::Null), "fly": crate::waves::is_fly_key(d, key), "elite": elite, "boss": boss })
 }
-fn class_of(d: &Data, key: &str) -> String {
+pub fn class_of(d: &Data, key: &str) -> String {
     let elite = enemy_rank(d, key).as_deref() == Some("ELITE");
     if crate::waves::is_fly_key(d, key) { if elite { "EF" } else { "NF" } } else if elite { "E" } else { "N" }.to_string()
 }
@@ -275,11 +275,17 @@ pub fn normal_wave(d: &Data, setup: &crate::waves::Setup, round: i64) -> WaveJs 
 }
 
 /// buildBossWave(gd, rng, setup, round, { bossId, solo: true })
-pub fn boss_wave(d: &Data, setup: &crate::waves::Setup, round: i64, boss_id: &str) -> WaveJs {
+pub fn boss_wave(d: &Data, setup: &crate::waves::Setup, round: i64, boss_id: &str) -> WaveJs { boss_wave_solo(d, setup, round, boss_id, true) }
+/// buildBossWave(gd, rng, setup, round, { bossId, solo }): a pair field (联合模拟, solo false) takes the full template, a single
+/// seat its `_s` variant
+pub fn boss_wave_solo(d: &Data, setup: &crate::waves::Setup, round: i64, boss_id: &str, solo: bool) -> WaveJs {
     let map = d.round_cfg(round).and_then(|rc| rc.get("bossTemplates")).and_then(|m| m.as_object()).cloned().unwrap_or_default();
     let mut template_id = map.get(boss_id).and_then(|v| v.as_str()).map(|s| s.to_string());
     if template_id.is_none() { template_id = jsv::js_entries(&map).into_iter().find_map(|(_, v)| v.as_str().map(|s| s.to_string())); }
-    if let Some(t) = template_id.clone() { if !t.ends_with("_s") && d.rec("waves", &format!("{}_s", t)).is_some() { template_id = Some(format!("{}_s", t)); } }
+    if let Some(t) = template_id.clone() {
+        if solo && !t.ends_with("_s") && d.rec("waves", &format!("{}_s", t)).is_some() { template_id = Some(format!("{}_s", t)); }
+        else if !solo && t.ends_with("_s") && d.rec("waves", t.trim_end_matches("_s")).is_some() { template_id = Some(t.trim_end_matches("_s").to_string()); }
+    }
     let tpl = template_id.as_ref().and_then(|t| d.rec("waves", t));
     let tpl = match tpl { Some(t) => t, None => return WaveJs { template_id, spawns: vec![], routes: json!([]), time_limit: f64::INFINITY, overrides: json!({}), actions: vec![], leader: false } };
     let pick = setup.picks.get(round as usize).cloned().flatten();
@@ -305,7 +311,7 @@ fn dev_overrides(template_id: Option<&str>, mut ov: Value) -> Value {
 }
 
 /// routeByMotion(routes, fly, side)
-fn route_by_motion(routes: &[Value], fly: bool, side: Option<&str>) -> i64 {
+pub fn route_by_motion(routes: &[Value], fly: bool, side: Option<&str>) -> i64 {
     let ok = |r: &Value| { let m = r.get("motion").and_then(|x| x.as_str()); if fly { m == Some("FLY") } else { m != Some("FLY") && m != Some("E_NUM") } };
     if let Some(sd) = side.filter(|s| *s == "L" || *s == "R") {
         if let Some(j) = routes.iter().position(|r| ok(r) && r.get("end").and_then(|e| e.get(1)).and_then(|x| x.as_f64()).map(|c| if sd == "R" { c > 10.0 } else { c < 10.0 }).unwrap_or(false)) { return j as i64; }
@@ -313,7 +319,7 @@ fn route_by_motion(routes: &[Value], fly: bool, side: Option<&str>) -> i64 {
     routes.iter().position(|r| ok(r)).map(|i| i as i64).unwrap_or(0)
 }
 /// hostAction(gd, wave, { fly }): (template action index, the template spawn)
-fn host_action(d: &Data, wave: &WaveJs, fly: bool) -> Option<(usize, Value)> {
+pub fn host_action(d: &Data, wave: &WaveJs, fly: bool) -> Option<(usize, Value)> {
     let tpl = wave.template_id.as_ref().and_then(|t| d.rec("waves", t))?;
     let list = tpl.get("spawns").and_then(|x| x.as_array())?;
     let ts = d.file("factions").and_then(|f| f.get("templateSlots"));
@@ -354,7 +360,7 @@ pub fn with_bounties_side(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate
 /// its own spacing, not the client's). In 规程20 solo no bounty lasts into R14 / R15 (drafts at R3 / R9 / R11, at most 2
 /// battles), so this only fires on a field that carries one. The commit's other half, the prep preview (views.js nextEnemies
 /// from withBounties), has no counterpart here: the engine builds no preview.
-fn boss_field_spawns(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate::game::Bounty], pid: &str) -> Vec<Value> {
+pub fn boss_field_spawns(d: &Data, round: i64, wave: &WaveJs, bounties: &[crate::game::Bounty], pid: &str) -> Vec<Value> {
     if crate::devfix::on(crate::devfix::BOSSBOUNTY) { return with_bounties_side(d, round, wave, bounties, pid, Some("L")); }
     let mut spawns: Vec<Value> = wave.spawns.clone();
     spawns.extend(bounty_spawns(d, round, wave, bounties, pid, Some("L")));
@@ -568,7 +574,7 @@ pub fn battle_input(g: &Game, seat: &SeatTables, board: &Board, bonds: &[Option<
 }
 
 /// support/meta.js contentb_info: ev.input.contentInfo of a battle of `kind`
-fn content_info(g: &Game, kind: &str) -> Value {
+pub fn content_info(g: &Game, kind: &str) -> Value {
     let mut hand_pieces = vec![];
     for (slot, p) in g.hand.iter().enumerate() {
         let p = match p { Some(p) if p.kind == Kind::Chess => p, _ => continue };
@@ -646,7 +652,7 @@ pub fn live_normal_opts(g: &mut Game, seat: &SeatTables, wave: &WaveJs) -> Value
 }
 
 /// fields.js emptyPerPlayer(): the stand-in result of a field that produced none
-fn empty_per_player() -> Value {
+pub fn empty_per_player() -> Value {
     json!({ "killed": 0, "total": 0, "resolved": 0, "leaked": [], "perfect": true, "layerGains": {}, "coins": 0, "damageDealt": 0, "bossDamage": 0, "healingDone": 0, "deaths": 0, "unitsEnd": [], "unitStats": [] })
 }
 
@@ -678,7 +684,7 @@ pub fn run_normal_live(g: &mut Game, sim: &SimCtx) -> Value {
 }
 
 /// bandCommands.js reconcileCommandChests(ps, result): a command chest that did not survive takes its mark with it
-fn reconcile_command_chests(g: &mut Game, pp: &Value) {
+pub fn reconcile_command_chests(g: &mut Game, pp: &Value) {
     let lost: Vec<Value> = pp.get("commandChests").and_then(|x| x.as_array()).map(|a| a.iter().filter(|c| !jsv::truthy(c.get("alive"))).map(|c| c.get("id").cloned().unwrap_or(Value::Null)).collect()).unwrap_or_default();
     if !lost.is_empty() { g.command_marks.retain(|m| !lost.contains(m.get("id").unwrap_or(&Value::Null))); }
 }
@@ -686,12 +692,16 @@ fn reconcile_command_chests(g: &mut Game, pp: &Value) {
 /// settle.js settle() for the solo bot seat after its normal field (no 联防): the LP loss, stats, bounty coins (own kills +
 /// perfect payouts) into pendingFunds, bounty rounds, the IN_BATTLE layer gains (layerGainRoom, onLayers 'battle'), the
 /// temporary layers for the onBattleResult converters, onBattleResult, recompute, eliminateBroken. Returns the LP loss.
-pub fn settle_normal(g: &mut Game, pp: &Value) -> f64 {
+pub fn settle_normal(g: &mut Game, pp: &Value) -> f64 { settle_normal_ex(g, pp, None, None) }
+/// settle.js settle() for one seat of a co-op match: `survivors` = the seat was a leaker of a 联防 that ran (its loss is
+/// min(cap, survivors) instead of its own counted leaks), `up` = the seat's perPlayer result of the 联防 field (a helper's
+/// coins, damage, kills)
+pub fn settle_normal_ex(g: &mut Game, pp: &Value, survivors: Option<f64>, up: Option<&Value>) -> f64 {
     let d = g.d;
     let cap = d.lp_cap_per_round() as f64;
     let leaked: Vec<&Value> = pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.iter().filter(|l| jsv::truthy(Some(l)) && l.get("counted") != Some(&json!(false))).collect()).unwrap_or_default();
     let counted = leaked.len() as f64;
-    let loss = crate::jsmath::min(cap, counted);
+    let loss = crate::jsmath::min(cap, survivors.unwrap_or(counted));
     let perfect_flag = pp.get("perfect") != Some(&json!(false));
     g.lp -= loss;
     g.stats.lp_lost += loss;
@@ -702,6 +712,12 @@ pub fn settle_normal(g: &mut Game, pp: &Value) -> f64 {
     if perfect_flag && counted == 0.0 { g.stats.perfect_rounds += 1; }
     g.stats.perfect_streak = if loss > 0.0 || counted > 0.0 { 0 } else { g.stats.perfect_streak + 1 };
     let mut coins = crate::jsmath::max(0.0, jsv::to_number(pp.get("coins")).nan0().trunc());
+    if let Some(u) = up.filter(|u| u.is_object()) {
+        coins += crate::jsmath::max(0.0, jsv::to_number(u.get("coins")).nan0().trunc());
+        g.stats.dmg_dealt += jsv::to_number(u.get("damageDealt")).nan0();
+        g.stats.kills += jsv::to_number(u.get("killed")).nan0();
+        g.credited_kills += credited_kills_of(u);
+    }
     g.credited_kills += credited_kills_of(pp);
     for b in g.bounties.iter() { if b.card.get("payout").and_then(|x| x.as_str()) == Some("perfect") && counted == 0.0 && perfect_flag { coins += jsv::to_number(b.card.get("coin")); } }
     if coins > 0.0 { g.pending_funds += coins; g.stats.funds_gained += coins; }
@@ -758,18 +774,18 @@ pub fn apply_temp_layers(g: &mut Game, pp: &Value) {
 }
 
 /// spec.js creditedKillsOf(player)
-fn credited_kills_of(pp: &Value) -> f64 {
+pub fn credited_kills_of(pp: &Value) -> f64 {
     if let Some(k) = pp.get("creditedKills").and_then(|x| x.as_f64()).filter(|x| *x >= 0.0 && x.fract() == 0.0) { return k; }
     pp.get("unitStats").and_then(|x| x.as_array()).map(|a| a.iter().map(|u| u.get("kills").and_then(|k| k.as_f64()).filter(|k| k.is_finite()).map(|k| crate::jsmath::max(0.0, k.trunc())).unwrap_or(0.0)).sum()).unwrap_or(0.0)
 }
 
 /// garrisons/meta.js livingOperators: operators (chess records) alive at the battle's end
-fn living_chess(g: &Game, pp: &Value) -> i64 {
+pub fn living_chess(g: &Game, pp: &Value) -> i64 {
     pp.get("unitsEnd").and_then(|x| x.as_array()).map(|a| a.iter().filter(|u| u.get("alive") == Some(&json!(true)) && u.get("defId").and_then(|d| d.as_str()).map(|d| g.d.cid(d).is_some()).unwrap_or(false)).count() as i64).unwrap_or(0)
 }
 
 /// _sanitizeSpawns(list, ownerPlayerId)
-fn sanitize_spawns(d: &Data, list: Vec<Value>, owner: Option<&str>) -> Vec<Value> {
+pub fn sanitize_spawns(d: &Data, list: Vec<Value>, owner: Option<&str>) -> Vec<Value> {
     let mut out = vec![];
     for s in list {
         let ek = match s.get("enemyKey").and_then(|x| x.as_str()) { Some(k) if crate::waves::enemy(d, k).is_some() => k, _ => continue };
@@ -1271,6 +1287,21 @@ pub fn run_final(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mut f64) ->
 pub fn finish_final(g: &mut Game, sim: &SimCtx, hidden: bool, out: &FinalOut, team_lp: f64) -> bool {
     let pp = &out.pp;
     if !hidden { g.hidden_layer_sum += sum_obj(pp.get("layerGains")); }
+    finish_final_seat(g, out.victory, pp);
+    // _syncTeamLp (solo: the whole team LP)
+    let total = crate::jsmath::max(0.0, crate::jsmath::round(team_lp));
+    g.lp = total;
+    if hidden { return false; }
+    let hc = &sim.data.raw["game"]["bossRules"]["hiddenCore"];
+    let diff = sim.data.raw["game"]["bossRules"]["difficulty"].as_str().unwrap_or("");
+    let ok_diff = hc["difficulties"].as_array().map(|a| a.iter().any(|x| x.as_str() == Some(diff))).unwrap_or(false);
+    out.victory && g.setup.hidden_boss_id.is_some() && g.d.hidden_round().is_some() && ok_diff
+        && g.hidden_layer_sum > hc["single"].as_f64().unwrap() && team_lp > hc["minTeamLpExclusive"].as_f64().unwrap()
+}
+
+/// bossRounds.js _finishFinal for one seat with its field's perPlayer result: applyTempLayers, stats, the boss bounties,
+/// commitBattleLayerGains, onBattleResult, recompute
+pub fn finish_final_seat(g: &mut Game, victory: bool, pp: &Value) {
     // 0.4.1 bossRounds.js: applyTempLayers(gd, ps, pp) for every seat with a player (none without a result)
     apply_temp_layers(g, pp);
     if pp.is_object() {
@@ -1279,7 +1310,7 @@ pub fn finish_final(g: &mut Game, sim: &SimCtx, hidden: bool, out: &FinalOut, te
         g.credited_kills += pp.get("creditedKills").and_then(|x| x.as_f64()).filter(|x| *x >= 0.0 && x.fract() == 0.0).unwrap_or_else(|| pp.get("unitStats").and_then(|x| x.as_array()).map(|a| a.iter().map(|u| u.get("kills").and_then(|k| k.as_f64()).filter(|k| k.is_finite()).map(|k| crate::jsmath::max(0.0, k.trunc())).unwrap_or(0.0)).sum()).unwrap_or(0.0));
         // _settleBossBounties(ps, pp, perfect): perfect = the team won and the own field let no counted enemy through
         // (a real server-side result: _bossLeaksAgree holds); a perfect-payout card then pays its coin
-        let perfect = out.victory && pp.get("perfect") == Some(&json!(true))
+        let perfect = victory && pp.get("perfect") == Some(&json!(true))
             && !pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.iter().any(|l| crate::jsv::truthy(Some(l)) && l.get("counted") != Some(&json!(false)))).unwrap_or(false);
         let mut coins = crate::jsmath::max(0.0, jsv::to_number(pp.get("coins")).nan0().trunc());
         if perfect { for b in g.bounties.iter() { if b.card.get("payout").and_then(|x| x.as_str()) == Some("perfect") { coins += jsv::to_number(b.card.get("coin")); } } }
@@ -1294,15 +1325,6 @@ pub fn finish_final(g: &mut Game, sim: &SimCtx, hidden: bool, out: &FinalOut, te
         g.dispatch(crate::ev::Hook::BattleResult, &mut ev);
         g.recompute();
     }
-    // _syncTeamLp (solo: the whole team LP)
-    let total = crate::jsmath::max(0.0, crate::jsmath::round(team_lp));
-    g.lp = total;
-    if hidden { return false; }
-    let hc = &sim.data.raw["game"]["bossRules"]["hiddenCore"];
-    let diff = sim.data.raw["game"]["bossRules"]["difficulty"].as_str().unwrap_or("");
-    let ok_diff = hc["difficulties"].as_array().map(|a| a.iter().any(|x| x.as_str() == Some(diff))).unwrap_or(false);
-    out.victory && g.setup.hidden_boss_id.is_some() && g.d.hidden_round().is_some() && ok_diff
-        && g.hidden_layer_sum > hc["single"].as_f64().unwrap() && team_lp > hc["minTeamLpExclusive"].as_f64().unwrap()
 }
 
 // ---------------------------------------------------------------------------------------------------------------

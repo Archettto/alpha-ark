@@ -18,8 +18,10 @@ pub struct Shared { pub d: Data, pub tabs: Tabs, pub score: Score, pub gains: Ga
     /// ECON_DIY=1: the 选择自编 candidate table and the composed 自选 records of this data version (crate::diy)
     pub diy: Option<&'static crate::diy::DiyTable> }
 impl Shared {
-    pub fn load(net: Option<&str>) -> Shared {
-        let mut d = Data::load(&crate::data::version_dir(), "mode_single_20");
+    pub fn load(net: Option<&str>) -> Shared { Shared::load_mode(net, "mode_single_20") }
+    /// the shared tables for a mode (联合模拟: ECON_MODE=mode_multi_abyss, crate::coop)
+    pub fn load_mode(net: Option<&str>, mode: &str) -> Shared {
+        let mut d = Data::load(&crate::data::version_dir(), mode);
         // ECON_DIY=1: the table lives for the process (the seat's data view hands out 'static records)
         let diy = if std::env::var("ECON_DIY").map(|v| v == "1").unwrap_or(false) { Some(&*Box::leak(Box::new(crate::diy::DiyTable::load(&mut d)))) } else { None };
         let tabs = Tabs::load(&d);
@@ -56,8 +58,10 @@ pub struct Cfg { pub greedy: bool, pub phi: f64, pub no_hunt: bool, pub hard_ban
     /// ECON_BAND (env_full.mjs: the strategy the seat takes at BAND_DRAFT, default band_bonus 复奏); only PORTED_BANDS run
     pub band: String }
 
-/// the strategies (bands) whose effects are ported (command, opening strategy, the band's own rules)
-pub const PORTED_BANDS: [&str; 1] = ["band_bonus"];
+/// the strategies (bands) whose effects are ported (command, opening strategy, the band's own rules): 复奏, 阿米娅 (battle
+/// side: sim/content/misc.rs act1autochess_band2_buff), 华法琳 (effects.rs prep_finish_char_bond_add_layer + the shop-level
+/// command upgrades of sync_command), 小贾斯汀 (crate::command use_command; a policy candidate with ECON_CMD_CAND=1)
+pub const PORTED_BANDS: [&str; 4] = ["band_bonus", "band_amiya", "band_takecare", "band_fund"];
 /// env_full.mjs ECON_BAND default
 pub const DEFAULT_BAND: &str = "band_bonus";
 
@@ -97,6 +101,14 @@ thread_local! {
     /// the battle data of this thread (SH_SIMDATA, default scratch/simdata.json): the sim's defs are not Send
     static SIM: std::cell::RefCell<Option<std::rc::Rc<crate::teach::SimCtx>>> = const { std::cell::RefCell::new(None) };
 }
+thread_local! {
+    /// 联合模拟 ECON_COOP_NETS (crate::coop): the acting seat's own net, in place of `Shared::attn` for its decisions
+    static NET_OV: std::cell::Cell<Option<&'static crate::econ::attn::AttnNet>> = const { std::cell::Cell::new(None) };
+}
+/// the net `decide` uses on this thread in place of `Shared::attn` (None: Shared's own); crate::coop sets it around a seat's
+/// decisions. With one set, the forward stays on the CPU (no ECON_INFER_SOCK batcher: it serves the main net only).
+pub fn set_net_override(n: Option<&'static crate::econ::attn::AttnNet>) { NET_OV.with(|c| c.set(n)); }
+pub fn net_override() -> Option<&'static crate::econ::attn::AttnNet> { NET_OV.with(|c| c.get()) }
 pub fn sim_ctx() -> std::rc::Rc<crate::teach::SimCtx> {
     SIM.with(|s| s.borrow_mut().get_or_insert_with(|| std::rc::Rc::new(crate::teach::SimCtx::load(&std::env::var("SH_SIMDATA").unwrap_or_else(|_| "scratch/simdata.json".into())))).clone())
 }
@@ -129,7 +141,8 @@ impl<'d> Game<'d> {
         g.bonds = g.compute_bonds();
         g
     }
-    /// syncCommand (band_bonus: one PASSIVE row, no upgrades)
+    /// bandCommands.js syncCommand: the opening band's first row, then the `next` upgrades whose unlock holds (华法琳:
+    /// band_skill_load_by_shop_lv 3 → aceffect_band_32, 5 → aceffect_band_33); monotonic, run on every recompute / spend
     pub fn sync_command(&mut self) {
         let d = self.d;
         let band = match self.band_id.as_ref().and_then(|b| d.rec("bands", b)) { Some(b) => b, None => { self.command = None; return; } };
@@ -141,10 +154,29 @@ impl<'d> Game<'d> {
             let eff = s["effectId"].as_str().unwrap().to_string();
             self.command = Some(Command { band_id: bid, current_effect_id: Some(eff.clone()), records: vec![CommandRecord { effect_id: eff, current_cost: crate::jsv::to_number(s.get("cost")), used: 0, round: self.round, ready_round: 0, total_used: 0 }], swapped: false });
         }
-        // next: null on 复奏 → no upgrade loop
+        for _ in 0..74 {
+            let s = match self.command_skill() { Some(s) => s, None => break };
+            // `!s?.next`: null / "" ends the chain
+            let next = match s.get("next").and_then(|x| x.as_str()).filter(|x| !x.is_empty()) { Some(x) => x, None => break };
+            if !self.command_unlocked(s) { break; }
+            let nx = match self.skill_row(next) { Some(x) => x, None => break };
+            let cur = s.get("effectId").and_then(|x| x.as_str()).unwrap_or("");
+            let round = self.round;
+            let c = self.command.as_mut().unwrap();
+            let old = c.records.iter().find(|r| r.effect_id == cur).cloned();
+            // activate(ps, next): the upgrade keeps an earlier record of that row (||=)
+            c.current_effect_id = Some(next.to_string());
+            if !c.records.iter().any(|r| r.effect_id == next) {
+                c.records.push(CommandRecord { effect_id: next.to_string(), current_cost: crate::jsv::to_number(nx.get("cost")), used: 0, round, ready_round: 0, total_used: 0 });
+            }
+            let st = c.records.iter_mut().find(|r| r.effect_id == next).unwrap();
+            if st.round != round { st.round = round; st.used = 0; }
+            // [ASSUMED] (remake) the upgrade keeps the uses already spent this round
+            if let Some(o) = old { if o.round == round { st.used = o.used; } }
+        }
     }
-    /// beginCommandPrep
-    fn begin_command_prep(&mut self) {
+    /// bandCommands.js beginCommandPrep: syncCommand, the per-round use counts reset, this round's marks kept
+    pub fn begin_command_prep(&mut self) {
         self.sync_command();
         let r = self.round;
         if let Some(c) = self.command.as_mut() { for st in c.records.iter_mut() { if st.round != r { st.round = r; st.used = 0; } } }
@@ -152,7 +184,7 @@ impl<'d> Game<'d> {
         self.command_marks.retain(|m| crate::jsv::truthy(m.get("persistent")) || m.get("round").and_then(|x| x.as_i64()) == Some(r2));
     }
     /// PlayerState.startRound(r)
-    fn ps_start_round(&mut self, r: i64) {
+    pub(crate) fn ps_start_round(&mut self, r: i64) {
         self.rc = Default::default();
         if r > 1 { self.shop.upgrade_price = crate::jsmath::max(0.0, self.shop.upgrade_price - 1.0); }
         let mut ev = Ev { round: Some(r), income: self.d.income(r), pending: self.pending_funds, ..Default::default() };
@@ -169,7 +201,7 @@ impl<'d> Game<'d> {
         self.recompute();
     }
     /// PlayerState.endPrep
-    fn ps_end_prep(&mut self) {
+    pub(crate) fn ps_end_prep(&mut self) {
         self.resolve_stash();
         // 0.4.1 round.js lapseOffers: a queued offer not picked by its due prep lapses
         let pe = self.preps_ended;
@@ -178,11 +210,11 @@ impl<'d> Game<'d> {
         let live: Vec<u32> = self.temp.iter().flatten().map(|p| p.uid).collect();
         self.temp_due.retain(|x| live.contains(&x.0));
         self.clear_unfrozen_shop();
-        self.funds = 0.0; // 复奏 keeps no funds
+        if !self.keeps_funds() { self.funds = 0.0; } // none of the ported bands keeps funds
         self.ready = true;
     }
     /// bot.js resolveTemp (the hunt is off: ps._botFaHunt = round)
-    fn bot_resolve_temp(&mut self) {
+    pub(crate) fn bot_resolve_temp(&mut self) {
         for uid in self.temp_pieces() {
             if !self.temp_pieces().contains(&uid) { continue; }
             let kind = match self.piece(uid) { Some(p) => p.kind, None => continue };
@@ -246,7 +278,7 @@ impl<'d> Game<'d> {
 pub type CaptureFn<'a, 'd> = &'a mut dyn FnMut(&Game<'d>, &crate::teach::WaveJs, Option<bool>, Option<f64>);
 /// SH_NO_AUTOSELL=1 (2026-12-13): no automatic sale of the weakest 整备区 piece at the prep end when the 整备区 is full (the
 /// real game keeps it full); off = env_full's rule
-fn no_autosell() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_NO_AUTOSELL").map(|v| v == "1").unwrap_or(false)) }
+pub(crate) fn no_autosell() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_NO_AUTOSELL").map(|v| v == "1").unwrap_or(false)) }
 pub fn run_game(sh: &Shared, cfg: &Cfg, seed: u32, replay: Option<&Replay>) -> GameOut { run_game_cap(sh, cfg, seed, replay, None) }
 /// run_game with a state capture (the teacher must be on: cfg.teach; its pn / boss_low_lp drive the sampling)
 pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Replay>, mut capture: Option<CaptureFn<'_, 'd>>) -> GameOut {
@@ -921,10 +953,10 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     GameOut { seed, hard_ban, rounds: g.round, scores, err, bounty: g.econ_bounty, steps, trace: tr, obs_dim, pdata, lp_track, teach, fin: fin_json, score_cut, real: real_json, r_real, diy, band: g.band_id.clone().unwrap_or_default(), branches, detail: det }
 }
 
-fn enemies_now(g: &Game) -> f64 { match (&g.wave, &g.boss_wave) { (Some(w), _) => w.enemies(), (None, Some(b)) => b.enemies(), _ => 0.0 } }
+pub(crate) fn enemies_now(g: &Game) -> f64 { match (&g.wave, &g.boss_wave) { (Some(w), _) => w.enemies(), (None, Some(b)) => b.enemies(), _ => 0.0 } }
 
 #[allow(clippy::too_many_arguments)]
-fn decide(g: &mut Game, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::cands::Ctx, phase: &str, cands: &[Cand], ec: &mut EncCache, st: &St, last: Option<&ScoreOut>, bans_on: bool, diy_obs: bool, bring: Option<&crate::diy::BringSt>, obs_dim: usize,
+pub(crate) fn decide(g: &mut Game, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::cands::Ctx, phase: &str, cands: &[Cand], ec: &mut EncCache, st: &St, last: Option<&ScoreOut>, bans_on: bool, diy_obs: bool, bring: Option<&crate::diy::BringSt>, obs_dim: usize,
           fwd: &mut Fwd, rs: &mut DoubleLcg, steps: &mut Vec<Step>, phi: f64, tr: &mut Vec<String>, dec_n: &mut usize, replay: Option<&Replay>) -> usize {
     let base = g.obs_base_size(); let ext = Game::extra_size(&sh.tabs);
     let mut obs = vec![0f32; obs_dim];
@@ -934,11 +966,14 @@ fn decide(g: &mut Game, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::cands::Ctx, p
     if bans_on { if ec.ban.is_none() { ec.ban = Some(g.encode_bans(&sh.tabs)); } obs[base + ext..base + ext + ban].copy_from_slice(ec.ban.as_ref().unwrap()); }
     if diy_obs { g.encode_diy(bring, &mut obs[base + ext + ban..base + ext + ban + crate::diy::DIY_OBS]); }
     // tokens: for the attention net's forward and SH_TOK's output
-    let tok = if sh.attn.is_some() || crate::econ::tokens::on() { Some(g.tokens(&sh.tabs, ctx, st, phase, last.map(|s| (s.total, s.dmg, s.surv, s.pen)), cands)) } else { None };
+    let ov = net_override();
+    let attn = ov.or(sh.attn.as_ref());
+    let tok = if attn.is_some() || crate::econ::tokens::on() { Some(g.tokens(&sh.tabs, ctx, st, phase, last.map(|s| (s.total, s.dmg, s.surv, s.pen)), cands)) } else { None };
     let (a, logp, value, logits) = if cands.len() == 1 { (0usize, 0.0f64, 0.0f32, None) } else {
         let tp = crate::tprof::start();
-        let (logits, value) = match &sh.attn {
-            Some(an) => match crate::econ::remote::get() {
+        let (logits, value) = match attn {
+            // the GPU batcher serves the main net, and only without the teammate input (its server has no team pathway)
+            Some(an) => match crate::econ::remote::get().filter(|_| ov.is_none() && !(an.has_team() && tok.as_ref().map(|t| t.tm.is_some()).unwrap_or(false))) {
                 Some(r) => r.forward(tok.as_ref().unwrap(), cands),
                 None => crate::econ::attn::forward_toks(an, &mut fwd.attn, tok.as_ref().unwrap(), cands),
             },
