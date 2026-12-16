@@ -214,8 +214,13 @@ SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.0 v0.3.0 
 ```bash
 export ECON_MODE=mode_multi_abyss; source env.sh     # 先 export：`ECON_MODE=… source env.sh` 的临时赋值在 source 结束后失效
 engine/target/release/sh_env runs/coop policy 100 1 models/econ-v0.3.0        # 每局在 games.json 里写 4 条（每个座位一条）
-python training/econ/full/attn/ppo_attn.py --mode multi_abyss --coop-nets models/econ-v0.3.0.pt runs/ppo_coop4 150 750 44   # 每轮 750 局，每个策略 750 条轨迹
+ECON_ROLL_TMP=1 ECON_ROLL_RM=1 ECON_SAVE_EVERY=5 python training/econ/full/attn/ppo_attn.py --mode multi_abyss --coop-nets models/econ-v0.3.0.pt runs/ppo_coop4 150 400 14   # 每轮 750 局，每个策略 750 条轨迹
 ```
+
+### 训练监控与内存
+
+- 每轮对局数据（每局约 12.5 MB，400 局约 5 GB）放在内存盘里：`ECON_ROLL_TMP=1`（放到 `/dev/shm/ppo_<运行名>`）配合 `ECON_ROLL_RM=1`（读进训练进程后立刻删除），磁盘上只留日志和检查点。`ECON_SAVE_EVERY=5` 每 5 轮存一次 `state.pt`。WSL 默认能用一半内存作 `/dev/shm`，每轮的局数要让数据放得下（建议 400 局）。
+- 实时查看：`python training/econ/full/attn/coop_watch.py <运行目录> --follow`，每 15 秒刷新：当前轮次和阶段，每轮（训练对局 roll 和评估 eval）的首领胜率、隐藏核心到达率和通关率、每局联防次数、联防省下的血，每个策略对隐藏核心的平均伤害（占血池比例和血量），以及每个策略最新一行训练日志。数据来自 `<运行目录>/coop_stats.jsonl`。
 
 ## 许可证
 
