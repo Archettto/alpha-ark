@@ -21,6 +21,10 @@ pub fn item_w(id: &str) -> f64 {
     m.iter().find(|x| x.0 == id).map(|x| x.1.max(0.0)).unwrap_or(1.0)
 }
 pub fn item_row_only() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_ITEM_ROW").ok().as_deref() == Some("1")) }
+/// SH_OVERFLOW_STAY=1: an item in the overflow queue (past the 5-slot equipment row) stays there when the row frees a
+/// slot (player::fill_split_hand); the real game does not pull it in (winpc live 12-15). Default off: t5i1398 and older
+/// trained with the remake's refill (pieces.js _fillSplitHand)
+pub fn overflow_stay() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_OVERFLOW_STAY").ok().as_deref() == Some("1")) }
 pub const FIELD_R0: i32 = 9;
 pub const FIELD_R1: i32 = 12;
 pub const FIELD_C0: i32 = 2;

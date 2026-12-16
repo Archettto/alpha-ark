@@ -523,3 +523,76 @@ mod legality_tests {
         assert!(!Game::equip_rejects_golden_target(&json!({})));
     }
 }
+// 2026-12-16: the economy candidates never offer an action the engine refuses (live: a buy with a full 整备区 for the third
+// copy of a pair; 博士投影 onto an elite). Needs the data checkout (SP_REPO / the built-in SP_DIR) and the econ tables (ECON_DIR).
+#[cfg(test)]
+mod invalid_cands_tests {
+    use super::*;
+    use crate::data::IId;
+    use crate::econ::gains::Gains;
+    use crate::econ::tabs::Tabs;
+
+    fn load() -> Option<(&'static Data, &'static Tabs, &'static Gains)> {
+        if std::env::var("ECON_VERSION").is_err() { std::env::set_var("ECON_VERSION", "act3autochess@V3_1_1"); }
+        let dir = crate::data::version_dir();
+        if !std::path::Path::new(&dir).exists() { eprintln!("skip: no data at {}", dir); return None; }
+        let d: &'static Data = Box::leak(Box::new(Data::load(&dir, "mode_single_20")));
+        let tabs: &'static Tabs = Box::leak(Box::new(Tabs::load(d)));
+        let gains: &'static Gains = Box::leak(Box::new(Gains::load(d)));
+        Some((d, tabs, gains))
+    }
+    /// a fresh seat in the round-3 prep
+    fn prep(d: &'static Data) -> Game<'static> {
+        let mut g = Game::new(d, 4242);
+        g.round = 3; g.phase = Phase::Prep; g.ready = false; g.alive = true;
+        g.bond_choice = None;   // a pending 盟约 choice (no pick yet) refuses every gain
+        g.funds = 50.0;
+        g
+    }
+    fn econ(g: &mut Game, tabs: &Tabs, gains: &Gains) -> Vec<Cand> {
+        let ctx = g.cctx(tabs);
+        g.enumerate_econ(tabs, gains, &ctx, &EnumExtra { froze: false, fielded: &[], benched: &[], linked: &[] })
+    }
+    /// shop operators: visible, not elite, not 自选, with a price, not banned
+    fn normals(d: &Data, g: &Game) -> Vec<CId> {
+        (0..d.chess.len() as CId).filter(|&c| { let r = d.ch(c); r.visible && !r.is_golden && !r.is_diy && !r.is_hidden && r.tier.is_some() && r.price.is_some() && !g.banned_chess.contains(&c) && !g.chess_excluded(c) }).collect()
+    }
+
+    #[test]
+    fn full_hand_no_merge_buy() {
+        let Some((d, tabs, gains)) = load() else { return };
+        let mut g = prep(d);
+        let ns = normals(d, &g);
+        let pair = ns[0];
+        for _ in 0..2 { assert!(g.acquire_chess(pair, "test", false, true).is_some(), "grant the pair"); }
+        for &c in &ns[1..] { if g.hand_slot(Kind::Chess).is_none() { break; } if g.count_copies(d.ch(c).base) == 0 { g.acquire_chess(c, "test", false, true); } }
+        assert!(g.hand_slot(Kind::Chess).is_none(), "整备区 is full");
+        assert_eq!(g.count_copies(d.ch(pair).base), 2, "the pair is still two copies");
+        if g.shop.slots.is_empty() { g.shop.slots.push(None); }
+        g.shop.slots[0] = Some(Slot { kind: Kind::Chess, id: pair, base_price: d.ch(pair).price.unwrap(), frozen: false, sold: false });
+        assert!(g.completes_chess_merge(pair), "the shop copy would complete the merge");
+        let buys = econ(&mut g, tabs, gains).into_iter().filter(|c| matches!(c.act, Act::Buy(0))).count();
+        assert_eq!(g.buy(0), Err("HAND_FULL"), "the engine refuses the purchase");
+        assert_eq!(buys, 0, "a buy candidate for the third copy with a full 整备区");
+    }
+
+    #[test]
+    fn projection_not_on_elite() {
+        let Some((d, tabs, gains)) = load() else { return };
+        let projs: Vec<IId> = (0..d.items.len() as IId).filter(|&i| Game::equip_rejects_golden_target(&d.it(i).raw)).collect();
+        assert!(projs.len() >= 2, "博士投影 (normal + 进阶) in the data: {:?}", projs);
+        for &proj in &projs {
+            let mut g = prep(d);
+            let ns = normals(d, &g);
+            let normal = ns[0];
+            let elite = ns.iter().filter_map(|&c| d.ch(c).golden).find(|&e| d.ch(e).base != d.ch(normal).base).expect("an elite operator");
+            let nu = g.acquire_chess(normal, "test", false, true).expect("normal");
+            let eu = g.acquire_chess(elite, "test", false, true).expect("elite");
+            let iu = g.acquire_item(proj, "test", true, true, false, true).expect("博士投影");
+            let eq: Vec<(u32, u32)> = econ(&mut g, tabs, gains).into_iter().filter_map(|c| match c.act { Act::Equip(i, t) if i == iu => Some((i, t)), _ => None }).collect();
+            assert!(!eq.iter().any(|&(_, t)| t == eu), "{}: an equip candidate onto an elite", d.it(proj).id);
+            assert!(eq.iter().any(|&(_, t)| t == nu), "{}: no equip candidate onto the normal operator", d.it(proj).id);
+            assert!(g.equip(iu, eu).is_err(), "{}: the engine equips it onto an elite", d.it(proj).id);
+        }
+    }
+}
