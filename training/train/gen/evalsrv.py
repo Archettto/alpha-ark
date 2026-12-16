@@ -98,11 +98,18 @@ class Evaluator:
     def eval_many(self, reqs):
         """reqs: [(id, plans, seeds)] → replies in order (dicts with res / pos / v / err / ms / wall_ms). Requests for ids
         of an older generation are answered with {'error': 'stale'} without asking the server."""
+        return self.eval_recv(self.eval_send(reqs))
+
+    def eval_send(self, reqs):
+        """the sending half of eval_many (Mux sends to both evaluators before reading either)"""
         sent = []
         for sid, plans, seeds in reqs:
             if sid[0] != self.gen: sent.append(None); continue
             self._send({'op': 'eval', 'id': sid[1], 'plans': plans, 'seeds': [int(x) for x in seeds], **self.eval_extra})
             sent.append(sid)
+        return sent
+
+    def eval_recv(self, sent):
         out = []
         for sid in sent:
             if sid is None: out.append({'error': 'stale'}); continue
@@ -110,6 +117,20 @@ class Evaluator:
             if m.get('id') != sid[1]: raise Dead(f'reply out of order: {m.get("id")} for {sid[1]}')
             out.append(m)
         return out
+
+    def coop_states(self, n, seed0, net, pn=1.0, **kw):
+        """联合模拟 positions (a server started with ECON_MODE=mode_multi_abyss; src/serve.rs coop_states) → ([(id, state)], done)"""
+        if self.held + n > self.cap: raise RuntimeError(f'pool would exceed the cap: {self.held} + {n} > {self.cap}')
+        self._send(dict(op='coop_states', n=int(n), seed0=int(seed0), net=net, pn=pn, **kw))
+        out = []
+        t_end = time.time() + self.t_states
+        while True:
+            m = self._recv(max(1.0, t_end - time.time()))
+            if 'error' in m: raise RuntimeError(f'coop_states: {m["error"]}')
+            if m.get('done'):
+                self.held = int(m.get('pool', self.held + len(out)))
+                return [((self.gen, i), s) for i, s in out], m
+            out.append((m['id'], m['state']))
 
     def drop(self, ids):
         ids = [i[1] for i in ids if i[0] == self.gen]
@@ -121,3 +142,49 @@ class Evaluator:
     def info(self):
         self._send({'op': 'info'})
         return self._recv(60)
+
+
+class Mux:
+    """Two evaluators behind one interface (rl_gen --coop-frac, 2026-12-16): 's' the solo one (states), 'c' a co-op one (a
+    server with ECON_MODE=mode_multi_abyss: coop_states). Ids are (name, (gen, id)); eval_many sends every request to both
+    before reading either, so both run at once; restart() restarts both (the held-out states are rebuilt)."""
+    def __init__(self, evs):
+        self.evs = dict(evs)
+
+    def valid(self, sid):
+        return sid[1][0] == self.evs[sid[0]].gen
+
+    def held(self, name):
+        return self.evs[name].held
+
+    def states(self, *a, **kw):
+        got, done = self.evs['s'].states(*a, **kw)
+        return [(('s', i), s) for i, s in got], done
+
+    def coop_states(self, *a, **kw):
+        got, done = self.evs['c'].coop_states(*a, **kw)
+        return [(('c', i), s) for i, s in got], done
+
+    def eval_many(self, reqs):
+        sent = {}
+        for k, ev in self.evs.items():
+            sub = [(j, (sid[1], plans, seeds)) for j, (sid, plans, seeds) in enumerate(reqs) if sid[0] == k]
+            if sub: sent[k] = ([j for j, _ in sub], ev.eval_send([r for _, r in sub]))
+        out = [None] * len(reqs)
+        for k, (js, s) in sent.items():
+            for j, m in zip(js, self.evs[k].eval_recv(s)): out[j] = m
+        return out
+
+    def drop(self, ids):
+        for k, ev in self.evs.items():
+            sub = [i[1] for i in ids if i[0] == k]
+            if sub: ev.drop(sub)
+
+    def info(self):
+        return {k: ev.info() for k, ev in self.evs.items()}
+
+    def restart(self, why=''):
+        for ev in self.evs.values(): ev.restart(why)
+
+    def close(self):
+        for ev in self.evs.values(): ev.close()
