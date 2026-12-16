@@ -147,6 +147,10 @@ impl AttnNet {
         let ln = |n: &str| Ln { w: g(&format!("{}.weight", n)).1.clone(), b: g(&format!("{}.bias", n)).1.clone() };
         let u = |k: &str| spec[k].as_u64().unwrap_or_else(|| panic!("attn spec: no {}", k)) as usize;
         let (d, heads, nl) = (u("d"), u("heads"), u("layers"));
+        // ECON_CMD_CAND=1 offers T_CMD = 13: the candidate-type table must have that row (the attention nets carry 16 rows, the
+        // unused ones at their init: rl/widen_cmd.py sets row 13)
+        let nct = g("ctemb.weight").0[0];
+        if super::cands::cmd_cand() && nct <= super::cands::T_CMD as usize { panic!("{}: ECON_CMD_CAND=1 needs {} candidate-type rows (T_CMD = {}), the net has {}: widen it with rl/widen_cmd.py", path, super::cands::T_CMD + 1, super::cands::T_CMD, nct); }
         let mut offt = [[-1i32; TI]; NTYPE];
         for (t, row) in spec["off"].as_array().unwrap().iter().enumerate() { for (c, x) in row.as_array().unwrap().iter().enumerate() { offt[t][c] = x.as_i64().unwrap() as i32; } }
         let layers = (0..nl).map(|l| {

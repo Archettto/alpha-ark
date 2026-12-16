@@ -1,6 +1,7 @@
 //! bot.js sellWeakestHand and what it reads: context() (ownedBonds, fieldModel's flyTotal / armour, bondPlan with its
 //! per-seat focus memory `_botFocus` / `_botFocusId`, copyCounts), pieceValue (unitBase + bondValue), faKeeps.
-//! The env's seat: band_bonus (no band bonds, not the 杰西卡 seat: pagerKeeps / pagerSeat false), no advisor plan
+//! The env's seat: one of env::PORTED_BANDS (复奏 / 阿米娅 / 华法琳 / 小贾斯汀: none has band bonds — bands.json bondIds [] —, none
+//! is the 杰西卡 seat: pagerKeeps / pagerSeat false), no advisor plan
 //! (planProtected / planSells / planUnitWeight off), solo (no teammates). resolveTemp and freeHandSlot call it with the
 //! default options (keepPairs; the env never passes keepFresh / keepCarriers / handOnly / below).
 use crate::data::{BId, CId};
@@ -49,7 +50,7 @@ impl<'d> Game<'d> {
     /// bondPlan(m, ps, owned): cached per (round, shop level, owned counts, reservations, main) on the seat; the focus is
     /// remembered across rounds (`_botFocusId`, focusBond's commitment bonus)
     fn bond_plan(&mut self, owned: &Owned) -> (Option<BId>, Option<BId>) {
-        // main: planMain (no plan) ?? bandMain (band_bonus has no band bonds; not the 杰西卡 seat) = null
+        // main: planMain (no plan) ?? bandMain (no ported band has band bonds; not the 杰西卡 seat) = null
         let key = format!("{}|{}|{}||null", self.round, self.shop.level,
             owned.counts.iter().map(|(b, k)| format!("{}{}", self.d.bond(*b).id, crate::jsmath::num_to_string(*k))).collect::<Vec<_>>().join(","));
         if let Some((k, f, s)) = &self.bot_focus { if *k == key { return (*f, *s); } }

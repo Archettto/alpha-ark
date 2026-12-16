@@ -58,8 +58,10 @@ pub struct Cfg { pub greedy: bool, pub phi: f64, pub no_hunt: bool, pub hard_ban
     /// ECON_BAND (env_full.mjs: the strategy the seat takes at BAND_DRAFT, default band_bonus 复奏); only PORTED_BANDS run
     pub band: String }
 
-/// the strategies (bands) whose effects are ported (command, opening strategy, the band's own rules)
-pub const PORTED_BANDS: [&str; 1] = ["band_bonus"];
+/// the strategies (bands) whose effects are ported (command, opening strategy, the band's own rules): 复奏, 阿米娅 (battle
+/// side: sim/content/misc.rs act1autochess_band2_buff), 华法琳 (effects.rs prep_finish_char_bond_add_layer + the shop-level
+/// command upgrades of sync_command), 小贾斯汀 (crate::command use_command; a policy candidate with ECON_CMD_CAND=1)
+pub const PORTED_BANDS: [&str; 4] = ["band_bonus", "band_amiya", "band_takecare", "band_fund"];
 /// env_full.mjs ECON_BAND default
 pub const DEFAULT_BAND: &str = "band_bonus";
 
@@ -131,7 +133,8 @@ impl<'d> Game<'d> {
         g.bonds = g.compute_bonds();
         g
     }
-    /// syncCommand (band_bonus: one PASSIVE row, no upgrades)
+    /// bandCommands.js syncCommand: the opening band's first row, then the `next` upgrades whose unlock holds (华法琳:
+    /// band_skill_load_by_shop_lv 3 → aceffect_band_32, 5 → aceffect_band_33); monotonic, run on every recompute / spend
     pub fn sync_command(&mut self) {
         let d = self.d;
         let band = match self.band_id.as_ref().and_then(|b| d.rec("bands", b)) { Some(b) => b, None => { self.command = None; return; } };
@@ -143,10 +146,29 @@ impl<'d> Game<'d> {
             let eff = s["effectId"].as_str().unwrap().to_string();
             self.command = Some(Command { band_id: bid, current_effect_id: Some(eff.clone()), records: vec![CommandRecord { effect_id: eff, current_cost: crate::jsv::to_number(s.get("cost")), used: 0, round: self.round, ready_round: 0, total_used: 0 }], swapped: false });
         }
-        // next: null on 复奏 → no upgrade loop
+        for _ in 0..74 {
+            let s = match self.command_skill() { Some(s) => s, None => break };
+            // `!s?.next`: null / "" ends the chain
+            let next = match s.get("next").and_then(|x| x.as_str()).filter(|x| !x.is_empty()) { Some(x) => x, None => break };
+            if !self.command_unlocked(s) { break; }
+            let nx = match self.skill_row(next) { Some(x) => x, None => break };
+            let cur = s.get("effectId").and_then(|x| x.as_str()).unwrap_or("");
+            let round = self.round;
+            let c = self.command.as_mut().unwrap();
+            let old = c.records.iter().find(|r| r.effect_id == cur).cloned();
+            // activate(ps, next): the upgrade keeps an earlier record of that row (||=)
+            c.current_effect_id = Some(next.to_string());
+            if !c.records.iter().any(|r| r.effect_id == next) {
+                c.records.push(CommandRecord { effect_id: next.to_string(), current_cost: crate::jsv::to_number(nx.get("cost")), used: 0, round, ready_round: 0, total_used: 0 });
+            }
+            let st = c.records.iter_mut().find(|r| r.effect_id == next).unwrap();
+            if st.round != round { st.round = round; st.used = 0; }
+            // [ASSUMED] (remake) the upgrade keeps the uses already spent this round
+            if let Some(o) = old { if o.round == round { st.used = o.used; } }
+        }
     }
-    /// beginCommandPrep
-    pub(crate) fn begin_command_prep(&mut self) {
+    /// bandCommands.js beginCommandPrep: syncCommand, the per-round use counts reset, this round's marks kept
+    pub fn begin_command_prep(&mut self) {
         self.sync_command();
         let r = self.round;
         if let Some(c) = self.command.as_mut() { for st in c.records.iter_mut() { if st.round != r { st.round = r; st.used = 0; } } }
@@ -180,7 +202,7 @@ impl<'d> Game<'d> {
         let live: Vec<u32> = self.temp.iter().flatten().map(|p| p.uid).collect();
         self.temp_due.retain(|x| live.contains(&x.0));
         self.clear_unfrozen_shop();
-        self.funds = 0.0; // 复奏 keeps no funds
+        if !self.keeps_funds() { self.funds = 0.0; } // none of the ported bands keeps funds
         self.ready = true;
     }
     /// bot.js resolveTemp (the hunt is off: ps._botFaHunt = round)

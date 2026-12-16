@@ -13,6 +13,7 @@ pub mod player;
 pub mod bonds;
 pub mod board;
 pub mod effects;
+pub mod command;
 pub mod choices;
 pub mod bot;
 pub mod grid;
