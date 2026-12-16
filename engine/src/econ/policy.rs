@@ -43,6 +43,8 @@ impl Policy {
         let c1x = tr(get("c1x.w").unwrap(), vec![]);
         let c2 = tr(get("c2.w").unwrap(), get("c2.b").unwrap().1);
         let (et, ec, ei, ey) = (get("embT").unwrap(), get("embC").unwrap(), get("embI").unwrap(), get("embY").unwrap());
+        // ECON_CMD_CAND=1 offers T_CMD = 13: embT needs 14 rows (rl/widen_cmd.py)
+        if super::cands::cmd_cand() && et.0[0] <= super::cands::T_CMD as usize { panic!("{}: ECON_CMD_CAND=1 needs {} candidate-type rows (T_CMD = {}), the net has {}: widen it with rl/widen_cmd.py", path, super::cands::T_CMD + 1, super::cands::T_CMD, et.0[0]); }
         // policy.mjs loadPolicy: the dyn width the net reads must be the candidates' (48, or 92 with ECON_MORPHFEAT=1)
         let dyn_net = c1x.i as i64 - (et.0[1] + 2 * (ec.0[1] + v.cs) + ei.0[1] + v.is + ey.0[1]) as i64;
         if dyn_net != super::cands::dyn_w() as i64 {
