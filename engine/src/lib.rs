@@ -22,6 +22,7 @@ pub mod sim;
 pub mod botsell;
 pub mod env;
 pub mod coop;
+pub mod genobj;
 pub mod trace;
 pub mod econ;
 pub mod diy;

@@ -25,6 +25,13 @@
 //!       休整期结束时 traits add layers, some positional) before its battles, as the env does before every fight; the plan's
 //!       legality is still checked on the state itself, and `pos` is still prep_positional's. Without it the battles start
 //!       from the prep-end capture's layers (the evaluator before 2026-12-05).
+//!       "obj" (2026-12-16, crate::genobj): {"kind": "norm", "mu": […], …} values normal rounds with the normalised objective
+//!       (v then uses it; absent: the teacher objective above).
+//!   {"op":"coop_states","n","seed0","net"[,"pn":1,"greedy":false]} (2026-12-16; a server started with ECON_MODE=mode_multi_abyss
+//!       and its env): 联合模拟 matches, every alive seat of a normal round a position with probability pn; state as above + "coop"
+//!       {seat, band, actual: the round's outcome for the seat}. eval of such a position replays the seat's round with each plan
+//!       (crate::coop::replay_seat: own battle, then the 联防 planned again from the others' actual results; seed 0 = the match's own
+//!       seeds) and adds "cx": [[[LP lost after 联防, helper, enemies through the 联防, 联防 ran, leaker] × seed] × plan], "lp".
 //!   {"op":"drop","ids":[…]}   {"op":"info"}   {"op":"quit"}
 //! Results are deterministic per (state, plan, seed). The battles run on `threads` persistent workers (each with its
 //! own battle data, SH_SIMDATA); the pool holds at most `cap` states and refuses more (an OOM under WSL stops the whole
@@ -82,10 +89,21 @@ impl Pool {
     }
 }
 
-/// a prep-end state of the pool: the Game clone, its wave, the kind (None = normal, Some(hidden) = leader round)
-struct Entry { g: SendGame, wave: WaveJs, kind: Option<bool> }
+/// a prep-end state of the pool: the Game clone, its wave, the kind (None = normal, Some(hidden) = leader round); a co-op
+/// position (coop_states) also carries its seat and round context
+struct Entry { g: SendGame, wave: WaveJs, kind: Option<bool>, co: Option<CoopPos> }
 /// what a states job sends back for one captured state
 struct Captured { g: SendGame, wave: WaveJs, kind: Option<bool>, state: Value }
+
+/// a co-op position: the seat, its shared match state as its battle started, and the round (shared by the seats' positions)
+struct CoopPos { seat: usize, combat_sh: crate::coop::SharedSt, ctx: std::rc::Rc<CoopRound> }
+/// a captured co-op round (crate::coop::CapRound): the seats after their own battles, the holder of the shared state, the results
+struct CoopRound { post: Vec<SendGame>, holder: usize, results: Vec<Option<Value>> }
+/// what a coop_states job sends back for one captured round: the round and its kept seats (seat, prep-end copy, shared state at
+/// the battle, the reply's state)
+struct CoopCaptured { post: Vec<SendGame>, holder: usize, results: Vec<Option<Value>>, seats: Vec<(usize, SendGame, crate::coop::SharedSt, Value)> }
+// SAFETY: as SendGame — owned data only (the Games' Rc caches emptied by cap_clone / SendGame::of)
+unsafe impl Send for CoopCaptured {}
 
 struct Server { pool: Pool, shared: HashMap<String, &'static Shared>, states: HashMap<u64, Entry>, next_id: u64, cap: usize, teach: TeachCfg }
 
@@ -100,7 +118,9 @@ fn rss_mb() -> Option<f64> {
 impl Server {
     fn shared(&mut self, net: &str) -> &'static Shared {
         if let Some(s) = self.shared.get(net) { return s; }
-        let s: &'static Shared = Box::leak(Box::new(Shared::load(Some(net))));
+        // the process's mode (ECON_MODE: a co-op server plays coop_states)
+        let mode = std::env::var("ECON_MODE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "mode_single_20".into());
+        let s: &'static Shared = Box::leak(Box::new(Shared::load_mode(Some(net), &mode)));
         self.shared.insert(net.to_string(), s);
         s
     }
@@ -161,9 +181,137 @@ impl Server {
         for c in got {
             let id = self.next_id; self.next_id += 1;
             let _ = writeln!(out, "{}", json!({ "id": id, "state": c.state }));
-            self.states.insert(id, Entry { g: c.g, wave: c.wave, kind: c.kind });
+            self.states.insert(id, Entry { g: c.g, wave: c.wave, kind: c.kind, co: None });
         }
         json!({ "op": "states", "done": true, "n": k, "games": games, "next_seed": seed, "pool": self.states.len(), "ms": t0.elapsed().as_millis() as u64 })
+    }
+
+    /// coop_states: 联合模拟 matches (the process's ECON_MODE, a co-op mode) from seed0 on, every seat played by the net (and
+    /// ECON_COOP_NETS / ECON_COOP_BANDS, the layout tools ECON_GEN_RS … from the env, as sh_env's policy mode); every alive seat of
+    /// every normal round with operators on its board is a position with probability pn (a hash of seed, round and seat).
+    fn coop_states(&mut self, req: &Value, out: &mut impl Write) -> Value {
+        let t0 = std::time::Instant::now();
+        let n = req["n"].as_u64().unwrap_or(0) as usize;
+        let seed0 = match req["seed0"].as_u64() { Some(s) => s as u32, None => return err("coop_states", "seed0 missing".into()) };
+        let net = match req["net"].as_str() { Some(s) if !s.is_empty() => s.to_string(), _ => return err("coop_states", "net missing".into()) };
+        if self.states.len() + n > self.cap { return err("coop_states", format!("pool full: {} held + {} asked > cap {} (drop some first)", self.states.len(), n, self.cap)); }
+        let pn = req["pn"].as_f64().unwrap_or(1.0);
+        let sh = self.shared(&net);
+        if sh.d.is_solo() { return err("coop_states", format!("the server's mode is {} (start it with ECON_MODE=mode_multi_abyss and its env)", sh.d.mode_id)); }
+        let envb = |k: &str| std::env::var(k).map(|v| v == "1").unwrap_or(false);
+        let envn = |k: &str, d: f64| match std::env::var(k) { Ok(s) if !s.is_empty() => crate::jsv::str_to_number(&s), _ => d };
+        let gen = teach::GenCfg::from_env();
+        let cfg = Arc::new(Cfg { greedy: req["greedy"].as_bool().unwrap_or(false), phi: envn("ECON_PHI", 0.5), no_hunt: std::env::var("ECON_NOHUNT").map(|v| v != "0").unwrap_or(true),
+            hard_ban: 0.0, salt: req["salt"].as_f64().unwrap_or(0.0), trace: false, teach: None, teach_battles: false, real: true, real_scale: envn("ECON_REAL_SCALE", 10.0),
+            real_tb: ["linear", "inverse"].contains(&std::env::var("ECON_REAL_TB_MODE").unwrap_or_default().trim().to_lowercase().as_str()),
+            pick: if gen.is_none() { teach::PickCfg::from_env() } else { None }, gen, l14: envb("ECON_LINEUP14"), diy: envb("ECON_DIY"),
+            band: std::env::var("ECON_BAND").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| crate::env::DEFAULT_BAND.to_string()) });
+        if cfg.diy && sh.diy.is_none() { return err("coop_states", "ECON_DIY=1 without its 自选 data".into()); }
+        let mut got: Vec<CoopCaptured> = vec![];
+        let (mut seed, mut games, mut npos) = (seed0, 0usize, 0usize);
+        let max_games = 16 + n;
+        while npos < n && games < max_games {
+            let batch = self.pool.n.max(1);
+            let jobs: Vec<Box<dyn FnOnce() -> Vec<CoopCaptured> + Send>> = (0..batch).map(|i| {
+                let (cfg, s) = (cfg.clone(), seed + i as u32);
+                Box::new(move || {
+                    let mut caps: Vec<CoopCaptured> = vec![];
+                    let mut cb = |cr: crate::coop::CapRound<'static>| {
+                        let mut seats = vec![];
+                        for (i, p) in cr.prep.iter().enumerate() {
+                            let (g, sh) = match (p, &cr.combat_sh[i]) { (Some(g), Some(sh)) => (g, sh), _ => continue };
+                            if !g.board.v.iter().any(|x| x.1.kind == Kind::Chess) { continue; }
+                            if (crate::rng::derive_seed(s, &format!("cap:{}:{}", cr.round, i)) as f64 / 4294967296.0) >= pn { continue; }
+                            let wave = teach::normal_wave(g.d, &g.setup, g.round);
+                            let mut st = { let mut c = SendGame::of(g); teach::state_of(&mut c.0, &wave, false) };
+                            let o = st.as_object_mut().unwrap();
+                            o.insert("start".into(), teach::plan_out(&crate::fachain::board_plan(g)));
+                            o.insert("match".into(), json!({ "seed": s, "hardBan": false, "seat": i, "coop": true }));
+                            o.insert("coop".into(), json!({ "seat": i, "band": g.band_id, "actual": cr.actual[i].as_ref().map(|x| x.json()) }));
+                            seats.push((i, SendGame::of(g), sh.clone(), st));
+                        }
+                        if seats.is_empty() { return; }
+                        caps.push(CoopCaptured { post: cr.post.iter().map(SendGame::of).collect(), holder: cr.holder, results: cr.results.clone(), seats });
+                    };
+                    let _ = crate::coop::run_coop_cap(sh, &cfg, s, Some(&mut cb));
+                    caps
+                }) as Box<dyn FnOnce() -> Vec<CoopCaptured> + Send>
+            }).collect();
+            for r in self.pool.map(jobs) {
+                match r { Ok(c) => { npos += c.iter().map(|x| x.seats.len()).sum::<usize>(); got.extend(c) } Err(e) => return err("coop_states", format!("match failed: {}", e)) }
+            }
+            seed += batch as u32; games += batch;
+        }
+        let mut k = 0usize;
+        for c in got {
+            if k >= n { break; }
+            let ctx = std::rc::Rc::new(CoopRound { post: c.post, holder: c.holder, results: c.results });
+            for (seat, g, sh, state) in c.seats {
+                if k >= n { break; }
+                let id = self.next_id; self.next_id += 1;
+                let _ = writeln!(out, "{}", json!({ "id": id, "state": state }));
+                let wave = teach::normal_wave(g.0.d, &g.0.setup, g.0.round);
+                self.states.insert(id, Entry { g, wave, kind: None, co: Some(CoopPos { seat, combat_sh: sh, ctx: ctx.clone() }) });
+                k += 1;
+            }
+        }
+        json!({ "op": "coop_states", "done": true, "n": k, "games": games, "next_seed": seed, "pool": self.states.len(), "ms": t0.elapsed().as_millis() as u64 })
+    }
+
+    /// eval of a co-op position: every plan × seed replays the seat's round (crate::coop::replay_seat: the seat's prep end, its
+    /// own battle, the 联防 planned again with the others' actual results); seed 0 = the match's own battle seeds
+    fn eval_coop(&mut self, id: u64, plans: &[Value], seeds: &[u32], obj: &crate::genobj::ObjCfg, t0: std::time::Instant) -> Value {
+        let entry = self.states.get(&id).unwrap();
+        let co = entry.co.as_ref().unwrap();
+        let _view = crate::diy::ViewGuard::new();
+        if let Some(st) = entry.g.0.diy.as_ref() { crate::diy::restore_view(st); }
+        let mut base = SendGame(entry.g.0.clone());
+        let parsed: Vec<Result<Plan, String>> = plans.iter().map(|p| validate_plan(&mut base.0, p)).collect();
+        let pos: Vec<Option<f64>> = parsed.iter().map(|p| p.as_ref().ok().map(|pl| teach::prep_positional(&base.0, pl))).collect();
+        let (round, lp, lp_cap) = (base.0.round, base.0.lp, base.0.d.lp_cap_per_round() as f64);
+        type Out = ([f64; 5], crate::coop::SeatOut, f64);
+        let mut idx: Vec<(usize, usize)> = vec![];
+        let mut jobs: Vec<Box<dyn FnOnce() -> Out + Send>> = vec![];
+        for (pi, p) in parsed.iter().enumerate() {
+            let plan = match p { Ok(x) => x.clone(), Err(_) => continue };
+            for (si, &s) in seeds.iter().enumerate() {
+                let g = SendGame(crate::coop::cap_clone(&entry.g.0));
+                let post: Vec<SendGame> = co.ctx.post.iter().map(|x| SendGame(crate::coop::cap_clone(&x.0))).collect();
+                let job = CoopJob { g, post, sh: co.combat_sh.clone(), holder: co.ctx.holder, results: co.ctx.results.clone(), seat: co.seat, plan: plan.clone(), root: if s == 0 { None } else { Some(s) } };
+                idx.push((pi, si));
+                jobs.push(Box::new(move || {
+                    let job = job;
+                    let _view = crate::diy::ViewGuard::new();
+                    let sim = crate::env::sim_ctx();
+                    let tb = std::time::Instant::now();
+                    let post: Vec<Game<'static>> = job.post.into_iter().map(|x| x.0).collect();
+                    let (o, row, _) = crate::coop::replay_seat(job.g.0, job.sh, post, job.holder, &job.results, job.seat, &job.plan, job.root, &sim).unwrap_or_else(|e| panic!("{}", e));
+                    (row, o, tb.elapsed().as_secs_f64() * 1000.0)
+                }));
+            }
+        }
+        let results = self.pool.map(jobs);
+        let np = plans.len();
+        let mut res: Vec<Vec<Option<([f64; 5], crate::coop::SeatOut)>>> = vec![vec![None; seeds.len()]; np];
+        let mut ms: Vec<Vec<f64>> = vec![vec![0.0; seeds.len()]; np];
+        let mut errs: Vec<Option<String>> = parsed.iter().map(|p| p.as_ref().err().cloned()).collect();
+        for ((pi, si), r) in idx.into_iter().zip(results) {
+            match r { Ok((x, o, m)) => { res[pi][si] = Some((x, o)); ms[pi][si] = (m * 100.0).round() / 100.0; }
+                      Err(e) => { if errs[pi].is_none() { errs[pi] = Some(format!("battle failed: {}", e)); } } }
+        }
+        let (mut vs, mut res_out, mut cx_out) = (vec![], vec![], vec![]);
+        for pi in 0..np {
+            if errs[pi].is_some() { vs.push(Value::Null); res_out.push(Value::Null); cx_out.push(Value::Null); continue; }
+            let p = pos[pi].unwrap_or(0.0);
+            let rows: Vec<&([f64; 5], crate::coop::SeatOut)> = res[pi].iter().map(|x| x.as_ref().unwrap()).collect();
+            let v = rows.iter().map(|(r, o)| obj.value(round, r, p, lp, Some(o.loss), lp_cap, if o.helper { o.through } else { 0.0 })).sum::<f64>() / rows.len() as f64;
+            vs.push(teach::jn(v));
+            res_out.push(Value::Array(rows.iter().map(|(r, _)| Value::Array(r.iter().map(|x| teach::jn(*x)).collect())).collect()));
+            // per seed: [LP lost after the 联防, helper, enemies through the 联防 field, a 联防 ran, leaker]
+            cx_out.push(Value::Array(rows.iter().map(|(_, o)| json!([teach::jn(o.loss), o.helper as u8, teach::jn(o.through), o.unite as u8, o.leaker as u8])).collect()));
+        }
+        json!({ "op": "eval", "id": id, "res": res_out, "pos": pos.iter().map(|p| p.map(teach::jn).unwrap_or(Value::Null)).collect::<Vec<_>>(), "v": vs, "cx": cx_out,
+                "lp": teach::jn(lp), "err": errs, "ms": ms, "wall_ms": (t0.elapsed().as_secs_f64() * 1000.0).round() })
     }
 
     fn eval(&mut self, req: &Value) -> Value {
@@ -174,7 +322,9 @@ impl Server {
             _ => return json!({ "op": "eval", "id": id, "error": "seeds must be a non-empty list of u32" }),
         };
         let plans = match req["plans"].as_array() { Some(a) => a.clone(), None => return json!({ "op": "eval", "id": id, "error": "plans missing" }) };
-        let entry = match self.states.get(&id) { Some(e) => e, None => return json!({ "op": "eval", "id": id, "error": format!("unknown state {}", id) }) };
+        let obj = match crate::genobj::ObjCfg::from_req(req.get("obj"), self.teach.lam) { Ok(o) => o, Err(e) => return json!({ "op": "eval", "id": id, "error": e }) };
+        match self.states.get(&id) { None => return json!({ "op": "eval", "id": id, "error": format!("unknown state {}", id) }), Some(e) if e.co.is_some() => return self.eval_coop(id, &plans, &seeds, &obj, t0), _ => {} }
+        let entry = self.states.get(&id).unwrap();
         let prep = req["prepEnd"].as_bool().unwrap_or(false);
         // a game with a 自选 bring: its records come from the seat's data view, which lives on the thread that played it
         let _view = crate::diy::ViewGuard::new();
@@ -231,7 +381,8 @@ impl Server {
             if errs[pi].is_some() { vs.push(Value::Null); res_out.push(Value::Null); continue; }
             let rows: Vec<[f64; 5]> = res[pi].iter().map(|x| x.unwrap()).collect();
             let p = pos[pi].unwrap_or(0.0);
-            let v = if boss { rows.iter().fold(0.0, |a, r| a + r[0] + if r[1] != 0.0 { 0.2 * crate::jsmath::max(0.0, 1.0 - r[2] / 900.0) } else { 0.0 }) }
+            let v = if obj.norm && !boss { rows.iter().map(|r| obj.value(entry.g.0.round, r, p, entry.g.0.lp, None, entry.g.0.d.lp_cap_per_round() as f64, 0.0)).sum::<f64>() }
+                    else if boss { rows.iter().fold(0.0, |a, r| a + r[0] + if r[1] != 0.0 { 0.2 * crate::jsmath::max(0.0, 1.0 - r[2] / 900.0) } else { 0.0 }) }
                     else { rows.iter().fold(0.0, |a, r| a - r[0] + lam * (r[2] + r[4] + p) + 0.001 * r[3]) } / rows.len() as f64;
             vs.push(teach::jn(v));
             res_out.push(Value::Array(rows.iter().map(|r| Value::Array(r.iter().map(|x| teach::jn(*x)).collect())).collect()));
@@ -289,6 +440,7 @@ pub fn serve(threads: usize, cap: usize) {
         let op = req["op"].as_str().unwrap_or("").to_string();
         let reply = match op.as_str() {
             "states" => s.states(&req, &mut out),
+            "coop_states" => s.coop_states(&req, &mut out),
             "eval" => s.eval(&req),
             "drop" => {
                 let ids: Vec<u64> = req["ids"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).collect()).unwrap_or_default();
@@ -304,3 +456,8 @@ pub fn serve(threads: usize, cap: usize) {
         let _ = out.flush();
     }
 }
+
+/// one co-op replay job's inputs (crate::coop::replay_seat)
+struct CoopJob { g: SendGame, post: Vec<SendGame>, sh: crate::coop::SharedSt, holder: usize, results: Vec<Option<Value>>, seat: usize, plan: Plan, root: Option<u32> }
+// SAFETY: owned data only, the Games' Rc caches emptied (cap_clone)
+unsafe impl Send for CoopJob {}

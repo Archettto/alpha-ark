@@ -331,3 +331,57 @@ sh_env（stronghold-rs src/gen.rs）直接在对局线程里算 rl1_final 的站
   - **地形权重随机**（1–15 行标准差 0.5，第 0 行为零）：Rust 对 Python（serve_gen 的 process()，`export_gen_rs.py ref --feats`）300 个局面第一步 logit 最大差 2.5e-5（174,356 个合法项），打分器 3,696 个候选的头最大差 1.9e-6；sh_gen 对 serve_gen mode b 300/300、mode a 候选列表 300/300 相同（早先 15 个编号的一版有 1 个 mode b 不同：同一干员的两个副本特征相同，最优和次优只差 2.4e-7，浮点平局）。
   - **一小步训练**：`train_scorer_v4`（SCORER_INIT=sc_9.pt，第 9 轮的 3,000 个局面 1 轮）后数据里有的九种（四种特殊地板、气流、road / lowNoWalk / high）行 L2 ≈ 0.01，其余为 0；`gen_critic.py`（--init / --ref gen_9.pt，5 次迭代）第 1 次迭代 KL = 0（起点 = 参考），之后抽到的类型的行动了（~7e-4）。两者导出为 SHGENRS2 / SHSCORE2：新 sh_env 和 Python 一致（mode b 120/120、mode a 120/120，打分最大差 2.4e-6），main 的 sh_env 拒绝它们；serve_scorer.py 读带地形的打分器，目标值和 scorer_ref 相同。
   - 顺带发现（和这次改动无关）：同一个 gen_9.pt 在 Linux 服务器和 Mac 上导出的 `.genrs` 只有 `tab.log1p` 不同（numpy float32 log1p 在两个平台差最后一位），200 局里 295 / 17,690 次站位因此不同。
+
+# 联合模拟的站位训练：新目标 + 联合模拟局面（2026-12-16）
+
+从 placement-v0.1.0.pt 接着做阶段 2（`rl_gen.py`），目标换成按回合归一化的新目标，训练局面 70% 来自联合模拟（含联防），30% 来自单人。
+
+## 普通回合的新目标（`--obj norm`，引擎 `src/genobj.rs`）
+
+score = W_L · Lnorm − STEP · [本场计数漏怪 ≥ 1] − HPcost − γ · 联防漏过数
+
+- **层数按回合归一化**：Lnorm = min(CAP, 层数 / (2 · max(FLOOR, μ_r)))。层数和旧目标同一个量（战斗加层 + 临时层 + 站位休整期加层，即评估服务的 res[2] + res[4] + pos）；μ_r 是当前模型（econ-v0.3.0 + placement-v0.1.0）单人对局里第 r 回合这个量的均值，取 FLOOR 为下限（前几回合层数很小）。默认 W_L 2、CAP 1.5、FLOOR 2。
+- **漏怪台阶**：自己这一场有计数漏怪就减 STEP（默认 1）：联合模拟里会触发联防，单人里也丢了无漏。
+- **扣血代价，低血更贵**：HPcost = (ln(1+lp) − ln(1+max(0, lp−loss))) / (ln 19 − ln 18)，18 血扣 1 点正好为 1；lp − loss ≤ 0（出局）再加 ELIM（默认 20）。lp = 这一场开打时座位的生命。单人 loss = min(每回合上限, 计数漏怪)；联合模拟 loss = 联防之后座位实际扣的血（漏怪方为 min(上限, 联防后剩下的自己的漏怪)，联防没打时为自己的计数漏怪）。
+- **联防**：座位在这一回合是联防援助方时，减 γ × 联防战场漏过去的敌人数（所有漏怪方剩下的之和），默认 γ 0.25。
+- 领袖回合（R14 / R15）仍用原来的目标（`--leader-obj`）。`--obj old`（默认）是原来的 −扣血 + 0.5 × 层数，可对照。
+- 常数都可改：`--obj-wl --obj-cap --obj-floor --obj-step --obj-elim --obj-gamma`，μ 表 `--mu`。评估服务收到 eval 请求里的 `obj` 后用它算 v（不带 `obj` 时和以前逐位相同）。
+
+### μ_r 表（`mu_v0.3.0.json`，`mu_table.py`）
+
+单人 360 局（种子 990,000,000 起）的全部 4000 个普通回合局面：经济模型 econ-v0.3.0 贪心（自选由模型决定），每回合由 placement-v0.1.0（`ECON_GEN_RS`，模式 b）布置，真实战斗；每个局面用它实际打的布局、在休整期结束之后（prepEnd）打 2 个种子，取 战斗加层 + 临时层 + 站位加层 的均值。
+
+| 回合 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| μ_r | 0.07 | 0.71 | 2.12 | 6.00 | 11.8 | 18.4 | 30.8 | 45.9 | 65.0 | 85.3 | 104.1 | 116.5 | 133.8 |
+| 其中战斗加层 | 0.07 | 0.71 | 2.03 | 4.62 | 8.24 | 13.7 | 24.7 | 38.1 | 54.6 | 70.3 | 84.5 | 93.3 | 106.7 |
+
+R1–R3 的 μ 低于 FLOOR 2，按 2 算。重算：`python training/train/gen/mu_table.py --sh-env <sh_env> --net models/econ-v0.3.0 --out mu.json --positions 4000`（env.sh + 正式开关，约 1 分钟）。
+
+## 联合模拟局面
+
+- **采集**（`coop.rs` `run_coop_cap`）：联合模拟每个普通回合在联防之后回调一次，带上：每个座位休整期结束前（站位工具之后、`set_ready` 之前）的 Game 副本（持有当时的共享对局状态）、每个座位自己开打时的共享状态、四个座位打完自己的战斗后（规划联防之前）的副本和共享状态的持有者、每个座位的战斗结果和这一回合的实际结果（漏怪、是否无漏、联防后扣血、援助方 / 漏怪方、联防漏过数）。不开采集时对局不变（只多克隆）。
+- **重放**（`coop::replay_seat`）：在座位的副本上换成候选布局 → 休整期结束 → 换回开打时的共享状态 → 自己的战斗（种子 `n:<回合>:<座位>`，可换种子根）→ 用其他座位的实际结果和打完后的状态重新规划联防（`plan_unite`，援助方按 helperOrder）并打联防战场。`tests/coop_capture.rs`：一局联合模拟的每个座位每个普通回合用它自己的布局重放，自己的战斗结果（完整的 perPlayer）和联防结果与对局完全相同，且采集不改变对局。发布版上 200 个局面（15 局）也是 0 个不一致。
+- **评估服务**：`sh_env serve` 在 `ECON_MODE=mode_multi_abyss`（及其 SH_BOSSRULES、SH_ENEMY_BUFFS）下多一个 `coop_states` 操作：用经济模型打联合模拟（主网络 + `ECON_COOP_NETS` / `ECON_COOP_BANDS`、生成器 `ECON_GEN_RS` 等都按环境变量，和 sh_env policy 模式相同），每个普通回合每个还活着且场上有干员的座位按 `pn` 抽为一个局面；state 多 `coop: {seat, band, actual}`。对这种局面的 eval 走重放，种子 0 表示对局自己的种子，回复多 `cx`（每个种子：联防后扣血、是否援助方、联防漏过数、是否打了联防、是否漏怪方）。
+- **比例 70% 联合模拟**：目标就是联合模拟，局面里有联防和全队的相互作用；保留 30% 单人局面是因为联合模拟只采普通回合（R14 / R15 是配对的共享首领战，没法单座位重放），单人局面带领袖回合，同时防止忘掉单人的站位。联合模拟局面每个 2 个种子（对局自己的 + 1 个新的），单人 4 个。
+
+## 运行（第一段，2026-12-16）
+
+`rl_gen.py` 起两个评估进程（单人 6 线程、联合模拟 9 线程），经 `evalsrv.Mux` 同时发请求。每轮 B 64 = 45 个联合模拟局面 + 19 个单人局面，K 16，约 6–7 秒一轮。
+
+```bash
+# WSL；env.sh + 正式开关（work/coop/solo.sh 的那些）+ HSA_ENABLE_DXG_DETECTION=1
+python training/train/gen/rl_gen.py --sh-env engine/target/release/sh_env --net models/econ-v0.3.0 --init models/placement-v0.1.0.pt \
+  --out runs/gen/<名字> --resume 1 --tmp /dev/shm/rl_gen_<名字> --obj norm --mu training/train/gen/mu_v0.3.0.json \
+  --real 1 --gen 1 --diy 1 --prep-end 1 --pn 0.4 --hardban 0.3 --B 64 --K 16 --seeds 4 --threads 6 --cap 3000 --refill 512 \
+  --coop-frac 0.7 --coop-threads 9 --coop-cap 1500 --coop-refill 400 --coop-pn 0.5 --coop-seeds 2 \
+  --hold-mix 128 --hold-boss 32 --coop-hold 128 --hold-every 100 --hold-seeds 16 --coop-hold-seeds 4 \
+  --coop-eval-every 200 --coop-eval-games 100 --coop-eval-jobs 3 \
+  --save-every 50 --keep-every 0 --records 0 --max-eval-mb 9000 --max-rss-gb 8 --min-avail-gb 3 --nice 5 --memfrac 0.4 --max-hours 3.5
+```
+
+- **分段训练**（和经济模型轮流用 GPU）：同一个 `--out` 再开一次就从 `cur.pt` 接着跑（优化器、随机数、种子游标、优势尺度都接上）；KL 的参考模型始终是 `--init`（placement-v0.1.0），不随段重置：多段合起来就是一次连续的训练，β 的约束对整个训练有效，不会一段段地越走越远。每段用 `--max-hours` 限时，结束时存 `cur.pt` 并导出 `<out>/final.genrs`（`--export-final 1`）。下一段的联合模拟用新的经济模型时，在环境里设 `ECON_COOP_NETS=band_bonus=<导出>,…`（训练过的模型带指令候选时再加 `--coop-set ECON_CMD_CAND=1`），采集局面和定期评估都会用它们。
+- **定期联合模拟评估**（`coopeval.py`）：每段开始和每 `--coop-eval-every` 轮，把当前生成器导出到内存盘，用它打 `--coop-eval-games` 局联合模拟（固定种子 9,600,000 起，贪心，四个座位 econ-v0.3.0 或 ECON_COOP_NETS），在 `<out>/coop_stats.jsonl` 追加一行（kind "eval"，格式同 ppo_attn.py 的 coop_stats：首领胜率、隐藏核心到达 / 通关率、每个策略的 hcDmg / hcHp、每局联防次数、联防省下的血）。实时看：`python training/econ/full/attn/coop_watch.py runs/gen/<名字> --follow`。
+- **看进度**：`tail -3 runs/gen/<名字>/train.log`（每 10 轮一行：采样 − 生成器自己的布局，分 normal / leader / co-op）、`grep held-out runs/gen/<名字>/train.log | tail`（留出集：128 单人普通 + 32 领袖 + 128 联合模拟，贪心对生成器起点的布局）。停：`touch runs/gen/<名字>/STOP`（本轮结束存盘、导出后退出）。
+- **只往硬盘写**：`train.log`、`hist.jsonl`、`hold.jsonl`、`coop_stats.jsonl`、`progress.json`（每 10 轮）、`cur.pt`（每 50 轮覆盖）、`best.pt`、`final.genrs`。局面池在两个评估进程的内存里，评估用的检查点、.genrs 和对局输出都在 `/dev/shm`，用完即删；`--records 0` 不写训练记录。
+- **资源**（冒烟测试实测）：训练进程约 2 GB，GPU 峰值约 3 GiB；评估进程合计约 1.1 GB（单人池 ~1.4 MB / 局面、联合模拟 ~1.9 MB / 局面，按池上限最多约 4 + 3 GB）；定期评估 3 个线程约 2–3 分钟。

@@ -329,10 +329,13 @@ fn dp_flags(d: &Data, extra: &[(&str, Value)]) -> Value {
 }
 
 /// the seat's own normal field (Match._normalOpts + the live onBattleStart; seed n:<round>:<seat>)
-fn run_normal_seat(g: &mut Game, sim: &SimCtx, i: usize) -> Value {
+fn run_normal_seat(g: &mut Game, sim: &SimCtx, i: usize) -> Value { run_normal_seat_s(g, sim, i, None) }
+/// run_normal_seat with another battle seed root (crate::serve's co-op evaluation: derive_seed(root, n:<round>:<seat>); None =
+/// the match's own)
+fn run_normal_seat_s(g: &mut Game, sim: &SimCtx, i: usize, root: Option<u32>) -> Value {
     let wave = crate::teach::normal_wave(g.d, &g.setup, g.round);
     let mut spec = crate::teach::live_normal_opts(g, &sim.seat, &wave);
-    let seed = derive_seed(g.seed, &format!("n:{}:{}", g.round, i));
+    let seed = derive_seed(root.unwrap_or(g.seed), &format!("n:{}:{}", g.round, i));
     spec["seed"] = json!(seed);
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "n:ai_0");
     let (cap, mut t) = (cap_ticks(), 0usize);
@@ -344,7 +347,8 @@ fn run_normal_seat(g: &mut Game, sim: &SimCtx, i: usize) -> Value {
 }
 
 /// startUnite → the 联防 field (uniteBattleOpts, _uniteOpts) run to its end; the field's result
-fn run_unite(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<Value>]) -> Value {
+fn run_unite(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<Value>]) -> Value { run_unite_s(c, sim, plan, results, None) }
+fn run_unite_s(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<Value>], root: Option<u32>) -> Value {
     let d = c.seats[0].d;
     let round = c.seats[0].round;
     let limit = crate::teach::normal_wave(d, &c.seats[0].setup, round);
@@ -378,7 +382,7 @@ fn run_unite(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<Val
         input.as_object_mut().unwrap().insert("contentInfo".into(), ci);
         players.push(input);
     }
-    let seed = derive_seed(c.seats[0].seed, &format!("u:{}", round));
+    let seed = derive_seed(root.unwrap_or(c.seats[0].seed), &format!("u:{}", round));
     let spec = json!({
         "seed": seed, "kind": "unite", "modeId": d.mode_id, "round": round, "stageId": c.seats[0].stage_id, "rect": { "r0": 9, "r1": 12, "c0": 0, "c1": 20 },
         "timeLimit": jn(limit.time_limit), "players": players, "spawns": crate::teach::sanitize_spawns(d, spawns, None), "routes": routes, "sharedBoss": null,
@@ -639,8 +643,11 @@ fn prep_finish(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, r: i64) {
 /// Each seat decides with its band's net (ECON_COOP_NETS) and sees its teammates as of the last snapshot (crate::econ::team):
 /// the match start (after BAND_DRAFT), every round's start (after onRoundStart + recompute) and end (after SETTLE / a boss
 /// round). The round-start snapshot follows the previous round-end one before any decision, so it is the one the seats read.
+pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> { run_coop_cap(sh, cfg, seed, None) }
+/// run_coop with the placement generator's capture (crate::serve coop_states): one CapRound per normal round after its 联防.
+/// The capture only clones; the match is the same with or without it.
 #[allow(unused_assignments)]
-pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
+pub fn run_coop_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<CapFn<'_, 'd>>) -> Vec<GameOut> {
     let d = &sh.d;
     let _view = crate::diy::ViewGuard::new();
     let _blend = crate::teach::BlendGuard::new(seed);
@@ -783,8 +790,12 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
         if prep_seq_on() { prep_seq.push(json!([r, seq.iter().map(|i| char::from(b'0' + *i as u8)).collect::<String>()])); }
         for &i in &alive { c.take(i); prep_finish(&mut c.seats[i], sh, cfg, &mut runs[i], r); }
         if r == d.boss_round() { for &i in &alive { runs[i].fa_lp = Some(c.seats[i].lp); } }
+        // the capture (normal rounds): every seat just before its prep end, with the shared match state as it holds it then
+        let cap_on = capture.is_some() && !boss_round;
+        let mut cap_prep: Vec<Option<Game<'d>>> = (0..SEATS).map(|_| None).collect();
         for &i in &alive {
             let g = c.take(i);
+            if cap_on { cap_prep[i] = Some(cap_clone(g)); }
             let _ = g.set_ready(true);
             g.resolve_stash();
             let mut ev = Ev { round: Some(r), ..Default::default() };
@@ -819,11 +830,17 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
         // ---- COMBAT: each seat's own field
         c.set_all(|g| g.phase = Phase::Combat);
         let mut results: Vec<Option<Value>> = vec![None; SEATS];
-        for &i in &alive { c.take(i); results[i] = Some(run_normal_seat(&mut c.seats[i], &sim, i)); }
+        let mut cap_sh: Vec<Option<SharedSt>> = vec![None; SEATS];
+        for &i in &alive { c.take(i); if cap_on { cap_sh[i] = Some(SharedSt::of(&c.seats[i])); } results[i] = Some(run_normal_seat(&mut c.seats[i], &sim, i)); }
+        let cap_post: Option<(Vec<Game<'d>>, usize)> = if cap_on { Some((c.seats.iter().map(cap_clone).collect(), c.holder)) } else { None };
         // ---- 联防
         let plan = plan_unite(&c, &results);
         let unite = plan.as_ref().map(|p| { c.set_all(|g| g.phase = Phase::Combat); run_unite(&mut c, &sim, p, &results) });
         let surv = match (&plan, &unite) { (Some(p), Some(u)) if !u.is_null() => Some(unite_survivors(p, u)), _ => None };
+        if let (Some(cb), Some((post, holder))) = (capture.as_mut(), cap_post) {
+            let o = unite_outcome(d, &results, plan.as_ref(), surv.as_ref());
+            cb(CapRound { round: r, seed, prep: cap_prep, combat_sh: cap_sh, post, holder, results: results.clone(), alive: alive.clone(), actual: o });
+        }
         if let (Some(p), Some(u)) = (&plan, &unite) {
             for &i in &alive { runs[i].unite.push(json!({ "r": r, "helpers": p.helpers, "leakers": p.leakers, "sent": p.leaked.len(),
                 "through": surv.map(|s| p.leakers.iter().map(|&k| s[k]).sum::<f64>()), "helper": p.helpers.contains(&i), "leaker": p.leakers.contains(&i),
@@ -880,4 +897,116 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
             diy, branches: None, detail: vec![] });
     }
     outs
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the placement generator's co-op positions (stage 2, crate::serve coop_states / eval): the capture of a match's normal rounds
+// and the replay of one seat's round with another layout
+
+/// the match state the seats share (swap_shared's fields), as one seat holds it at a moment
+#[derive(Clone)]
+pub struct SharedSt { rng_shop: Rng, rng_waves: Rng, rng_draft: Rng, rng_bots: Rng, rng_meta: Rng, pool: crate::pool::SharedPool, item_debt: crate::pool::ItemDebt, uid_seq: u32 }
+impl SharedSt {
+    pub fn of(g: &Game) -> SharedSt {
+        SharedSt { rng_shop: g.rng_shop.clone(), rng_waves: g.rng_waves.clone(), rng_draft: g.rng_draft.clone(), rng_bots: g.rng_bots.clone(), rng_meta: g.rng_meta.clone(),
+            pool: g.pool.clone(), item_debt: g.item_debt.clone(), uid_seq: g.uid_seq }
+    }
+    pub fn put(self, g: &mut Game) {
+        g.rng_shop = self.rng_shop; g.rng_waves = self.rng_waves; g.rng_draft = self.rng_draft; g.rng_bots = self.rng_bots; g.rng_meta = self.rng_meta;
+        g.pool = self.pool; g.item_debt = self.item_debt; g.uid_seq = self.uid_seq;
+    }
+}
+
+/// a Game copy that shares nothing (the bot's field-model cache, an Rc, emptied)
+pub fn cap_clone<'d>(g: &Game<'d>) -> Game<'d> { let mut c = g.clone(); *c.fm_cache.get_mut() = None; c }
+
+/// one seat's outcome of a normal round of the co-op match: its own counted leaks, whether its own battle was perfect, the LP it
+/// loses (min(cap, its survivors of a 联防 that ran when it leaked, else its own counted leaks)), and its part in the 联防
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SeatOut { pub counted: f64, pub perfect: bool, pub loss: f64, pub unite: bool, pub helper: bool, pub leaker: bool,
+    /// the enemies that got through the 联防 field (Σ over the leakers of their survivors; 0 without a 联防)
+    pub through: f64, pub helpers: Vec<usize>, pub leakers: Vec<usize> }
+impl SeatOut {
+    pub fn json(&self) -> Value {
+        json!({ "counted": jn(self.counted), "perfect": self.perfect, "loss": jn(self.loss), "unite": self.unite, "helper": self.helper, "leaker": self.leaker,
+            "through": jn(self.through), "helpers": self.helpers, "leakers": self.leakers })
+    }
+}
+fn counted_leaks(pp: &Value) -> f64 {
+    pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.iter().filter(|l| l.is_object() && l.get("counted") != Some(&json!(false))).count()).unwrap_or(0) as f64
+}
+fn seat_out(d: &Data, results: &[Option<Value>], plan: Option<&UnitePlan>, surv: Option<&[f64; SEATS]>, i: usize) -> SeatOut {
+    let pp = results[i].clone().unwrap_or_else(crate::teach::empty_per_player);
+    let counted = counted_leaks(&pp);
+    let cap = d.lp_cap_per_round() as f64;
+    let leaker = plan.map(|p| p.leakers.contains(&i)).unwrap_or(false);
+    let ls = match (plan, surv) { (Some(_), Some(s)) if leaker => Some(s[i]), _ => None };
+    SeatOut { counted, perfect: pp.get("perfect") != Some(&json!(false)) && counted == 0.0, loss: crate::jsmath::min(cap, ls.unwrap_or(counted)),
+        unite: plan.is_some(), helper: plan.map(|p| p.helpers.contains(&i)).unwrap_or(false), leaker,
+        through: match (plan, surv) { (Some(p), Some(s)) => p.leakers.iter().map(|&k| s[k]).sum(), _ => 0.0 },
+        helpers: plan.map(|p| p.helpers.clone()).unwrap_or_default(), leakers: plan.map(|p| p.leakers.clone()).unwrap_or_default() }
+}
+fn unite_outcome(d: &Data, results: &[Option<Value>], plan: Option<&UnitePlan>, surv: Option<&[f64; SEATS]>) -> Vec<Option<SeatOut>> {
+    (0..SEATS).map(|i| results[i].as_ref().map(|_| seat_out(d, results, plan, surv, i))).collect()
+}
+
+/// one normal round of a co-op match as captured (run_coop_cap)
+pub struct CapRound<'d> {
+    pub round: i64, pub seed: u32,
+    /// every alive seat just before its prep end (after its layout tools), holding the shared match state as it did then
+    pub prep: Vec<Option<Game<'d>>>,
+    /// every alive seat's shared match state when its own battle started
+    pub combat_sh: Vec<Option<SharedSt>>,
+    /// the four seats after their own battles, before the 联防 is planned, and the seat holding the shared state then
+    pub post: Vec<Game<'d>>, pub holder: usize,
+    /// every seat's own battle result (perPlayer) and the round's outcome per seat
+    pub results: Vec<Option<Value>>, pub alive: Vec<usize>, pub actual: Vec<Option<SeatOut>>,
+}
+pub type CapFn<'a, 'd> = &'a mut dyn FnMut(CapRound<'d>);
+
+/// eval_normal's result row of a battle: [LP lost (Σ lpr of the counted leaks, at most the round cap), counted leaks, battle
+/// layer gains, kills, temporary layers]
+pub fn res_row(d: &Data, pp: &Value) -> [f64; 5] {
+    let sum_obj = |v: Option<&Value>| v.and_then(|x| x.as_object()).map(|o| o.values().fold(0.0, |a, x| a + x.as_f64().filter(|y| !y.is_nan()).unwrap_or(0.0))).unwrap_or(0.0);
+    let lk: Vec<&Value> = pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.iter().filter(|l| l.is_object() && l.get("counted") != Some(&json!(false))).collect()).unwrap_or_default();
+    let lp = lk.iter().fold(0.0, |a, l| a + l.get("lpr").and_then(|x| x.as_f64()).filter(|x| x.is_finite()).unwrap_or(1.0));
+    [crate::jsmath::min(d.lp_cap_per_round() as f64, lp), lk.len() as f64, sum_obj(pp.get("layerGains")), pp.get("killed").and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(0.0), sum_obj(pp.get("tempLayerGains"))]
+}
+
+fn seat_view(g: &Game) -> crate::diy::View { g.diy.as_ref().map(|st| crate::diy::view_of(st)).unwrap_or_default() }
+
+/// one seat's round of a captured co-op match played again with `plan` as its layout: the plan applied to the seat's prep-end
+/// copy, the seat's prep end, its own battle (the shared match state as its battle started; seed root `root`, None = the
+/// match's), then the 联防 planned again from the other seats' actual results and run with the seats as they were after their
+/// battles (this seat's replaced). With the seat's own layout this is the match's round (tests/coop_capture.rs). The caller
+/// owns the 自选 view guard (the view is set here). → (the seat's outcome, its battle's result row, its perPlayer result)
+#[allow(clippy::too_many_arguments)]
+pub fn replay_seat<'d>(mut g: Game<'d>, combat_sh: SharedSt, mut post: Vec<Game<'d>>, holder: usize, results: &[Option<Value>], seat: usize,
+                       plan: &crate::teach::Plan, root: Option<u32>, sim: &SimCtx) -> Result<(SeatOut, [f64; 5], Value), String> {
+    let d = g.d;
+    let _blend = crate::teach::BlendGuard::new(g.seed);
+    crate::diy::put_view(seat_view(&g));
+    if !crate::teach::apply_plan(&mut g, &crate::teach::plan_out(plan), 8) { return Err("the plan did not apply".into()); }
+    let r = g.round;
+    let _ = g.set_ready(true);
+    g.resolve_stash();
+    let mut ev = Ev { round: Some(r), ..Default::default() };
+    g.dispatch(Hook::PrepEnd, &mut ev);
+    g.ps_end_prep();
+    g.phase = Phase::Combat;
+    combat_sh.put(&mut g);
+    let pp = run_normal_seat_s(&mut g, sim, seat, root);
+    let row = res_row(d, &pp);
+    // the 联防 from the seats after their battles: this seat's shared fields as the match had them there
+    SharedSt::of(&post[seat]).put(&mut g);
+    post[seat] = g;
+    let mut res: Vec<Option<Value>> = results.to_vec();
+    res[seat] = Some(pp.clone());
+    let views: Vec<crate::diy::View> = (0..SEATS).map(|j| if j == holder { vec![] } else { seat_view(&post[j]) }).collect();
+    crate::diy::put_view(seat_view(&post[holder]));
+    let mut c = Coop { seats: post, holder, views, view_at: holder };
+    let up = plan_unite(&c, &res);
+    let unite = up.as_ref().map(|p| run_unite_s(&mut c, sim, p, &res, root));
+    let surv = match (&up, &unite) { (Some(p), Some(u)) if !u.is_null() => Some(unite_survivors(p, u)), _ => None };
+    Ok((seat_out(d, &res, up.as_ref(), surv.as_ref(), seat), row, pp))
 }
