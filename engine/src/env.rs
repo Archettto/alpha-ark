@@ -18,8 +18,10 @@ pub struct Shared { pub d: Data, pub tabs: Tabs, pub score: Score, pub gains: Ga
     /// ECON_DIY=1: the 选择自编 candidate table and the composed 自选 records of this data version (crate::diy)
     pub diy: Option<&'static crate::diy::DiyTable> }
 impl Shared {
-    pub fn load(net: Option<&str>) -> Shared {
-        let mut d = Data::load(&crate::data::version_dir(), "mode_single_20");
+    pub fn load(net: Option<&str>) -> Shared { Shared::load_mode(net, "mode_single_20") }
+    /// the shared tables for a mode (联合模拟: ECON_MODE=mode_multi_abyss, crate::coop)
+    pub fn load_mode(net: Option<&str>, mode: &str) -> Shared {
+        let mut d = Data::load(&crate::data::version_dir(), mode);
         // ECON_DIY=1: the table lives for the process (the seat's data view hands out 'static records)
         let diy = if std::env::var("ECON_DIY").map(|v| v == "1").unwrap_or(false) { Some(&*Box::leak(Box::new(crate::diy::DiyTable::load(&mut d)))) } else { None };
         let tabs = Tabs::load(&d);
@@ -144,7 +146,7 @@ impl<'d> Game<'d> {
         // next: null on 复奏 → no upgrade loop
     }
     /// beginCommandPrep
-    fn begin_command_prep(&mut self) {
+    pub(crate) fn begin_command_prep(&mut self) {
         self.sync_command();
         let r = self.round;
         if let Some(c) = self.command.as_mut() { for st in c.records.iter_mut() { if st.round != r { st.round = r; st.used = 0; } } }
@@ -152,7 +154,7 @@ impl<'d> Game<'d> {
         self.command_marks.retain(|m| crate::jsv::truthy(m.get("persistent")) || m.get("round").and_then(|x| x.as_i64()) == Some(r2));
     }
     /// PlayerState.startRound(r)
-    fn ps_start_round(&mut self, r: i64) {
+    pub(crate) fn ps_start_round(&mut self, r: i64) {
         self.rc = Default::default();
         if r > 1 { self.shop.upgrade_price = crate::jsmath::max(0.0, self.shop.upgrade_price - 1.0); }
         let mut ev = Ev { round: Some(r), income: self.d.income(r), pending: self.pending_funds, ..Default::default() };
@@ -169,7 +171,7 @@ impl<'d> Game<'d> {
         self.recompute();
     }
     /// PlayerState.endPrep
-    fn ps_end_prep(&mut self) {
+    pub(crate) fn ps_end_prep(&mut self) {
         self.resolve_stash();
         // 0.4.1 round.js lapseOffers: a queued offer not picked by its due prep lapses
         let pe = self.preps_ended;
@@ -182,7 +184,7 @@ impl<'d> Game<'d> {
         self.ready = true;
     }
     /// bot.js resolveTemp (the hunt is off: ps._botFaHunt = round)
-    fn bot_resolve_temp(&mut self) {
+    pub(crate) fn bot_resolve_temp(&mut self) {
         for uid in self.temp_pieces() {
             if !self.temp_pieces().contains(&uid) { continue; }
             let kind = match self.piece(uid) { Some(p) => p.kind, None => continue };
@@ -246,7 +248,7 @@ impl<'d> Game<'d> {
 pub type CaptureFn<'a, 'd> = &'a mut dyn FnMut(&Game<'d>, &crate::teach::WaveJs, Option<bool>, Option<f64>);
 /// SH_NO_AUTOSELL=1 (2026-12-13): no automatic sale of the weakest 整备区 piece at the prep end when the 整备区 is full (the
 /// real game keeps it full); off = env_full's rule
-fn no_autosell() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_NO_AUTOSELL").map(|v| v == "1").unwrap_or(false)) }
+pub(crate) fn no_autosell() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_NO_AUTOSELL").map(|v| v == "1").unwrap_or(false)) }
 pub fn run_game(sh: &Shared, cfg: &Cfg, seed: u32, replay: Option<&Replay>) -> GameOut { run_game_cap(sh, cfg, seed, replay, None) }
 /// run_game with a state capture (the teacher must be on: cfg.teach; its pn / boss_low_lp drive the sampling)
 pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Replay>, mut capture: Option<CaptureFn<'_, 'd>>) -> GameOut {
@@ -921,10 +923,10 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     GameOut { seed, hard_ban, rounds: g.round, scores, err, bounty: g.econ_bounty, steps, trace: tr, obs_dim, pdata, lp_track, teach, fin: fin_json, score_cut, real: real_json, r_real, diy, band: g.band_id.clone().unwrap_or_default(), branches, detail: det }
 }
 
-fn enemies_now(g: &Game) -> f64 { match (&g.wave, &g.boss_wave) { (Some(w), _) => w.enemies(), (None, Some(b)) => b.enemies(), _ => 0.0 } }
+pub(crate) fn enemies_now(g: &Game) -> f64 { match (&g.wave, &g.boss_wave) { (Some(w), _) => w.enemies(), (None, Some(b)) => b.enemies(), _ => 0.0 } }
 
 #[allow(clippy::too_many_arguments)]
-fn decide(g: &mut Game, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::cands::Ctx, phase: &str, cands: &[Cand], ec: &mut EncCache, st: &St, last: Option<&ScoreOut>, bans_on: bool, diy_obs: bool, bring: Option<&crate::diy::BringSt>, obs_dim: usize,
+pub(crate) fn decide(g: &mut Game, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::cands::Ctx, phase: &str, cands: &[Cand], ec: &mut EncCache, st: &St, last: Option<&ScoreOut>, bans_on: bool, diy_obs: bool, bring: Option<&crate::diy::BringSt>, obs_dim: usize,
           fwd: &mut Fwd, rs: &mut DoubleLcg, steps: &mut Vec<Step>, phi: f64, tr: &mut Vec<String>, dec_n: &mut usize, replay: Option<&Replay>) -> usize {
     let base = g.obs_base_size(); let ext = Game::extra_size(&sh.tabs);
     let mut obs = vec![0f32; obs_dim];

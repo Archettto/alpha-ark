@@ -20,6 +20,7 @@ pub mod detmath;
 pub mod sim;
 pub mod botsell;
 pub mod env;
+pub mod coop;
 pub mod trace;
 pub mod econ;
 pub mod diy;

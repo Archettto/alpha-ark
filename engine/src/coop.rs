@@ -1,0 +1,725 @@
+//! 联合模拟 — the 4-seat co-op match (mode_multi_*, built for 终极模拟 mode_multi_abyss), every seat played by the policy.
+//!
+//! A port of the remake's co-op path at the pinned 0.4.1 (server/match/Match.js, match/phases.js, match/spDraft.js,
+//! match/combat.js, unite.js + match/unitePhase.js, match/settle.js, finalAssault.js + match/bossRounds.js, waves.js
+//! buildUniteWave / buildBossWave), on top of the solo engine (crate::env) and its rule fixes, which apply per seat as
+//! they do solo (SH_DEV_FIXES, SH_REAL_FIXES, SH_LIVE_LAYERS, SH_ITEM_ROW, SH_OVERFLOW_STAY, SH_OFFER_LOCK, SH_NO_AUTOSELL,
+//! ECON_OFFER_WAIT, the candidate fixes …).
+//!
+//! Each seat is its own `Game` (the player state and every economy rule of the solo port, unchanged). The match state the
+//! seats share in the remake — the shop / waves / draft / bots / meta RNG streams, the chess pool, the item pool and the uid
+//! sequence — lives in exactly one of them at a time and is handed to the seat that acts (`Coop::take`), so the seats draw
+//! on one stream in the remake's order (seat order, as its bots play). The 自选 data view (crate::diy, thread-local) moves
+//! with it.
+//!
+//! The match: INFO_CHECK (co-op: no core-group choice; the bans are the mode's) → BAND_DRAFT (order shuffled on the draft
+//! stream; one skip per seat; no duplicates) → CUSTOM_CHECK (ECON_DIY) → rounds: ROUND_START (every seat's startRound, then
+//! every seat's onRoundStart, then recompute) → SP_DRAFT (the mode's 6 cards, order shuffled, a taken card is gone) → PREP
+//! (every seat's prep start, then each seat's policy steps and layout in seat order, then every seat's prep end) → COMBAT
+//! (each seat's own field, seed n:<round>:<seat>) → 联防 (helpers fight the leakers' counted leaks) → SETTLE; R14 / R15:
+//! the boss fields of the round's pairs share one leader pool and the team LP, then the Hidden Core when eligible.
+use crate::data::Data;
+use crate::econ::cands::{Act, Cand, EnumExtra};
+use crate::econ::encode::{EncCache, St};
+use crate::econ::policy::Fwd;
+use crate::econ::score::ScoreOut;
+use crate::env::{decide, enemies_now, no_autosell, Cfg, GameOut, Shared, Step, PORTED_BANDS};
+use crate::ev::{Ev, Hook};
+use crate::game::*;
+use crate::rng::{derive_seed, DoubleLcg, Rng};
+use crate::teach::{jn, SimCtx};
+use serde_json::{json, Map, Value};
+use std::rc::Rc;
+
+pub const SEATS: usize = 4;
+
+fn pid(i: usize) -> String { format!("ai_{}", i) }
+fn seat_of(pid: &str) -> Option<usize> { pid.strip_prefix("ai_").and_then(|x| x.parse().ok()).filter(|&i: &usize| i < SEATS) }
+
+/// the match state the seats share (the remake's Match: rngShop / rngWaves / rngDraft / rngBots / rngMeta, the SharedPool,
+/// the SharedItemPool, the uid sequence)
+fn swap_shared(a: &mut Game, b: &mut Game) {
+    use std::mem::swap;
+    swap(&mut a.rng_shop, &mut b.rng_shop); swap(&mut a.rng_waves, &mut b.rng_waves); swap(&mut a.rng_draft, &mut b.rng_draft);
+    swap(&mut a.rng_bots, &mut b.rng_bots); swap(&mut a.rng_meta, &mut b.rng_meta);
+    swap(&mut a.pool, &mut b.pool); swap(&mut a.item_debt, &mut b.item_debt); swap(&mut a.uid_seq, &mut b.uid_seq);
+}
+fn two_mut<T>(v: &mut [T], i: usize, j: usize) -> (&mut T, &mut T) {
+    assert!(i != j);
+    if i < j { let (a, b) = v.split_at_mut(j); (&mut a[i], &mut b[0]) } else { let (a, b) = v.split_at_mut(i); (&mut b[0], &mut a[j]) }
+}
+
+/// the four seats and who holds the shared match state
+pub struct Coop<'d> { pub seats: Vec<Game<'d>>, holder: usize, views: Vec<crate::diy::View>, view_at: usize }
+impl<'d> Coop<'d> {
+    /// new Match(opts) with four bot seats: the same seed gives every seat the same setup (stage, factions, leaders, bans,
+    /// pool); one copy of the shared state is kept (seat 0's)
+    pub fn new(d: &'d Data, seed: u32) -> Coop<'d> {
+        assert!(!d.is_solo(), "crate::coop needs a co-op mode (mode_multi_*), not {}", d.mode_id);
+        let g0 = Game::new(d, seed);
+        let mut seats = vec![g0];
+        for _ in 1..SEATS { seats.push(seats[0].clone()); }
+        Coop { seats, holder: 0, views: (0..SEATS).map(|_| vec![]).collect(), view_at: 0 }
+    }
+    /// hand the shared match state (and the 自选 view) to seat i
+    pub fn take(&mut self, i: usize) -> &mut Game<'d> {
+        if self.holder != i { let (a, b) = two_mut(&mut self.seats, self.holder, i); swap_shared(a, b); self.holder = i; }
+        if self.view_at != i { self.views[self.view_at] = crate::diy::take_view(); crate::diy::put_view(std::mem::take(&mut self.views[i])); self.view_at = i; }
+        &mut self.seats[i]
+    }
+    pub fn alive(&self) -> Vec<usize> { (0..SEATS).filter(|&i| self.seats[i].alive).collect() }
+    fn set_all(&mut self, f: impl Fn(&mut Game<'d>)) { for g in self.seats.iter_mut() { f(g); } }
+}
+
+/// one seat's policy state (env.rs run_game_cap's locals)
+struct SeatRun { ec: EncCache, fwd: Fwd, rs: DoubleLcg, steps: Vec<Step>, st: St, last: Option<ScoreOut>, phi: f64, tr: Vec<String>, dec_n: usize,
+    scores: Vec<(i64, f64, f64, f64, f64)>, lp_real: Vec<Vec<Value>>, fa_lp: Option<f64>, hand_full: Vec<i64>, auto_sold: Vec<i64>, diy_out: Option<(Vec<Value>, Vec<usize>)>, unite: Vec<Value> }
+
+/// the battle cap of a server-run field (fields.js HARD_CAP_SECONDS)
+fn cap_ticks() -> usize { (3700.0 / crate::sim::TICK).ceil() as usize }
+
+/// ECON_COOP_BANDS=<band>,<band>,<band>,<band>: the strategy each seat (0–3) asks for at BAND_DRAFT (taken when still free
+/// on its turn); unset or a taken band: a free ported band drawn on the bots stream (bot.js botPickBand's stream)
+fn coop_bands() -> &'static Option<Vec<String>> {
+    static C: std::sync::OnceLock<Option<Vec<String>>> = std::sync::OnceLock::new();
+    C.get_or_init(|| std::env::var("ECON_COOP_BANDS").ok().filter(|s| !s.is_empty()).map(|s| s.split(',').map(|x| x.trim().to_string()).collect()))
+}
+
+/// match/phases.js enterBandDraft + pickBand / skipBand: the order shuffled on the draft stream (co-op), each seat one skip
+/// (refused to the last one left to pick; the skipper goes to the end), no two seats on one band. The seats choose among
+/// the ported strategies (crate::env::PORTED_BANDS) of the mode.
+fn band_draft(c: &mut Coop) -> Vec<Value> {
+    let d = c.seats[0].d;
+    let offered: Vec<String> = d.band_ids().into_iter().filter(|b| PORTED_BANDS.contains(&b.as_str())).collect();
+    let mut order: Vec<usize> = c.alive();
+    c.take(0).rng_draft.shuffle(&mut order);
+    let mut skips = vec![d.config.get("bandDraft").and_then(|b| b.get("skipsPerPlayer")).and_then(|x| x.as_i64()).unwrap_or(1); SEATS];
+    let mut taken: Vec<String> = vec![];
+    let mut log = vec![];
+    let mut k = 0;
+    while k < order.len() {
+        let i = order[k];
+        let free: Vec<String> = offered.iter().filter(|b| !taken.contains(b)).cloned().collect();
+        if free.is_empty() { panic!("联合模拟: {} seats but only {} ported strategies ({})", order.len(), offered.len(), offered.join(", ")); }
+        let want = coop_bands().as_ref().and_then(|v| v.get(i).cloned());
+        // a seat whose asked band a later seat holds first would skip to wait — no chooser does that yet; the mechanism:
+        let skip = false;
+        if skip && skips[i] > 0 && k + 1 < order.len() { skips[i] -= 1; let s = order.remove(k); order.push(s); log.push(json!([i, "skip"])); continue; }
+        let pick = match want.filter(|b| free.contains(b)) {
+            Some(b) => b,
+            None => { let g = c.take(i); let j = g.rng_bots.pick_idx(free.len()).unwrap_or(0); free[j].clone() }
+        };
+        // ECON_COOP_BAND_DUP=1: two seats may take one band (data bandDraft.duplicatesAllowed; the remake's code refuses it)
+        if !std::env::var("ECON_COOP_BAND_DUP").map(|v| v == "1").unwrap_or(false) { taken.push(pick.clone()); }
+        let g = &mut c.seats[i];
+        g.band_id = Some(pick.clone());
+        g.lp = d.start_lp(&pick) as f64;
+        log.push(json!([i, pick]));
+        k += 1;
+    }
+    log
+}
+
+/// helperStats(m, ps, results): units on the field, an active bond, Σ active layers as the 联防 fights them (stored + this
+/// round's battle gains under the cap room), operators standing at the end of the own combat
+fn helper_stats(g: &Game, r: &Value) -> (i64, bool, f64, i64) {
+    let d = g.d;
+    let units = g.deploy_count();
+    let (mut active, mut layers) = (false, 0.0);
+    for (bi, b) in g.bonds.iter().enumerate() {
+        let b = match b { Some(b) if b.active => b, _ => continue };
+        active = true;
+        let bi = bi as crate::data::BId;
+        if d.no_layers(bi) { continue; }
+        let stored = { let s = g.layers_of(bi); if s != 0.0 { s } else { b.layers } };
+        let gain = r.get("layerGains").and_then(|x| x.get(&d.bond(bi).id)).and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let add = if gain.is_finite() && gain > 0.0 { crate::player::layer_gain_room(stored, gain.floor()) } else { 0.0 };
+        layers += stored + add;
+    }
+    let ops: Vec<u32> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.uid).collect();
+    let mut standing = units;
+    if let Some(ends) = r.get("unitsEnd").and_then(|x| x.as_array()).filter(|a| !a.is_empty()) {
+        standing = ends.iter().filter(|u| u.get("uid").and_then(|x| x.as_u64()).map(|x| ops.contains(&(x as u32))).unwrap_or(false) && u.get("alive") == Some(&json!(true))).count() as i64;
+    }
+    (units, active, layers, standing)
+}
+
+/// planUnite(m, results): the leakers (counted leaks), the perfect seats, the ≤ maxHelpers helpers (helperOrder), the leaks
+/// sent in (with their bounty), and the leaks that cannot re-enter (no enemy record)
+struct UnitePlan { helpers: Vec<usize>, leakers: Vec<usize>, leaked: Vec<Value>, not_reentered: Vec<(usize, f64)> }
+fn plan_unite(c: &Coop, results: &[Option<Value>]) -> Option<UnitePlan> {
+    let d = c.seats[0].d;
+    let (mut leakers, mut perfects) = (vec![], vec![]);
+    for i in c.alive() {
+        let r = match &results[i] { Some(r) => r, None => continue };
+        let counted = r.get("leaked").and_then(|x| x.as_array()).map(|a| a.iter().filter(|l| l.is_object() && l.get("counted") != Some(&json!(false))).count()).unwrap_or(0);
+        if counted > 0 { leakers.push(i); } else if r.get("perfect") != Some(&json!(false)) { perfects.push(i); }
+    }
+    if leakers.is_empty() || perfects.is_empty() { return None; }
+    let st: Vec<(usize, (i64, bool, f64, i64))> = perfects.iter().map(|&i| (i, helper_stats(&c.seats[i], results[i].as_ref().unwrap()))).collect();
+    let s = |i: usize| st.iter().find(|x| x.0 == i).unwrap().1;
+    let mut sel = perfects.clone();
+    sel.sort_by(|&a, &b| { let (x, y) = (s(a), s(b)); y.0.cmp(&x.0).then((y.1 as i32).cmp(&(x.1 as i32))).then(y.3.cmp(&x.3)).then(a.cmp(&b)) });
+    let max_h = d.config.get("unite").and_then(|u| u.get("maxHelpers")).and_then(|x| x.as_u64()).unwrap_or(2) as usize;
+    sel.truncate(max_h);
+    sel.sort_by(|&a, &b| { let (x, y) = (s(a), s(b)); y.0.cmp(&x.0).then((y.1 as i32).cmp(&(x.1 as i32))).then(y.2.partial_cmp(&x.2).unwrap_or(std::cmp::Ordering::Equal)).then(y.3.cmp(&x.3)).then(a.cmp(&b)) });
+    let mut leaked = vec![]; let mut not_re: Vec<(usize, f64)> = vec![];
+    for &i in &leakers {
+        let g = &c.seats[i];
+        for l in results[i].as_ref().unwrap().get("leaked").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+            if !l.is_object() || l.get("counted") == Some(&json!(false)) { continue; }
+            let key = l.get("enemyKey").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if crate::waves::enemy(d, &key).is_none() { match not_re.iter_mut().find(|x| x.0 == i) { Some(x) => x.1 += 1.0, None => not_re.push((i, 1.0)) } continue; }
+            let mods = l.get("mods").filter(|m| m.is_object()).cloned();
+            let bounty_id = mods.as_ref().and_then(|m| m.get("bountyId")).and_then(|x| x.as_str()).map(|s| s.to_string());
+            let card = bounty_id.as_ref().and_then(|id| g.bounties.iter().find(|b| &b.id == id)).map(|b| b.card.clone());
+            let mut bounty = card.filter(|c| c.get("payout").and_then(|x| x.as_str()) != Some("perfect") && crate::jsv::to_number(c.get("coin")) > 0.0 && c.get("enemyKey").and_then(|x| x.as_str()) == Some(key.as_str()))
+                .map(|c| json!({ "coins": crate::jsv::to_number(c.get("coin")).trunc() as i64, "ownerPlayerId": pid(i) }));
+            let extra = if bounty_id.is_none() { mods.as_ref().map(|m| { let x = crate::jsv::to_number(m.get("bountyCoins")); if x.is_finite() { x.trunc() } else { 0.0 } }).unwrap_or(0.0) } else { 0.0 };
+            if bounty.is_none() && extra > 0.0 { bounty = Some(json!({ "coins": extra as i64, "ownerPlayerId": pid(i) })); }
+            leaked.push(json!({ "enemyKey": key, "mods": mods.unwrap_or(Value::Null), "lpr": l.get("lpr").cloned().unwrap_or(json!(1)), "sourcePlayerId": pid(i),
+                "tag": l.get("tag").cloned().unwrap_or(Value::Null), "bounty": bounty.unwrap_or(Value::Null) }));
+        }
+    }
+    Some(UnitePlan { helpers: sel, leakers, leaked, not_reentered: not_re })
+}
+
+/// waves.js buildUniteWave(gd, leaked, helperCount, timeLimit): the leaks on the escaped template's host actions (walkers
+/// on the N slot's action, flyers on NF, tokens on T / TF), each owner's group 0.5 s after the previous owner's, the units
+/// spread over the host action's window (at most 5 s apart)
+pub fn build_unite_wave(d: &Data, leaked: &[Value], helpers: usize) -> (Option<String>, Vec<Value>, Value) {
+    let template_id = d.config.get("unite").and_then(|u| u.get("templates")).and_then(|t| t.get(helpers.to_string())).and_then(|x| x.as_str()).map(|s| s.to_string());
+    let tpl = template_id.as_ref().and_then(|t| d.rec("waves", t));
+    let routes: Vec<Value> = tpl.and_then(|t| t.get("routes")).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let ts = d.file("factions").and_then(|f| f.get("templateSlots")).cloned().unwrap_or(json!({}));
+    let list: Vec<Value> = tpl.and_then(|t| t.get("spawns")).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let is_spawn = |s: &Value| s.is_object() && !s.get("action").map(|a| crate::jsv::truthy(Some(a)) && a.as_str().map(|x| x.to_uppercase()).unwrap_or_default() != "SPAWN").unwrap_or(false);
+    let host = |fly: bool, token: bool| -> i64 {
+        let want = ts.get(if token { if fly { "TF" } else { "T" } } else if fly { "NF" } else { "N" }).and_then(|x| x.as_str());
+        for (i, s) in list.iter().enumerate() { if is_spawn(s) && s.get("key").filter(|v| !v.is_null()).or_else(|| s.get("enemyKey")).and_then(|x| x.as_str()) == want && want.is_some() { return i as i64; } }
+        if list.is_empty() { -1 } else { 0 }
+    };
+    // host action index → [(owner, leaks)], insertion order
+    let mut groups: Vec<(i64, bool, Vec<(String, Vec<Value>)>)> = vec![];
+    for l in leaked {
+        let key = l.get("enemyKey").and_then(|x| x.as_str()).unwrap_or("");
+        let rec = match crate::waves::enemy(d, key) { Some(r) => r, None => continue };
+        let fly = crate::waves::is_fly_key(d, key);
+        let token = l.get("isToken") == Some(&json!(true)) || rec.get("tokenOnly") == Some(&json!(true));
+        let idx = host(fly, token);
+        let gi = match groups.iter().position(|g| g.0 == idx) { Some(p) => p, None => { groups.push((idx, fly, vec![])); groups.len() - 1 } };
+        let owner = l.get("sourcePlayerId").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let owners = &mut groups[gi].2;
+        match owners.iter_mut().find(|o| o.0 == owner) { Some(o) => o.1.push(l.clone()), None => owners.push((owner, vec![l.clone()])) }
+    }
+    let mut spawns: Vec<Value> = vec![];
+    for (idx, fly, owners) in groups {
+        let a = if idx >= 0 { list.get(idx as usize) } else { None };
+        let num = |v: Option<&Value>, dflt: f64| { let x = crate::jsv::to_number(v); if x.is_finite() { x } else { dflt } };
+        let t0 = a.map(|a| crate::jsmath::max(0.0, num(a.get("time"), 0.0))).unwrap_or(3.0);
+        let window = a.map(|a| crate::jsmath::max(1.0, a.get("count").and_then(|x| x.as_i64()).unwrap_or(1) as f64) * crate::jsmath::max(0.0, num(a.get("interval"), 0.0))).unwrap_or(40.0);
+        let most = owners.iter().map(|o| o.1.len()).max().unwrap_or(1).max(1) as f64;
+        let step = crate::jsmath::min(crate::jsmath::max(window / most, 0.05 * window), 5.0);
+        let mut route_index = a.and_then(|a| a.get("routeIndex")).and_then(|x| x.as_i64()).unwrap_or_else(|| crate::teach::route_by_motion(&routes, fly, None));
+        if route_index < 0 || route_index as usize >= routes.len() { route_index = 0; }
+        for (k, (_, units)) in owners.iter().enumerate() {
+            let start = t0 + k as f64 * 0.5;
+            for (i, l) in units.iter().enumerate() {
+                let key = l.get("enemyKey").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let mods = l.get("mods").filter(|m| m.is_object()).cloned().unwrap_or_else(|| json!({ "slot": crate::teach::class_of(d, &key) }));
+                let mut spec = Map::new();
+                spec.insert("time".into(), jn(start + i as f64 * step)); spec.insert("enemyKey".into(), json!(key)); spec.insert("routeIndex".into(), json!(route_index));
+                spec.insert("count".into(), json!(1)); spec.insert("interval".into(), json!(0)); spec.insert("mods".into(), mods);
+                spec.insert("sourcePlayerId".into(), l.get("sourcePlayerId").cloned().unwrap_or(Value::Null));
+                spec.insert("preview".into(), crate::teach::preview_info(d, &key, routes.get(route_index as usize), false, None));
+                if idx >= 0 { spec.insert("actionIndex".into(), json!(idx)); }
+                if let Some(b) = l.get("bounty").filter(|b| b.get("coins").and_then(|x| x.as_f64()).unwrap_or(0.0) > 0.0) {
+                    spec.insert("bounty".into(), json!({ "coins": b["coins"], "ownerPlayerId": b.get("ownerPlayerId").cloned().unwrap_or_else(|| l.get("sourcePlayerId").cloned().unwrap_or(Value::Null)) }));
+                }
+                if l.get("tag").and_then(|x| x.as_str()) == Some("bounty") { spec.insert("tag".into(), json!("bounty")); }
+                spawns.push(Value::Object(spec));
+            }
+        }
+    }
+    spawns.sort_by(|a, b| a["time"].as_f64().unwrap_or(0.0).partial_cmp(&b["time"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
+    (template_id, spawns, Value::Array(routes))
+}
+
+/// ps.battleInput({ side, colOffset, carry }) of seat i: the solo port's battle input with the seat's id, side and offset,
+/// and each unit's 联防 carry state
+fn seat_input(g: &Game, sim: &SimCtx, i: usize, side: &str, col_offset: i64, carry: Option<&Vec<(u64, Value)>>) -> Value {
+    let board = g.board.clone();
+    let mut input = crate::teach::battle_input(g, &sim.seat, &board, &g.bonds);
+    let o = input.as_object_mut().unwrap();
+    o.insert("playerId".into(), json!(pid(i))); o.insert("seat".into(), json!(i)); o.insert("side".into(), json!(side)); o.insert("colOffset".into(), json!(col_offset));
+    if let (Some(cm), Some(units)) = (carry, o.get_mut("units").and_then(|x| x.as_array_mut())) {
+        for u in units.iter_mut() {
+            let uid = u.get("uid").and_then(|x| x.as_u64());
+            if let Some(cs) = uid.and_then(|x| cm.iter().find(|c| c.0 == x)).map(|c| c.1.clone()) { u.as_object_mut().unwrap().insert("carryState".into(), cs); }
+        }
+    }
+    input
+}
+/// contentInfo with the match's bands (every seat's strategy)
+fn content_info(c: &Coop, i: usize, kind: &str) -> Value {
+    let mut ci = crate::teach::content_info(&c.seats[i], kind);
+    let bands: Vec<Value> = c.seats.iter().filter_map(|g| g.band_id.clone()).map(Value::String).collect();
+    ci.as_object_mut().unwrap().insert("matchBands".into(), Value::Array(bands));
+    ci
+}
+fn dp_flags(d: &Data, extra: &[(&str, Value)]) -> Value {
+    let dp = d.config.get("dp").filter(|x| x.is_object());
+    let dpn = |k: &str, dflt: f64| jn(crate::jsv::num_or(dp.and_then(|x| x.get(k)), dflt));
+    let mut f = Map::new();
+    f.insert("dpInit".into(), dpn("init", 10.0)); f.insert("dpPerSec".into(), dpn("perSec", 1.0)); f.insert("dpMax".into(), dpn("max", 99.0));
+    for (k, v) in extra { f.insert((*k).into(), v.clone()); }
+    Value::Object(f)
+}
+
+/// the seat's own normal field (Match._normalOpts + the live onBattleStart; seed n:<round>:<seat>)
+fn run_normal_seat(g: &mut Game, sim: &SimCtx, i: usize) -> Value {
+    let wave = crate::teach::normal_wave(g.d, &g.setup, g.round);
+    let mut spec = crate::teach::live_normal_opts(g, &sim.seat, &wave);
+    let seed = derive_seed(g.seed, &format!("n:{}:{}", g.round, i));
+    spec["seed"] = json!(seed);
+    let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "n:ai_0");
+    let (cap, mut t) = (cap_ticks(), 0usize);
+    while !b.finished && t < cap { b.step(); t += 1; }
+    if !b.finished { b.force_end("timeout"); }
+    let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get("ai_0")).cloned().filter(|x| !x.is_null()).unwrap_or_else(crate::teach::empty_per_player);
+    crate::teach::reconcile_command_chests(g, &pp);
+    pp
+}
+
+/// startUnite → the 联防 field (uniteBattleOpts, _uniteOpts) run to its end; the field's result
+fn run_unite(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<Value>]) -> Value {
+    let d = c.seats[0].d;
+    let round = c.seats[0].round;
+    let limit = crate::teach::normal_wave(d, &c.seats[0].setup, round);
+    let (template_id, spawns, routes) = build_unite_wave(d, &plan.leaked, plan.helpers.len());
+    let n = plan.helpers.len();
+    let mut players = vec![];
+    for (k, &i) in plan.helpers.iter().enumerate() {
+        let r = results[i].clone().unwrap_or(Value::Null);
+        // the carry: operators { hpPct, sp } or { down: true }, summons { sp } (alive only)
+        let summons: Vec<u64> = c.seats[i].board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|x| x.1.uid as u64).collect();
+        let mut carry: Vec<(u64, Value)> = vec![];
+        for u in r.get("unitsEnd").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+            let uid = match u.get("uid").and_then(|x| x.as_u64()) { Some(x) => x, None => continue };
+            let sp = u.get("sp").and_then(|x| x.as_f64()).filter(|x| x.is_finite()).map(|x| crate::jsmath::max(0.0, x)).unwrap_or(0.0);
+            let alive = u.get("alive") == Some(&json!(true));
+            if summons.contains(&uid) { if alive { carry.push((uid, json!({ "sp": jn(sp) }))); } continue; }
+            if !alive { carry.push((uid, json!({ "down": true }))); continue; }
+            let hp = u.get("hpPct").and_then(|x| x.as_f64()).filter(|x| x.is_finite()).map(|x| crate::jsmath::max(0.0, crate::jsmath::min(1.0, x))).unwrap_or(1.0);
+            carry.push((uid, json!({ "hpPct": jn(hp), "sp": jn(sp) })));
+        }
+        let col = if n > 1 && k == 0 { 8 } else { 0 };
+        c.take(i);
+        let g = &mut c.seats[i];
+        g.deploy_map_now();
+        if g.legality_stale { g.recompute(); }
+        let mut input = seat_input(g, sim, i, "L", col, Some(&carry));
+        if let Some(tl) = r.get("tempLayerGains").filter(|x| x.as_object().map(|o| !o.is_empty()).unwrap_or(false)) { input.as_object_mut().unwrap().insert("tempLayers".into(), tl.clone()); }
+        let mut ev = Ev { round: Some(round), battle_kind: Some("unite"), ..Default::default() };
+        g.dispatch(Hook::BattleStart, &mut ev);
+        let ci = content_info(c, i, "unite");
+        input.as_object_mut().unwrap().insert("contentInfo".into(), ci);
+        players.push(input);
+    }
+    let seed = derive_seed(c.seats[0].seed, &format!("u:{}", round));
+    let spec = json!({
+        "seed": seed, "kind": "unite", "modeId": d.mode_id, "round": round, "stageId": c.seats[0].stage_id, "rect": { "r0": 9, "r1": 12, "c0": 0, "c1": 20 },
+        "timeLimit": jn(limit.time_limit), "players": players, "spawns": crate::teach::sanitize_spawns(d, spawns, None), "routes": routes, "sharedBoss": null,
+        "flags": dp_flags(d, &[("layerGainsEnabled", json!(false))]), "fieldId": "u", "enemyOverrides": limit.overrides, "waveId": template_id,
+    });
+    let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "u");
+    let (cap, mut t) = (cap_ticks(), 0usize);
+    while !b.finished && t < cap { b.step(); t += 1; }
+    if !b.finished { b.force_end("timeout"); }
+    b.result.clone().unwrap_or(Value::Null)
+}
+
+/// uniteSurvivors(plan, result): per leaker, its leaks still standing (not the field's own runtime spawns), the unspawned,
+/// the ones that could not re-enter
+fn unite_survivors(plan: &UnitePlan, res: &Value) -> [f64; SEATS] {
+    let mut out = [0.0; SEATS];
+    for &(i, n) in &plan.not_reentered { out[i] += n; }
+    if let Some(pp) = res.get("perPlayer").and_then(|x| x.as_object()) {
+        for p in pp.values() {
+            for l in p.get("leaked").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+                if !l.is_object() || l.get("counted") == Some(&json!(false)) || l.get("uniteRuntime") == Some(&json!(true)) { continue; }
+                if let Some(i) = l.get("sourcePlayerId").and_then(|x| x.as_str()).and_then(seat_of) { out[i] += 1.0; }
+            }
+        }
+    }
+    for u in res.get("unspawned").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+        if let Some(i) = u.get("sourcePlayerId").and_then(|x| x.as_str()).and_then(seat_of) { out[i] += 1.0; }
+    }
+    out
+}
+
+/// finalAssault.js pairPlayers(alive, rng): seat order, shuffled when more than one, chunked in twos
+pub fn pair_seats(alive: &[usize], seed: u32, salt: &str) -> Vec<Vec<usize>> {
+    let mut s: Vec<usize> = alive.to_vec();
+    s.sort();
+    if s.len() > 1 { let mut rng = Rng::new(derive_seed(seed, salt)); rng.shuffle(&mut s); }
+    s.chunks(2).map(|c| c.to_vec()).collect()
+}
+
+/// one boss round's outcome: the pool share depleted, victory, the team LP after
+struct BossOut { victory: bool, share: f64 }
+
+/// startFinalAssault(hidden) → the round's boss fields (one per pair, the pairs drawn at the round's start) on one shared leader
+/// pool and the team LP (enemyLeak / lpLoss, the overtime drain from bossOvertimeAfterReal — a team with AI seats), stepped
+/// in lockstep (FieldRunner) → _finishFinal for every seat → _syncTeamLp
+fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool, team_lp: &mut f64, lp_at_final: &[f64; SEATS]) -> BossOut {
+    let d = c.seats[0].d;
+    let round = c.seats[0].round;
+    let kind = if hidden { "hidden" } else { "boss" };
+    let bid = if hidden { c.seats[0].setup.hidden_boss_id.clone() } else { c.seats[0].boss_id.clone() }.unwrap_or_default();
+    let br = sim.data.raw["game"]["bossRules"].clone();
+    let n_alive = c.alive().len().clamp(1, 4);
+    let max_hp = br.get("poolHpN").and_then(|m| m.get(&bid)).and_then(|a| a.get(n_alive - 1)).and_then(|x| x.as_f64())
+        .unwrap_or_else(|| panic!("联合模拟: bossRules.poolHpN[{}] missing — run with SH_BOSSRULES=data/bossrules_{}.json", bid, d.mode_id));
+    let max_hp = crate::jsmath::max(1.0, max_hp);
+    let mut fields: Vec<(crate::sim::Battle, Vec<usize>)> = vec![];
+    let team = Rc::new(std::cell::Cell::new(*team_lp));
+    let loss = { let team = team.clone(); Rc::new(move |n: f64| { if team.get().is_nan() || !n.is_finite() || !(n > 0.0) { return; } team.set(crate::jsmath::max(0.0, team.get() - n)); }) };
+    for (fi, g) in pairs.iter().enumerate() {
+        let solo = g.len() == 1;
+        let wave = crate::teach::boss_wave_solo(d, &c.seats[g[0]].setup, round, &bid, solo);
+        let mut spawns: Vec<Value> = if solo { crate::teach::boss_field_spawns(d, round, &wave, &c.seats[g[0]].bounties, &pid(g[0])) } else { wave.spawns.clone() };
+        if !solo { for (j, &i) in g.iter().enumerate() { spawns.extend(crate::teach::bounty_spawns(d, round, &wave, &c.seats[i].bounties, &pid(i), Some(if j == 0 { "L" } else { "R" }))); } }
+        let mut inputs = vec![];
+        for (j, &i) in g.iter().enumerate() {
+            c.take(i);
+            let gm = &mut c.seats[i];
+            gm.deploy_map_now();
+            if gm.legality_stale { gm.recompute(); }
+            let mut input = seat_input(gm, sim, i, if j == 0 { "L" } else { "R" }, if j == 0 { 0 } else { 8 }, None);
+            input.as_object_mut().unwrap().insert("lpForBoss".into(), jn(*team_lp));
+            let mut ev = Ev { round: Some(round), battle_kind: Some(kind), ..Default::default() };
+            gm.dispatch(Hook::BattleStart, &mut ev);
+            let ci = content_info(c, i, kind);
+            input.as_object_mut().unwrap().insert("contentInfo".into(), ci);
+            inputs.push(input);
+        }
+        let fid = format!("b{}", fi + 1);
+        let seed = derive_seed(c.seats[0].seed, &format!("{}:{}", fid, round));
+        let spec = json!({
+            "fieldId": fid, "kind": kind, "seed": seed, "modeId": d.mode_id, "round": round, "stageId": c.seats[0].stage_id, "rect": { "r0": 0, "r1": 5, "c0": 0, "c1": 20 },
+            "timeLimit": null, "players": inputs, "spawns": crate::teach::sanitize_spawns(d, spawns, None), "routes": wave.routes,
+            "flags": dp_flags(d, &[("layerGainsEnabled", json!(d.boss_layer_gains_enabled())), ("enemyScale", crate::teach::boss_flag_scale(d, &br, round))]),
+            "enemyOverrides": wave.overrides, "waveId": wave.template_id, "bossId": bid, "boss": { "poolHp": jn(max_hp), "poolMax": jn(max_hp) },
+        });
+        let mut b = crate::sim::Battle::with_pool(sim.data.clone(), &spec, seed, &fid, Some(crate::sim::boss::BossPool::shared(max_hp)));
+        { let l = loss.clone(); b.on("enemyLeak", Rc::new(move |bt: &mut crate::sim::Battle, cx: &mut crate::sim::hooks::Ctx| { if let Some(e) = cx.enemy { let r = bt.units[e].lpr; l(if r.is_finite() && r >= 0.0 { r } else { 1.0 }); } }), -1000.0, crate::sim::hooks::Owner::Tag("match".into()), false); }
+        { let l = loss.clone(); b.on("lpLoss", Rc::new(move |_bt: &mut crate::sim::Battle, cx: &mut crate::sim::hooks::Ctx| l(cx.amount)), -1000.0, crate::sim::hooks::Owner::Tag("match".into()), false); }
+        fields.push((b, g.clone()));
+    }
+    // the shared pool: each field holds a copy that is set to the pool before it steps and read back after
+    let set_hp = |b: &mut crate::sim::Battle, v: f64| { if let Some(crate::sim::boss::BossPool::Shared { hp, .. }) = b.shared_boss.as_mut() { *hp = v; } };
+    let get_hp = |b: &crate::sim::Battle| b.shared_boss.as_ref().map(|p| p.hp()).unwrap_or(0.0);
+    let mut pool = max_hp;
+    let start_real = br["overtimeAfterReal"].as_f64().unwrap();
+    let (scale, drain) = (br["timeScale"].as_f64().unwrap(), br["overtimeDrainReal"].as_f64().unwrap());
+    let (cap, mut ticks, mut applied) = (cap_ticks(), 0usize, 0.0f64);
+    while ticks < cap {
+        ticks += 1;
+        for (b, _) in fields.iter_mut() { if !b.finished { set_hp(b, pool); b.step(); pool = get_hp(b); } }
+        let over = ticks as f64 * crate::sim::TICK / scale - start_real;
+        let due = if over >= 1.0 { over.floor() * drain } else { 0.0 };
+        if due > applied { let dd = due - applied; applied = due; loss(dd); }
+        if team.get() <= 0.0 && pool > 0.0 { for (b, _) in fields.iter_mut() { if !b.finished { b.force_end("forced"); } } break; }
+        if fields.iter().all(|(b, _)| b.finished) { break; }
+    }
+    for (b, _) in fields.iter_mut() { if !b.finished { set_hp(b, pool); b.force_end("timeout"); } }
+    *team_lp = team.get();
+    let victory = pool <= 0.0;
+    for (b, g) in fields.iter() {
+        for &i in g {
+            let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get(pid(i))).cloned().unwrap_or(Value::Null);
+            c.take(i);
+            crate::teach::finish_final_seat(&mut c.seats[i], victory, &pp);
+        }
+    }
+    sync_team_lp(c, *team_lp, lp_at_final);
+    BossOut { victory, share: crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - pool / max_hp)) }
+}
+
+/// _syncTeamLp: the team LP shown per seat in proportion to each seat's LP at the Final Assault (largest remainders, ties by
+/// seat)
+fn sync_team_lp(c: &mut Coop, team_lp: f64, at: &[f64; SEATS]) {
+    let alive = c.alive();
+    if alive.is_empty() { return; }
+    let total = crate::jsmath::max(0.0, crate::jsmath::round(team_lp));
+    let base: f64 = alive.iter().map(|&i| crate::jsmath::max(0.0, at[i])).sum();
+    let mut rows: Vec<(usize, f64, f64)> = alive.iter().map(|&i| {
+        let v = if base > 0.0 { total * crate::jsmath::max(0.0, at[i]) / base } else { total / alive.len() as f64 };
+        let n = (v + 1e-9).floor(); (i, n, v - n)
+    }).collect();
+    let mut left = total - rows.iter().map(|x| x.1).sum::<f64>();
+    let mut ord: Vec<usize> = (0..rows.len()).collect();
+    ord.sort_by(|&a, &b| rows[b].2.partial_cmp(&rows[a].2).unwrap_or(std::cmp::Ordering::Equal).then(rows[a].0.cmp(&rows[b].0)));
+    for k in ord { if left <= 0.0 { break; } rows[k].1 += 1.0; left -= 1.0; }
+    for (i, n, _) in rows { c.seats[i].lp = n; }
+}
+
+fn active_layers(g: &Game) -> f64 { g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum() }
+
+/// the policy's prep of one seat (env.rs run_game_cap's PREP loop and layoutOnly)
+fn prep_seat(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, bans_on: bool, diy_obs: bool, obs_dim: usize, r: i64) {
+    sr.st = St::default();
+    sr.last = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(g)));
+    if g.alive { sr.lp_real.push(vec![json!(r), jn(g.lp)]); }
+    let mut steps_n = 0; let mut fails = 0; let mut froze = false;
+    let mut fielded: Vec<u32> = vec![]; let mut benched: Vec<u32> = vec![]; let mut linked: Vec<u32> = vec![];
+    while steps_n < 160 {
+        let phase = if !g.offers.is_empty() && !(crate::econ::cands::offer_wait() && g.offer_blocked()) { "offer" } else { "econ" };
+        let ctx = g.cctx(&sh.tabs);
+        let cands: Vec<Cand> = if phase == "offer" { g.enumerate_offer(&sh.tabs, &ctx) } else { g.enumerate_econ(&sh.tabs, &sh.gains, &ctx, &EnumExtra { froze, fielded: &fielded, benched: &benched, linked: &linked }) };
+        let k = decide(g, sh, cfg, &ctx, phase, &cands, &mut sr.ec, &sr.st, sr.last.as_ref(), bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None);
+        let act = cands[k].act.clone();
+        steps_n += 1; sr.st.steps += 1;
+        if act == Act::End { break; }
+        let ok = g.apply_cand(&act);
+        if act == Act::SkipOffer || (!ok && phase == "offer") { if !g.offers.is_empty() { g.offers.remove(0); } }
+        if ok {
+            match act { Act::Freeze => froze = true, Act::Field(u) => fielded.push(u), Act::Bench(u) => benched.push(u), Act::Link(s, _) => linked.push(s),
+                Act::Refresh => sr.st.refreshes += 1, Act::Buy(_) => sr.st.buys += 1, Act::Sell(_) => sr.st.sells += 1, _ => {} }
+            if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_)) { sr.last = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(g))); }
+        } else { fails += 1; if fails > 12 { break; } }
+    }
+    // layoutOnly (the built-in layout)
+    let chosen: Vec<Piece> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.clone()).collect();
+    if !chosen.is_empty() {
+        let plan = g.plan_layout(&chosen);
+        let tokens: Vec<u32> = g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|x| x.1.uid).collect();
+        for t in tokens { if let Some(i) = g.hand.iter().position(|x| x.is_none()) { let _ = g.move_to_hand(t, i); } }
+        for _pass in 0..3 {
+            let mut moved = false;
+            for p in &chosen {
+                let (k, dir) = match plan.iter().find(|x| x.0 == p.uid) { Some(x) => (x.1, x.2), None => continue };
+                let loc = match g.find(p.uid) { Some(l) => l, None => continue };
+                let cur_dir = g.piece(p.uid).unwrap().dir.unwrap_or(Dir::Right);
+                if loc == Loc::Board(k) && cur_dir == dir { continue; }
+                if g.move_to_board(p.uid, k.0, k.1, dir).is_ok() && loc != Loc::Board(k) { moved = true; }
+            }
+            if !moved { break; }
+        }
+        for p in &chosen { if let Some(l) = g.find(p.uid) { if !matches!(l, Loc::Board(_)) && g.deploy_count() < g.deploy_cap() { g.apply_cand(&Act::Field(p.uid)); } } }
+        g.auto_links(&sh.gains);
+        g.place_links(&sh.gains);
+    }
+    if cfg.no_hunt { g.bot_fa_hunt = Some(r); }
+    g.bot_resolve_temp();
+    if g.hand.iter().all(|x| x.is_some()) {
+        if !no_autosell() { if g.sell_weakest_hand(true, false) && !sr.auto_sold.contains(&r) { sr.auto_sold.push(r); } }
+        else if !sr.hand_full.contains(&r) { sr.hand_full.push(r); }
+    }
+    if let Some(last) = sr.lp_real.last_mut() { if last[0] == json!(r) { last.extend([json!(g.shop.level), json!(g.deploy_count()), json!(g.deploy_cap())]); } }
+    let sc = g.score_lineup(&sh.tabs, &sh.score, enemies_now(g));
+    sr.scores.push((r, sc.total, sc.dmg, sc.surv, sc.pen));
+    sr.phi = cfg.phi * sc.total;
+}
+
+/// a 联合模拟 match: four GameOut, one per seat (seat order), each with the team's outcome in `real` (R = ECON_REAL_SCALE ×
+/// (FA + HC), the same for every seat: the team wins or loses together)
+pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
+    let d = &sh.d;
+    let _view = crate::diy::ViewGuard::new();
+    let _blend = crate::teach::BlendGuard::new(seed);
+    let sim = crate::env::sim_ctx();
+    let mut c = Coop::new(d, seed);
+    c.set_all(|g| g.real_battles = true);
+    let base = c.seats[0].obs_base_size(); let ext = Game::extra_size(&sh.tabs); let ban = Game::ban_size(&sh.tabs);
+    let pol = sh.policy.as_ref();
+    let diy_obs = pol.map(|p| p.in_dim == base + ext + ban + crate::diy::DIY_OBS).unwrap_or(sh.attn.is_some() && cfg.diy);
+    let bans_on = pol.map(|p| p.in_dim == base + ext + ban || diy_obs).unwrap_or(sh.attn.is_some());
+    let obs_dim = base + ext + if bans_on { ban } else { 0 } + if diy_obs { crate::diy::DIY_OBS } else { 0 };
+    let rs0 = { let prod = seed as f64 * 2654435761.0; let a = crate::jsmath::to_u32(prod); let b = (cfg.salt as i64 as i32 as u32).wrapping_mul(0x9e37_79b1); a ^ b };
+    let mut runs: Vec<SeatRun> = (0..SEATS).map(|i| SeatRun { ec: c.seats[i].enc_cache(), fwd: Fwd::new(), rs: DoubleLcg { s: rs0 ^ (i as u32).wrapping_mul(0x85eb_ca6b) },
+        steps: vec![], st: St::default(), last: None, phi: 0.0, tr: vec![], dec_n: 0, scores: vec![], lp_real: vec![], fa_lp: None, hand_full: vec![], auto_sold: vec![], diy_out: None, unite: vec![] }).collect();
+    // ---- INFO_CHECK (co-op: no core-group choice) / BAND_DRAFT
+    c.set_all(|g| g.phase = Phase::InfoCheck);
+    c.set_all(|g| g.phase = Phase::BandDraft);
+    let draft = band_draft(&mut c);
+    c.set_all(|g| g.phase = Phase::CustomCheck);
+    // ---- CUSTOM_CHECK (选择自编, ECON_DIY): each seat's bring, in seat order
+    if cfg.diy {
+        let tab = sh.diy.expect("ECON_DIY=1 without the 自选 table");
+        for i in 0..SEATS {
+            c.take(i);
+            let g = &mut c.seats[i]; let sr = &mut runs[i];
+            let mut bst = crate::diy::BringSt { tier: 5, picks: vec![], used_owned: vec![], off: g.diy_off(), tab };
+            let mut nsteps: Vec<usize> = vec![];
+            for tier in crate::diy::DIY_TIERS {
+                if !crate::diy::tier_on(tier) { continue; }
+                bst.tier = tier;
+                loop {
+                    let cands = g.diy_candidates(&sh.tabs, &bst);
+                    if cands.len() == 1 { break; }
+                    let ctx = g.cctx(&sh.tabs);
+                    let k = decide(g, sh, cfg, &ctx, "diy", &cands, &mut sr.ec, &sr.st, None, bans_on, diy_obs, Some(&bst), obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None);
+                    nsteps.push(cands.len());
+                    let (ti, ci) = match cands[k].act { Act::Diy(ti, ci) => (ti, ci), _ => break };
+                    let si = bst.picks.iter().filter(|p| p.tier == tier).count();
+                    let t = &tab.tiers[ti];
+                    let base_c = t.slots[si];
+                    bst.picks.push(crate::diy::DiyPick { base: base_c, golden: d.ch_raw(base_c).golden.unwrap(), tier, ti, ci, si });
+                    if !t.cands[ci].proto { bst.used_owned.push(t.cands[ci].char_id.clone()); }
+                }
+            }
+            let picks = g.diy_apply(&bst);
+            sr.diy_out = Some((picks, nsteps));
+        }
+    }
+    c.set_all(|g| g.phase = Phase::BattleCheck);
+    let last_round = d.hidden_round().unwrap_or(d.boss_round()).max(d.boss_round());
+    let mut team_lp = 0.0f64;
+    let mut lp_at_final = [0.0f64; SEATS];
+    let (mut fa, mut hc): (Option<BossOut>, Option<BossOut>) = (None, None);
+    let mut outcome: Option<(bool, bool, bool)> = None; // (victory, hiddenReached, hiddenCleared)
+    let mut pairs_log: Vec<Value> = vec![];
+    for r in 1..=last_round {
+        let alive = c.alive();
+        if alive.is_empty() { outcome = Some((false, false, false)); break; }
+        // ---- ROUND_START: the round's wave (boss rounds: the pairs and their templates), every seat's startRound, then every
+        // seat's onRoundStart, then recompute
+        c.set_all(|g| { g.phase = Phase::RoundStart; g.round = r; g.wave = None; g.boss_wave = None; });
+        let boss_round = r == d.boss_round() || Some(r) == d.hidden_round();
+        let mut pairs: Vec<Vec<usize>> = vec![];
+        if boss_round {
+            let hidden = r != d.boss_round();
+            let salt = if hidden { format!("boss-pairs:{}", r) } else { "boss-pairs".to_string() };
+            pairs = pair_seats(&alive, seed, &salt);
+            pairs_log.push(json!([r, pairs]));
+            let bid = if hidden { c.seats[0].setup.hidden_boss_id.clone() } else { c.seats[0].boss_id.clone() }.unwrap_or_default();
+            for gr in &pairs { for &i in gr { let w = crate::waves::build_boss_wave(d, &c.seats[i].setup, r, &bid, gr.len() == 1); c.seats[i].boss_wave = Some(w); } }
+        } else {
+            for &i in &alive { let w = crate::waves::build_normal_wave(d, &c.seats[i].setup, r); c.seats[i].wave = Some(w); }
+        }
+        for &i in &alive { c.take(i).ps_start_round(r); }
+        for &i in &alive { let g = c.take(i); let mut ev = Ev { round: Some(r), ..Default::default() }; g.dispatch(Hook::RoundStart, &mut ev); }
+        for &i in &alive { c.take(i).recompute(); }
+        // ---- SP_DRAFT: the mode's cards, drawn once; the order shuffled on the draft stream; a taken card is gone
+        if d.sp_rounds().contains(&r) {
+            let first = alive[0];
+            if let Some((_family, cards)) = crate::choices::generate_draft(c.take(first), r) {
+                c.set_all(|g| g.phase = Phase::SpDraft);
+                let mut order = alive.clone();
+                c.take(first).rng_draft.shuffle(&mut order);
+                let mut taken: Vec<usize> = vec![];
+                for &i in &order {
+                    c.take(i);
+                    let g = &mut c.seats[i]; let sr = &mut runs[i];
+                    let available: Vec<usize> = cards.iter().filter(|cd| !taken.contains(&(cd["idx"].as_u64().unwrap() as usize)))
+                        .filter(|cd| cd.get("kind").and_then(|x| x.as_str()) != Some("item") || cd.get("id").and_then(|x| x.as_str()).and_then(|s| d.iid(s)).map(|it| g.item_can_gain(it)).unwrap_or(false))
+                        .map(|cd| cd["idx"].as_u64().unwrap() as usize).collect();
+                    if available.is_empty() { continue; }
+                    let ctx = g.cctx(&sh.tabs);
+                    let kill = |gg: &mut Game, k: &Value| gg.bounty_kill_chance(k);
+                    let cands = g.enumerate_cards(&sh.tabs, &cards, &available, &kill);
+                    let pick = if cands.is_empty() { available[0] } else {
+                        let a = decide(g, sh, cfg, &ctx, "card", &cands, &mut sr.ec, &sr.st, sr.last.as_ref(), bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None);
+                        match cands[a].act { Act::Card(k) => k, _ => available[0] }
+                    };
+                    taken.push(pick);
+                    let card = cards[pick].clone();
+                    g.apply_card(&card);
+                }
+            }
+        }
+        // ---- PREP: every seat's prep start, then each seat's steps in seat order, then every seat's prep end
+        for &i in &alive {
+            let g = c.take(i);
+            g.phase = Phase::Prep; g.ready = false;
+            g.begin_command_prep();
+            g.check_item_merges(true);
+            g.recompute();
+            let mut ev = Ev { round: Some(r), ..Default::default() };
+            g.dispatch(Hook::PrepStart, &mut ev);
+            g.temp_layers = None;
+            g.recompute();
+        }
+        for &i in &alive { c.take(i); prep_seat(&mut c.seats[i], sh, cfg, &mut runs[i], bans_on, diy_obs, obs_dim, r); }
+        if r == d.boss_round() { for &i in &alive { runs[i].fa_lp = Some(c.seats[i].lp); } }
+        for &i in &alive {
+            let g = c.take(i);
+            let _ = g.set_ready(true);
+            g.resolve_stash();
+            let mut ev = Ev { round: Some(r), ..Default::default() };
+            g.dispatch(Hook::PrepEnd, &mut ev);
+            g.ps_end_prep();
+        }
+        for &i in &alive { if let Some(last) = runs[i].lp_real.last_mut() { if last[0] == json!(r) && last.len() == 5 { last.push(jn(active_layers(&c.seats[i]))); } } }
+        if boss_round {
+            // ---- FINAL_ASSAULT / HIDDEN_CORE
+            let hidden = r != d.boss_round();
+            if !hidden {
+                let sum: f64 = alive.iter().map(|&i| active_layers(&c.seats[i])).sum();
+                c.set_all(|g| g.hidden_layer_sum = sum);
+                team_lp = alive.iter().map(|&i| crate::jsmath::max(0.0, c.seats[i].lp)).sum();
+                for i in 0..SEATS { lp_at_final[i] = if c.seats[i].alive { crate::jsmath::max(0.0, c.seats[i].lp) } else { 0.0 }; }
+            }
+            c.set_all(|g| g.phase = if hidden { Phase::HiddenCore } else { Phase::FinalAssault });
+            let out = run_boss_round(&mut c, &sim, &pairs, hidden, &mut team_lp, &lp_at_final);
+            let victory = out.victory;
+            if hidden { hc = Some(out); outcome = Some((true, true, victory)); break; }
+            fa = Some(out);
+            let br = &sim.data.raw["game"]["bossRules"];
+            let hcr = &br["hiddenCore"];
+            let diff = br["difficulty"].as_str().unwrap_or("");
+            let ok_diff = hcr["difficulties"].as_array().map(|a| a.iter().any(|x| x.as_str() == Some(diff))).unwrap_or(false);
+            let eligible = victory && c.seats[0].setup.hidden_boss_id.is_some() && d.hidden_round().is_some() && ok_diff
+                && c.seats[0].hidden_layer_sum > hcr["multi"].as_f64().unwrap() && team_lp > hcr["minTeamLpExclusive"].as_f64().unwrap();
+            if !eligible { outcome = Some((victory, false, false)); break; }
+            continue;
+        }
+        // ---- COMBAT: each seat's own field
+        c.set_all(|g| g.phase = Phase::Combat);
+        let mut results: Vec<Option<Value>> = vec![None; SEATS];
+        for &i in &alive { c.take(i); results[i] = Some(run_normal_seat(&mut c.seats[i], &sim, i)); }
+        // ---- 联防
+        let plan = plan_unite(&c, &results);
+        let unite = plan.as_ref().map(|p| { c.set_all(|g| g.phase = Phase::Combat); run_unite(&mut c, &sim, p, &results) });
+        let surv = match (&plan, &unite) { (Some(p), Some(u)) if !u.is_null() => Some(unite_survivors(p, u)), _ => None };
+        if let (Some(p), Some(u)) = (&plan, &unite) {
+            for &i in &alive { runs[i].unite.push(json!({ "r": r, "helpers": p.helpers, "leakers": p.leakers, "sent": p.leaked.len(),
+                "through": surv.map(|s| p.leakers.iter().map(|&k| s[k]).sum::<f64>()), "helper": p.helpers.contains(&i), "leaker": p.leakers.contains(&i),
+                "killed": u.get("perPlayer").and_then(|x| x.get(pid(i))).and_then(|x| x.get("killed")).cloned().unwrap_or(Value::Null) })); }
+        }
+        // ---- SETTLE
+        c.set_all(|g| g.phase = Phase::Settle);
+        for &i in &alive {
+            let pp = results[i].clone().unwrap_or_else(crate::teach::empty_per_player);
+            let leaker_surv = match (&plan, surv) { (Some(p), Some(s)) if p.leakers.contains(&i) => Some(s[i]), _ => None };
+            let up = unite.as_ref().and_then(|u| u.get("perPlayer")).and_then(|x| x.get(pid(i))).cloned();
+            c.take(i);
+            crate::teach::settle_normal_ex(&mut c.seats[i], &pp, leaker_surv, up.as_ref());
+        }
+        if c.alive().is_empty() { outcome = Some((false, false, false)); break; }
+    }
+    // ---- the four GameOut: the team's outcome in every seat's `real`
+    let (win, hid, hcl) = match outcome { Some((v, h, cl)) => (Some(v), h, Some(cl)), None => (None, false, None) };
+    let fa_v = if win == Some(true) { 1.0 } else { fa.as_ref().map(|x| x.share).unwrap_or(0.0) };
+    let hc_v = if hcl == Some(true) { 1.0 } else { hc.as_ref().map(|x| x.share).unwrap_or(0.0) };
+    let r_real = cfg.real_scale * (fa_v + hc_v);
+    let ob = |x: Option<bool>| x.map(Value::Bool).unwrap_or(Value::Null);
+    let mut outs = vec![];
+    for (i, sr) in runs.into_iter().enumerate() {
+        let g = &c.seats[i];
+        let mut v = json!({ "win": ob(win), "hid": hid, "hcl": ob(hcl), "fa": jn(crate::jsmath::fixed_num(fa_v, 4)), "hc": jn(crate::jsmath::fixed_num(hc_v, 4)),
+            "faLp": sr.fa_lp.map(jn).unwrap_or(Value::Null), "faEndLp": fa.as_ref().map(|_| jn(g.lp)).unwrap_or(Value::Null), "hidSum": jn(g.hidden_layer_sum),
+            "dead": !g.alive && g.round < d.boss_round(), "round": g.round, "lp": sr.lp_real, "lvl": g.shop.level,
+            "coop": { "mode": d.mode_id, "seat": i, "seats": SEATS, "draft": draft, "pairs": pairs_log, "teamLp": jn(team_lp), "unite": sr.unite } });
+        let o = v.as_object_mut().unwrap();
+        if !sr.auto_sold.is_empty() { o.insert("autoSell".into(), json!(sr.auto_sold)); }
+        if !sr.hand_full.is_empty() { o.insert("handFull".into(), json!(sr.hand_full)); }
+        let diy = sr.diy_out.map(|(picks, nsteps)| json!({ "picks": picks, "steps": nsteps, "stock": g.diy_stock_json() }));
+        outs.push(GameOut { seed, hard_ban: false, rounds: g.round, scores: sr.scores, err: None, bounty: g.econ_bounty, steps: sr.steps, trace: sr.tr, obs_dim,
+            pdata: vec![], lp_track: vec![], teach: vec![], fin: None, score_cut: None, real: Some(v.to_string()), r_real: Some(r_real), band: g.band_id.clone().unwrap_or_default(),
+            diy, branches: None, detail: vec![] });
+    }
+    outs
+}

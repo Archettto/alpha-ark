@@ -219,15 +219,23 @@ fn main() {
     let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let jobs: usize = get(6, &(1.max(10.min(cpus.saturating_sub(4)))).to_string()).parse().unwrap();
     if out.is_empty() || mode != "policy" || net.is_empty() { eprintln!("usage: sh_env <out_dir> policy <games> <seed0> <net> [greedy=0] [jobs]  (policy mode with a net only)"); std::process::exit(2); }
-    for (k, want) in [("ECON_MODE", "mode_single_20"), ("ECON_SCORE", "score7.mjs")] {
-        if let Ok(v) = std::env::var(k) { if !v.is_empty() && v != want { eprintln!("{}={} is not ported (only {})", k, v, want); std::process::exit(2); } }
-    }
+    // ECON_MODE: mode_single_20 (default), or a co-op mode (联合模拟, crate::coop: four seats played by the net, ECON_REAL=1;
+    // ported and checked for 终极模拟 mode_multi_abyss); a co-op game writes one games[] entry per seat
+    let econ_mode = std::env::var("ECON_MODE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "mode_single_20".into());
+    let coop = econ_mode.starts_with("mode_multi_");
+    if econ_mode != "mode_single_20" && econ_mode != "mode_multi_abyss" { eprintln!("ECON_MODE={} is not ported (mode_single_20, mode_multi_abyss)", econ_mode); std::process::exit(2); }
+    if let Ok(v) = std::env::var("ECON_SCORE") { if !v.is_empty() && v != "score7.mjs" { eprintln!("ECON_SCORE={} is not ported (only score7.mjs)", v); std::process::exit(2); } }
     // ECON_BAND (env_full.mjs, default band_bonus): the seat's strategy; only the ported ones run
     let band = std::env::var("ECON_BAND").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| stronghold_rs::env::DEFAULT_BAND.to_string());
     if !stronghold_rs::env::PORTED_BANDS.contains(&band.as_str()) { eprintln!("ECON_BAND={}: this strategy's effects (command, opening strategy, band rules) are not ported (ported: {})", band, stronghold_rs::env::PORTED_BANDS.join(", ")); std::process::exit(2); }
     // ECON_REAL=1 (env_full.mjs 1eca028): real battles, the match played out; the teacher is off in that mode
     let real = std::env::var("ECON_REAL").map(|v| v == "1").unwrap_or(false);
     let teach = !real && std::env::var("ECON_TEACH").map(|v| v == "1").unwrap_or(false);
+    if coop {
+        if !real { eprintln!("ECON_MODE={}: the co-op match needs ECON_REAL=1 (real battles: 联防 and the shared boss fields)", econ_mode); std::process::exit(2); }
+        for k in ["ECON_GEN", "ECON_PICK", "SH_HC_BRANCH"] { if std::env::var(k).map(|v| !v.is_empty() && v != "0").unwrap_or(false) { eprintln!("ECON_MODE={}: {} is not ported for the co-op match (the built-in layout is used)", econ_mode, k); std::process::exit(2); } }
+        if std::env::var("SH_BOSSRULES").map(|v| v.is_empty()).unwrap_or(true) { eprintln!("ECON_MODE={}: set SH_BOSSRULES to the mode's boss rules (data/bossrules_{}.json)", econ_mode, econ_mode); std::process::exit(2); }
+    }
     for k in ["ECON_TRACE", "ECON_DIAG", "ECON_FORCE_SPEND", "ECON_FORCE_FIELD", "ECON_BANOBS"] {
         if std::env::var(k).map(|v| !v.is_empty() && v != "0").unwrap_or(false) { eprintln!("{} is not ported", k); std::process::exit(2); }
     }
@@ -248,10 +256,10 @@ fn main() {
     if !real && std::env::var("ECON_PICK").map(|v| !v.is_empty() && v != "0").unwrap_or(false) { eprintln!("ECON_PICK is ported for ECON_REAL=1 only (the picker test of ECON_TEACH is not)"); std::process::exit(2); }
     std::fs::create_dir_all(&out).unwrap();
     let t0 = std::time::Instant::now();
-    let sh = Arc::new(Shared::load(Some(&net)));
+    let sh = Arc::new(Shared::load_mode(Some(&net), &econ_mode));
     let cfg = Arc::new(cfg);
     // results by game index; written in order as soon as the prefix is complete
-    let slots: Arc<Mutex<Vec<Option<Result<GameOut, String>>>>> = Arc::new(Mutex::new((0..games).map(|_| None).collect()));
+    let slots: Arc<Mutex<Vec<Option<Result<Vec<GameOut>, String>>>>> = Arc::new(Mutex::new((0..games).map(|_| None).collect()));
     let next = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(AtomicUsize::new(0));
     let mut hs = vec![];
@@ -262,7 +270,7 @@ fn main() {
             if i >= games { break; }
             let seed = seed0 + i as u32;
             let tp = stronghold_rs::tprof::start();
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_game(&sh, &cfg, seed, None)))
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if coop { stronghold_rs::coop::run_coop(&sh, &cfg, seed) } else { vec![run_game(&sh, &cfg, seed, None)] }))
                 .map_err(|e| e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "panic".into()));
             stronghold_rs::tprof::stop(tp, stronghold_rs::tprof::GAME);
             slots.lock().unwrap()[i] = Some(r);
@@ -287,7 +295,7 @@ fn main() {
             let item = { let mut s = slots.lock().unwrap(); s[*w].take() };
             let item = match item { Some(x) => x, None => { if upto_all { std::thread::sleep(std::time::Duration::from_millis(2)); continue; } else { break; } } };
             match item {
-                Ok(o) => {
+                Ok(outs) => for o in outs {
                     if teach {
                         if !o.teach.is_empty() { std::fs::create_dir_all(format!("{}/teach", out)).unwrap(); std::fs::write(format!("{}/teach/{}.jsonl", out, o.seed), o.teach.join("\n") + "\n").unwrap(); }
                         for p in &o.pdata { pdata_lines.push(p.to_string()); }
@@ -315,7 +323,7 @@ fn main() {
                     }
                     rows.push(game_json(&o, n_tot, k_tot, n, k));
                     n_tot += n; k_tot += k;
-                }
+                },
                 Err(e) => {
                     let e: String = format!("{}", e).chars().take(800).collect();
                     rows.push(Row { json: format!("{{\"seed\":{},\"start\":{},\"kstart\":{},\"n\":0,\"k\":0,\"R\":0,\"err\":{}}}", seed0 + *w as u32, n_tot, k_tot, jstr(&e)), ok: false, r: 0.0, dmg: 0.0, surv: 0.0, real: None, diy: None });
