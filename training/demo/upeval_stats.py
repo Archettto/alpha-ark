@@ -218,7 +218,9 @@ def report(S, names):
     cols = ' | '.join(names)
     w(f'| | {cols} |'); w('|---' * (len(names) + 1) + '|')
     row = lambda label, f: w(f'| {label} | ' + ' | '.join(f(S[nm]) for nm in names) + ' |')
-    row('games (errors)', lambda s: f"{s['n']} ({s['err']})")
+    # errors: games that did not finish; then games that finished but the engine reported an error in (a strategy exception
+    # it caught leaves that prep to the engine: the seat is made Ready as it stands), counted in the rates — they should be 0
+    row('games (errors / engine errors)', lambda s: f"{s['n']} ({s['err']} / {s.get('errorGames', 0)})")
     for lab, key in (('FA 通关', 'faClear'), ('FA 前阵亡', 'dead'), ('FA 失败', 'faLost'), ('HC 解锁', 'hcUnlocked'), ('FA 胜但未达 HC 门槛', 'faWonNotEligible'),
                      ('HC 通关（全部局）', 'hcClear'), ('HC 通关（已解锁）', 'hcClearOfUnlocked')):
         row(lab, lambda s, key=key: pct(s['outcome'][key]))
