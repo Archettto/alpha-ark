@@ -183,7 +183,9 @@ pub fn tile_counts(m: &MapTiles, field: &str) -> [i16; 5] {
 
 /// one decision's tokens (n = i.len() / TI) and per candidate two pointers (token index, −1 none)
 #[derive(Clone, Debug, Default)]
-pub struct Toks { pub i: Vec<i16>, pub f: Vec<f32>, pub ptr: Vec<[i16; 2]> }
+pub struct Toks { pub i: Vec<i16>, pub f: Vec<f32>, pub ptr: Vec<[i16; 2]>,
+    /// 联合模拟: the acting seat's teammates as of the last snapshot (crate::econ::team); None in solo games
+    pub tm: Option<std::sync::Arc<super::team::Team>> }
 impl Toks {
     pub fn n(&self) -> usize { self.i.len() / TI }
     fn push(&mut self) -> (usize, usize) { let t = self.n(); self.i.extend_from_slice(&[0; TI]); self.f.extend_from_slice(&[0.0; TF]); (t * TI, t * TF) }
@@ -384,6 +386,7 @@ impl<'d> Game<'d> {
                 _ => [-1, -1],
             });
         }
+        tk.tm = super::team::current();
         tk
     }
 }

@@ -44,3 +44,38 @@ fn a_copy_taken_by_one_seat_is_gone_for_the_others() {
     assert_eq!(c.take(3).pool.left(base), cap - 1, "a sale returns the copy to the shared pool");
     assert!(c.pool_check().is_ok(), "{:?}", c.pool_check());
 }
+
+// the prep is interleaved: every cycle each seat still playing makes one decision, the order shuffled per cycle on the round's
+// own stream; a seat that ends leaves the rotation (no data needed)
+#[test]
+fn prep_decisions_interleave_one_step_at_a_time() {
+    use stronghold_rs::coop::interleave_prep;
+    let want = [5usize, 1, 3, 8];   // decisions each seat makes before its End
+    let run = |seed: u32, round: i64| {
+        let mut made = [0usize; 4];
+        let seq = interleave_prep(&[0, 1, 2, 3], seed, round, |i| { made[i] += 1; made[i] >= want[i] });
+        (seq, made)
+    };
+    let (seq, made) = run(4242, 3);
+    assert_eq!(made, want, "every seat makes exactly its own decisions");
+    assert_eq!(seq.len(), want.iter().sum::<usize>());
+    // cycle by cycle: each seat not yet finished exactly once per cycle
+    let mut left = want; let mut k = 0; let mut orders = vec![];
+    while k < seq.len() {
+        let live: Vec<usize> = (0..4).filter(|&i| left[i] > 0).collect();
+        let mut cyc = seq[k..k + live.len()].to_vec();
+        orders.push(cyc.clone());
+        cyc.sort();
+        assert_eq!(cyc, live, "cycle at {} of {:?}", k, seq);
+        for &i in &live { left[i] -= 1; }
+        k += live.len();
+    }
+    // not blocked by seat: seat 3's eight decisions are spread over the whole prep, the others' come between them
+    let pos3: Vec<usize> = seq.iter().enumerate().filter(|x| *x.1 == 3).map(|x| x.0).collect();
+    assert!(pos3[pos3.len() - 1] - pos3[0] + 1 > pos3.len(), "seat 3's decisions are not one block: {:?}", seq);
+    assert!(seq[pos3[0]..pos3[pos3.len() - 1]].iter().filter(|&&i| i == 0).count() >= 3, "seat 0 plays between seat 3's decisions: {:?}", seq);
+    // the order is reshuffled per cycle (the first four full cycles are not all the same) and the same seed / round gives the same
+    assert!(orders.iter().take(3).any(|o| o != &orders[0]) || orders[0] != vec![0, 1, 2, 3], "{:?}", orders);
+    assert_eq!(run(4242, 3).0, seq);
+    assert_ne!(run(4242, 4).0, seq, "another round, another order");
+}

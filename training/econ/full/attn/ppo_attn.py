@@ -1,11 +1,24 @@
 """PPO for the attention net (DESIGN.md step 6): rl/ppo_full.py's loop with AttnNet on the SH_TOK tokens.
 
   python ppo_attn.py [--mode single_20|multi_abyss] <init .pt (train.py best.pt / a state.pt)> <run dir> [iters=150] [games=3000] [jobs=44]
+  python ppo_attn.py --mode multi_abyss --coop-nets <init .pt> <run dir> [iters] [games] [jobs]   (one net per strategy, below)
 
 --mode (or ECON_MODE=mode_<…>; default: the environment's, else single_20) picks the game mode the rollouts play. multi_abyss = 联合模拟
 终极模拟 (engine/src/coop.rs): four seats played by the net, each seat's steps a trajectory of its own with the team's reward, so a
 rollout of GAMES matches holds 4 × GAMES trajectories; the co-op settings (SH_BOSSRULES, the 终极模拟 enemy buffs) come from env.sh
 when it is sourced with the mode set (ECON_MODE=mode_multi_abyss source env.sh), or are filled in here.
+
+--coop-nets (with --mode multi_abyss; 2026-12-16): one net per strategy, the four trained at once. Each band (复奏 band_bonus,
+小贾斯汀 band_fund, 阿米娅 band_amiya, 华法琳 band_takecare) has its own net, optimizer, frozen reference (KL) and value-head rescale, all
+starting from <init> with the 联合模拟 teammate pathway added at zero (model.py team=True: the seat sees its teammates' operators,
+bonds / layers, LP, shop level, band, deploy count as of the last round start / end snapshot). Each iteration exports the four
+(<run>/<band>/cur), plays GAMES co-op matches with ECON_COOP_NETS pointing each seat at its band's net (the seats take the four
+bands), and updates every band's net by PPO on the trajectories of its own seats only (advantages normalised per band). The
+reward of a seat is real_reward.py's co-op reward: ECON_COOP_RW_SCALE (30) × its own share of the Hidden Core pool's HP
+(real.coop.hcDmg). Saved per band: <run>/<band>/state.pt, cur (+ .json), net_NNN.pt at the evaluations, log.txt (one line per
+iteration); <run>/log.txt gets the match line and every band's line. ECON_CMD_CAND=1: 小贾斯汀's net gets the command
+candidate's type row 13 as a copy of REFRESH (rl/widen_cmd.py's rule) at a fresh start — only that band ever sees the candidate.
+Not with ECON_OVERLAP, data parallel, ECON_VPROBE, ECON_REF_CACHE, ECON_KEEP, ECON_INFER, ECON_COMPILE*.
 
 Each iteration: export the net (export.py format) → sh_env plays GAMES sampled games with it and SH_TOK=1 → GAE (γ = 1,
 λ 0.95; rewards full_net.game_rewards: real_reward terminal, optional γΦ′−Φ shaping) → EPOCHS passes of clipped PPO over
@@ -71,7 +84,7 @@ import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'rl'))
-from model import AttnNet, pad_emb, pad_adam  # noqa: E402
+from model import AttnNet, pad_emb, pad_adam, pad_team, TM_N, TM_UNITS, TM_UI, TM_F  # noqa: E402
 from tokens import Run  # noqa: E402
 from full_net import game_rewards, game_R, comp, GAMMA, REW, REAL_RW, FULL, PHI_W  # noqa: E402
 import full_net  # noqa: E402
@@ -80,8 +93,13 @@ import full_net  # noqa: E402
 if '--mode' in sys.argv:
     _i = sys.argv.index('--mode'); _m = sys.argv[_i + 1]; del sys.argv[_i:_i + 2]
     os.environ['ECON_MODE'] = _m if _m.startswith('mode_') else f'mode_{_m}'
+# --coop-nets: one net per strategy in the co-op mode (below)
+COOP_NETS = '--coop-nets' in sys.argv
+if COOP_NETS: sys.argv.remove('--coop-nets')
+COOP_BANDS = ['band_bonus', 'band_fund', 'band_amiya', 'band_takecare']
 MODE = os.environ.get('ECON_MODE') or 'mode_single_20'
 if MODE not in ('mode_single_20', 'mode_multi_abyss'): sys.exit(f'ppo_attn: mode {MODE} is not ported (single_20, multi_abyss)')
+if COOP_NETS and not MODE.startswith('mode_multi_'): sys.exit('ppo_attn: --coop-nets needs the co-op mode (--mode multi_abyss)')
 if MODE.startswith('mode_multi_'):
     _root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', '..'))
     os.environ.setdefault('SH_BOSSRULES', os.path.join(_root, 'data', f'bossrules_{MODE}.json'))
@@ -144,14 +162,16 @@ def export(m, path):
     np.concatenate(buf).astype('<f4').tofile(path + '.tmp')
     spec = dict(kind='attn', d=m.d, heads=m.xattn.num_heads, layers=len(m.enc.layers), ffn=m.enc.layers[0].linear1.out_features, dyn=m.dyn,
                 off=m.off.tolist(), chess_off=m.sec_off['chess'], item_off=m.sec_off['item'], tensors=tensors)
+    if getattr(m, 'team', False): spec['team'] = dict(n=TM_N, units=TM_UNITS, ui=TM_UI, f=TM_F)
     json.dump(spec, open(path + '.json.tmp', 'w'))
     os.replace(path + '.tmp', path); os.replace(path + '.json.tmp', path + '.json')
 
 
-def load_init():
+def load_init(team=False):
+    """the init net (team: with the 联合模拟 teammate pathway, added at zero when the init has none)"""
     s = torch.load(init, map_location='cpu', weights_only=False)
     sd = s['net'] if 'net' in s else s.get('model', s)
-    m = AttnNet(dyn=sd['ldyn.weight'].shape[1]); m.load_state_dict(pad_emb(dict(sd), m))
+    m = AttnNet(dyn=sd['ldyn.weight'].shape[1], team=team); m.load_state_dict(pad_team(pad_emb(dict(sd), m), m))
     if 'net' not in s:   # an imitation checkpoint: value head standardised → PPO units (REW × reward)
         rj = os.path.join(os.path.dirname(init), 'result.json')
         mu = float(os.environ.get('ECON_ATTN_RMU') or json.load(open(rj))['R_mu']); sd_ = float(os.environ.get('ECON_ATTN_RSD') or json.load(open(rj))['R_sd'])
@@ -294,10 +314,10 @@ def infer_up():
     raise RuntimeError('infer_server: no socket after 120 s')
 
 
-def start_collect(out, games, seed0, greedy, net_path):
+def start_collect(out, games, seed0, greedy, net_path, extra=None):
     """sh_env in the background; stdout / stderr go to files beside the run dir (a pipe left unread while the update runs would
-    block it)"""
-    env = dict(os.environ, SH_TOK='1'); is_eval = os.path.basename(out) == 'eval'; jobs = JOBS
+    block it); extra: more environment (--coop-nets: ECON_COOP_NETS)"""
+    env = dict(os.environ, SH_TOK='1', **(extra or {})); is_eval = os.path.basename(out) == 'eval'; jobs = JOBS
     if is_eval:   # ECON_TRAIN_ONLY=<VAR>,…: training-only curricula (SH_BAN_W …), off for the evals
         for k in os.environ.get('ECON_TRAIN_ONLY', '').split(','):
             if k.strip(): env.pop(k.strip(), None)
@@ -327,8 +347,8 @@ def finish_collect(h):
     return info
 
 
-def collect(out, games, seed0, greedy, net_path=netp):
-    return finish_collect(start_collect(out, games, seed0, greedy, net_path))
+def collect(out, games, seed0, greedy, net_path=netp, extra=None):
+    return finish_collect(start_collect(out, games, seed0, greedy, net_path, extra))
 
 
 def dev_file(path, dt, shape, chunk=1 << 28):
@@ -366,6 +386,11 @@ class Roll:
         self.a = G(r.a.astype(np.int64)); self.logp = G(r.logp); self.value = r.value
         self.phi = np.fromfile(os.path.join(d, 'phi.f32'), np.float32)
         self.kc_np = r.kc; self.tn_np = r.tn; self.round = r.round
+        # 联合模拟: the teammate input per step (tok.json "team"), else None
+        self.tmu = self.tmf = None
+        if r.tmu is not None:
+            if gpu: self.tmu, self.tmf = dev_file(r.tmu.filename, np.int16, r.tmu.shape), dev_file(r.tmf.filename, np.float16, r.tmf.shape)
+            else: self.tmu, self.tmf = T(np.asarray(r.tmu)), T(np.asarray(r.tmf))
         self.D = self.ti.device
 
     def batch(self, ix, ix_np=None):
@@ -384,6 +409,7 @@ class Roll:
                  cB=self.cB[kix].long(), cI=self.cI[kix].long(), cY=self.cY[kix].long(), cd=self.cd[kix].float(),
                  cp=torch.where(km[..., None], self.cp[kix].long(), torch.full((len(ix), Km, 2), -1, dtype=torch.long, device=self.D)), cmask=km,
                  _kix=kix)   # the candidates' flat indices (ECON_REF_CACHE); AttnNet reads only its own keys
+        if self.tmu is not None: b['tmu'] = self.tmu[i].long(); b['tmf'] = self.tmf[i].float()
         return {k: v.to(dev, non_blocking=True) for k, v in b.items()}
 
 
@@ -590,7 +616,7 @@ def prep(R):
     mc = mc_ret(R); ev_ = 1 - float(np.var(mc - values)) / max(float(np.var(mc)), 1e-12)   # of the Monte-Carlo returns (as the B/E study)
     multi_np = R.kc_np > 1
     A = torch.from_numpy((adv - adv[multi_np].mean()) / (adv[multi_np].std() + 1e-8)).to(dev); Rt = torch.from_numpy(ret).to(dev)
-    return dict(values=values, A=A, Rt=Rt, rd_t=rd_t, ph_t=ph_t, mc=mc, ev=ev_, RLA=ref_logp(R) if REF_CACHE else None)
+    return dict(values=values, adv=adv, A=A, Rt=Rt, rd_t=rd_t, ph_t=ph_t, mc=mc, ev=ev_, RLA=ref_logp(R) if REF_CACHE else None)
 
 
 def mb_terms(b, ai, blogp, Ab, Rtb, rla, vpb, warm):
@@ -641,14 +667,16 @@ def roll_rm(rdir):
             if f.rsplit('.', 1)[-1] in ('f16', 'i16', 'u16', 'u8', 'i32', 'f32'): os.remove(os.path.join(rdir, f))
 
 
-def update(R, c, it):
-    """EPOCHS passes over the rollout in minibatches of MB (this rank's share of each); → mean logged terms (every rank's)"""
+def update(R, c, it, sel=None):
+    """EPOCHS passes over the rollout in minibatches of MB (this rank's share of each); → mean logged terms (every rank's). sel: only
+    these steps (--coop-nets: one band's seats)"""
     acc = torch.zeros(6, dtype=torch.float64, device=dev); nmb = 0
     net.train()
-    per_ep = -(-(int(R.N * UPD_FRAC) if UPD_FRAC < 1 else R.N) // MB)
+    NS = R.N if sel is None else len(sel)
+    per_ep = -(-(int(NS * UPD_FRAC) if UPD_FRAC < 1 else NS) // MB)
     for ep in range(EPOCHS):
-        perm = rng.permutation(R.N)
-        if UPD_FRAC < 1: perm = perm[:int(R.N * UPD_FRAC)]
+        perm = rng.permutation(NS) if sel is None else sel[rng.permutation(NS)]
+        if UPD_FRAC < 1: perm = perm[:int(NS * UPD_FRAC)]
         perm_r = torch.as_tensor(perm, device=R.D); perm_d = perm_r if R.D == dev else torch.as_tensor(perm, device=dev)   # once per epoch
         for j in range(0, len(perm), MB):
             lo, hi, ok = my_part(j, len(perm))
@@ -704,6 +732,99 @@ if WORLD > 1 and not MAIN:   # a helper rank: the update of each rollout rank 0 
         if it < 0: break
         dp_weights(); rd = os.path.join(runp, 'roll' if k == 2 else f'roll{k}'); R = Roll(rd, GPU_ROLL); roll_rm(rd); c = prep(R); update(R, c, it); del R
     dist.destroy_process_group(); sys.exit(0)
+
+
+def coop_band(b):
+    """--coop-nets: band b's net (team pathway at zero), its frozen reference, optimizer and start iteration (<run>/<band>/state.pt)"""
+    import copy
+    bd = os.path.join(runp, b); os.makedirs(bd, exist_ok=True)
+    n_ = load_init(team=True).to(dev)
+    if os.environ.get('ECON_CMD_CAND') == '1' and b == 'band_fund':   # the command candidate's type row (rl/widen_cmd.py's rule)
+        with torch.no_grad(): n_.ctemb.weight[13] = n_.ctemb.weight[3]
+    r_ = copy.deepcopy(n_)
+    for p in r_.parameters(): p.requires_grad_(False)
+    r_.eval()
+    o_ = torch.optim.Adam(n_.parameters(), lr=LR, eps=1e-5); st0 = 0
+    sp_ = os.path.join(bd, 'state.pt')
+    if os.path.exists(sp_):
+        s = torch.load(sp_, map_location=dev, weights_only=False)
+        n_.load_state_dict(pad_team(pad_emb(dict(s['net']), n_), n_)); o_.load_state_dict(s['opt']); st0 = s['iter'] + 1
+    if ZERO_IN: zero_in(r_); zero_in(n_, at=st0)
+    return dict(net=n_, ref=r_, opt=o_, start=st0, dir=bd, cur=os.path.join(bd, 'cur'), log=open(os.path.join(bd, 'log.txt'), 'a', encoding='utf-8'))
+
+
+def coop_use(B):
+    """make band state B the one update() / upd_mb() / mb_terms() work on"""
+    global net, ref, opt, fnet
+    net, ref, opt = B['net'], B['ref'], B['opt']; fnet = net
+
+
+def coop_main():
+    """--coop-nets: the four strategies' nets trained at once on shared co-op rollouts (see the module docstring)"""
+    global rng
+    bad = [k for k, on in (('ECON_OVERLAP', OVERLAP), ('data parallel', WORLD > 1), ('ECON_VPROBE', VPROBE), ('ECON_REF_CACHE', REF_CACHE), ('ECON_KEEP', KEEP),
+                           ('ECON_INFER', INFER), ('ECON_COMPILE', COMPILE or COMPILE_LOSS), ('ECON_BENCH', BENCH)) if on]
+    if bad: sys.exit(f"ppo_attn --coop-nets: not supported with {', '.join(bad)}")
+    if not REAL_RW: sys.exit('ppo_attn --coop-nets: needs ECON_REAL_RW=1 (the co-op reward of real_reward.py; source env.sh)')
+    import real_reward
+    B = {b: coop_band(b) for b in COOP_BANDS}
+    st = min(x['start'] for x in B.values())
+    rng = np.random.default_rng(st)
+    print(f"ppo_attn --coop-nets: start {st} mode {MODE} iters {ITERS} games {GAMES} (× 4 seats) jobs {JOBS} dev {dev} gpu_roll {GPU_ROLL} bf16 {BF16} "
+          f"bands {' '.join(COOP_BANDS)} coop reward × {real_reward.COOP_RW_SCALE:g} hcDmg", flush=True)
+    nets_env = lambda: {'ECON_COOP_NETS': ','.join(f"{b}={B[b]['cur']}" for b in COOP_BANDS)}
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    for it in range(st, ITERS):
+        t0 = time.time(); prog(it=it, phase='wait', t_iter=t0, t_phase=t0, ep=0, mb=0)
+        for b in COOP_BANDS: export(B[b]['net'], B[b]['cur'])
+        rdir = os.path.join(runp, 'roll')
+        info = collect(rdir, GAMES, 70_000_000 + it * 10_000, False, B[COOP_BANDS[0]]['cur'], nets_env())
+        t1 = time.time(); prog(phase='load', t_phase=t1)
+        R = Roll(rdir, GPU_ROLL)
+        if R.N == 0: raise RuntimeError(f'the rollout recorded no steps ({info})')
+        if R.tmu is None: raise RuntimeError('the co-op rollout has no team input (tmu.i16 / tmf.f16): an sh_env from before 2026-12-16?')
+        prog(phase='prep', t_phase=time.time()); c = prep(R)   # GAE along every seat's own path (its steps carry its own net's values)
+        bandof = np.full(R.N, -1, np.int64)
+        for g in R.meta['games']:
+            if g['n'] and g.get('band') in COOP_BANDS: bandof[g['start']:g['start'] + g['n']] = COOP_BANDS.index(g['band'])
+        line = (f"iter {it} games {info['games']} err {info['errors']} R {info['R']:.3f} median {info['median']:.3f} steps {R.N} {real_str(info).strip()} "
+                f"roll {info['_sec']:.0f}s")
+        lines = []
+        for bi, b in enumerate(COOP_BANDS):
+            sel = np.nonzero(bandof == bi)[0]
+            gs = [g for g in R.meta['games'] if g.get('band') == b and not g.get('err')]
+            if len(sel) == 0: lines.append(f"iter {it} band {b} seats {len(gs)} steps 0: no update"); continue
+            ms = sel[R.kc_np[sel] > 1]; adv = c['adv']
+            A = np.zeros(R.N, np.float32); A[sel] = (adv[sel] - adv[ms].mean()) / (adv[ms].std() + 1e-8)
+            mc, vals = c['mc'][sel], c['values'][sel]
+            ev_b = 1 - float(np.var(mc - vals)) / max(float(np.var(mc)), 1e-12)
+            coop_use(B[b]); prog(phase=f'ppo {b}', t_phase=time.time())
+            s_ = update(R, dict(c, A=torch.from_numpy(A).to(dev), ev=ev_b), it, sel)
+            rw = [game_R(g) for g in gs]; hd = [((g.get('real') or {}).get('coop') or {}).get('hcDmg', 0.0) for g in gs]
+            fd = [((g.get('real') or {}).get('coop') or {}).get('faDmg', 0.0) for g in gs]
+            bl = (f"iter {it} band {b} seats {len(gs)} R {np.mean(rw):.3f} hcDmg {np.mean(hd):.4f} faDmg {np.mean(fd):.4f} steps {len(sel)} "
+                  f"pl {s_['pl']:.4f} vl {s_['vl']:.3f} ev {ev_b:.3f} ent {s_['ent']:.3f} kl {s_['kl']:.4f} klBC {s_['klbc']:.3f} clip {s_['clip']:.3f}")
+            lines.append(bl); B[b]['log'].write(bl + '\n'); B[b]['log'].flush()
+        del R
+        line += f" {time.time() - t0:.0f}s upd {time.time() - t1:.0f}s"
+        if EVAL_GAMES > 0 and (it % EVAL_EVERY == EVAL_EVERY - 1 or it == ITERS - 1):
+            prog(phase='eval', t_phase=time.time())
+            for b in COOP_BANDS: export(B[b]['net'], B[b]['cur'])
+            ev = collect(os.path.join(runp, 'eval'), EVAL_GAMES, 9_200_000, EVAL_GREEDY, B[COOP_BANDS[0]]['cur'], nets_env())
+            eg = json.load(open(os.path.join(runp, 'eval', 'games.json'), encoding='utf-8'))['games']
+            per = ' '.join(f"{b} {np.mean([game_R(g) for g in eg if g.get('band') == b and not g.get('err')] or [0]):.3f}" for b in COOP_BANDS)
+            line += f" | {'greedy' if EVAL_GREEDY else 'sampled'} eval {EVAL_GAMES}: R {ev['R']:.3f} median {ev['median']:.3f}{real_str(ev)} per band {per}"
+            for b in COOP_BANDS: torch.save({'net': B[b]['net'].state_dict()}, os.path.join(B[b]['dir'], f'net_{it:03d}.pt'))
+        for l in [line] + lines: print(l, flush=True); log.write(l + '\n')
+        log.flush(); prog(phase='save', t_phase=time.time())
+        for b in COOP_BANDS: torch.save({'net': B[b]['net'].state_dict(), 'opt': B[b]['opt'].state_dict(), 'iter': it}, os.path.join(B[b]['dir'], 'state.pt'))
+        if os.path.exists(os.path.join(runp, 'stop')):
+            os.remove(os.path.join(runp, 'stop')); print(f'stop file: ending after iteration {it}', flush=True); break
+    for b in COOP_BANDS: export(B[b]['net'], B[b]['cur'])
+
+
+if COOP_NETS:
+    coop_main(); sys.exit(0)
 print(f'ppo_attn: start {start} mode {MODE} iters {ITERS} games {GAMES} jobs {JOBS} dev {dev} gpu_roll {GPU_ROLL} bf16 {BF16} overlap {OVERLAP} ref_cache {REF_CACHE} keep {KEEP}'
       + (f' infer gpu {INFER_GPU or "same"} jobs {INFER_JOBS} eval {INFER_EVAL}' if INFER else '') + (f' ranks {WORLD}' if WORLD > 1 else ''), flush=True)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))   # a stop (kill / a job runner) runs the finally below: no orphan rollout

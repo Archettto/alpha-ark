@@ -4,7 +4,12 @@
 //! Every int column goes through the spec's `off` table (embedding row = off[type][column] + value; −1 = the net does not
 //! read the column): a net exported before a section existed — 'hcboss' (global column 5), 'stage' (global column 6,
 //! SH_MAP_FEAT) — ignores that column, and the float columns it never trained on are zeroed by attn/zero_inputs.py.
+//! 联合模拟 (2026-12-16): a net exported with the teammate pathway (spec "team", tensors tm_board / tm_lin / tm_proj) adds
+//! tm_proj(Σ_j u_j + tm_lin(features_j)) to the global token before the encoder when the step carries the team input (Toks.tm,
+//! crate::econ::team); without either, the forward is the one before. tm_proj starts at zero (model.py), so a widened net plays
+//! as the net it came from.
 use super::cands::Cand;
+use super::team::{Team, TM_F, TM_N, TM_UI, TM_UNITS};
 use super::tokens::{Toks, TF, TI};
 use serde_json::Value;
 
@@ -81,6 +86,8 @@ pub struct AttnNet {
     layers: Vec<Layer>, ln: Ln, v1: Lin, v2: Lin,
     ctemb: Vec<f32>, yemb: Vec<f32>, la: Lin, lb: Lin, li: Lin, ldyn: Lin, q1: Lin, q2: Lin, qln: Ln, xq: Lin, xk: Lin, xv: Lin, xout: Lin,
     oln: Ln, o1: Lin, o2: Lin,
+    /// 联合模拟's teammate pathway (crate::econ::team; spec "team"): tm_board (d), tm_lin (TM_F → d), tm_proj (d → d); None: a net without it
+    team: Option<(Vec<f32>, Lin, Lin)>,
 }
 
 /// 0.5 x (1 + erf(x / √2)) (PyTorch's exact GELU); erf by Abramowitz–Stegun 7.1.28 (|error| ≤ 3e-7, no exp: four squarings)
@@ -128,6 +135,8 @@ impl AttnNet {
     pub fn is_attn(path: &str) -> bool {
         std::fs::read_to_string(format!("{}.json", path)).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).map(|v| v["kind"] == "attn").unwrap_or(false)
     }
+    /// the net reads the 联合模拟 teammate input (crate::econ::team)
+    pub fn has_team(&self) -> bool { self.team.is_some() }
     pub fn load(path: &str) -> AttnNet {
         let spec: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}.json", path)).expect("attn spec")).unwrap();
         let buf = std::fs::read(path).expect("attn weights");
@@ -153,6 +162,13 @@ impl AttnNet {
         if super::cands::cmd_cand() && nct <= super::cands::T_CMD as usize { panic!("{}: ECON_CMD_CAND=1 needs {} candidate-type rows (T_CMD = {}), the net has {}: widen it with rl/widen_cmd.py", path, super::cands::T_CMD + 1, super::cands::T_CMD, nct); }
         let mut offt = [[-1i32; TI]; NTYPE];
         for (t, row) in spec["off"].as_array().unwrap().iter().enumerate() { for (c, x) in row.as_array().unwrap().iter().enumerate() { offt[t][c] = x.as_i64().unwrap() as i32; } }
+        // the teammate pathway (attn/model.py team=True): its sizes must be this build's
+        let team = if ts.contains_key("tm_proj.weight") {
+            let t = &spec["team"];
+            let want = [("n", TM_N), ("units", TM_UNITS), ("ui", TM_UI), ("f", TM_F)];
+            for (k, v) in want { if t[k].as_u64() != Some(v as u64) { panic!("{}: the net's team input {} = {}, this build has {}", path, k, t[k], v); } }
+            Some((g("tm_board").1.clone(), lin("tm_lin"), lin("tm_proj")))
+        } else { None };
         let layers = (0..nl).map(|l| {
             let p = format!("enc.layers.{}", l);
             Layer { ln1: ln(&format!("{}.norm1", p)), qkv: Lin::new(g(&format!("{}.self_attn.in_proj_weight", p)), ts.get(&format!("{}.self_attn.in_proj_bias", p))),
@@ -172,6 +188,7 @@ impl AttnNet {
             q1: lin("qmlp.0"), q2: lin("qmlp.2"), qln: ln("qln"),
             xq: xpart(0), xk: xpart(1), xv: xpart(2), xout: lin("xattn.out_proj"),
             oln: ln("out.0"), o1: lin("out.1"), o2: lin("out.3"),
+            team,
         }
     }
 
@@ -179,7 +196,7 @@ impl AttnNet {
 
     /// (candidate logits, value) for one decision: its tokens (ids `ti` n × TI, features `tf` n × TF, pointers per
     /// candidate) and candidates
-    pub fn forward(&self, w: &mut AttnWork, ti: &[i16], tf: &[f32], ptr: &[[i16; 2]], cands: &[Cand]) -> (Vec<f32>, f32) {
+    pub fn forward(&self, w: &mut AttnWork, ti: &[i16], tf: &[f32], ptr: &[[i16; 2]], cands: &[Cand], tm: Option<&Team>) -> (Vec<f32>, f32) {
         let d = self.d;
         let n = ti.len() / TI;
         // ---- token embeddings
@@ -200,6 +217,32 @@ impl AttnNet {
         self.fproj.fwd(&fin, n, &mut w.y);
         for (a, &b) in x.iter_mut().zip(&w.y) { *a += b; }
         w.e = fin;
+        // ---- 联合模拟: the teammates (crate::econ::team) into the global token, when the net has the pathway and the step the input
+        if let (Some((board, tl, tp)), Some(t)) = (&self.team, tm) {
+            let fin: Vec<f32> = t.f.iter().map(|&v| h16(v)).collect();
+            let mut s = Vec::new();
+            tl.fwd(&fin, TM_N, &mut s);
+            let mut sum = vec![0f32; d];
+            let mut v = vec![0f32; d];
+            for j in 0..TM_N {
+                let mut u = vec![0f32; d]; let mut nu = 0usize;
+                for k in 0..TM_UNITS {
+                    let r = &t.u[(j * TM_UNITS + k) * TM_UI..(j * TM_UNITS + k + 1) * TM_UI];
+                    if r[0] <= 0 { continue; }
+                    nu += 1;
+                    v.copy_from_slice(Self::row(&self.emb, d, self.chess_off + r[0] as usize));
+                    for &it in &r[1..4] { if it > 0 { for (a, &b) in v.iter_mut().zip(Self::row(&self.emb, d, self.item_off + it as usize)) { *a += b; } } }
+                    let ob = r[4] as f32;
+                    for (a, &b) in v.iter_mut().zip(board) { *a += ob * b; }
+                    for (a, &b) in u.iter_mut().zip(&v) { *a += b; }
+                }
+                let nf = nu.max(1) as f32;
+                for k in 0..d { sum[k] += u[k] / nf + s[j * d + k]; }
+            }
+            let mut add = Vec::new();
+            tp.fwd(&sum, 1, &mut add);
+            for (a, &b) in x[..d].iter_mut().zip(&add) { *a += b; }
+        }
         // ---- encoder (pre-norm)
         for l in &self.layers {
             l.ln1.apply(&x, n, &mut w.y);
@@ -277,4 +320,4 @@ impl AttnNet {
 }
 
 /// forward on an SH_TOK token set (crate::econ::tokens::Toks)
-pub fn forward_toks(net: &AttnNet, w: &mut AttnWork, tk: &Toks, cands: &[Cand]) -> (Vec<f32>, f32) { net.forward(w, &tk.i, &tk.f, &tk.ptr, cands) }
+pub fn forward_toks(net: &AttnNet, w: &mut AttnWork, tk: &Toks, cands: &[Cand]) -> (Vec<f32>, f32) { net.forward(w, &tk.i, &tk.f, &tk.ptr, cands, tk.tm.as_deref()) }

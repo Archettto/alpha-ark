@@ -8,5 +8,6 @@ pub mod encode;
 pub mod score;
 pub mod policy;
 pub mod tokens;
+pub mod team;
 pub mod attn;
 pub mod remote;

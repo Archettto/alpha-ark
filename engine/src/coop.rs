@@ -23,6 +23,7 @@ use crate::econ::cands::{Act, Cand, EnumExtra};
 use crate::econ::encode::{EncCache, St};
 use crate::econ::policy::Fwd;
 use crate::econ::score::ScoreOut;
+use crate::econ::team::{self, SeatSnap};
 use crate::env::{decide, enemies_now, no_autosell, Cfg, GameOut, Shared, Step, PORTED_BANDS};
 use crate::ev::{Ev, Hook};
 use crate::game::*;
@@ -103,6 +104,38 @@ fn coop_bands() -> &'static Option<Vec<String>> {
     static C: std::sync::OnceLock<Option<Vec<String>>> = std::sync::OnceLock::new();
     C.get_or_init(|| std::env::var("ECON_COOP_BANDS").ok().filter(|s| !s.is_empty()).map(|s| s.split(',').map(|x| x.trim().to_string()).collect()))
 }
+
+/// ECON_COOP_NETS=<band>=<net>,…: one attention net per strategy (export prefixes, loaded once per process); a seat whose band
+/// is not listed plays the main net (sh_env's net argument). Unset: every seat plays the main net.
+fn coop_nets() -> &'static Vec<(String, crate::econ::attn::AttnNet)> {
+    static C: std::sync::OnceLock<Vec<(String, crate::econ::attn::AttnNet)>> = std::sync::OnceLock::new();
+    C.get_or_init(|| {
+        let v = match std::env::var("ECON_COOP_NETS") { Ok(v) if !v.trim().is_empty() => v, _ => return vec![] };
+        v.split(',').filter(|e| !e.trim().is_empty()).map(|e| {
+            let (b, p) = e.split_once('=').unwrap_or_else(|| panic!("ECON_COOP_NETS: {} is not <band>=<net>", e));
+            let (b, p) = (b.trim(), p.trim());
+            if !PORTED_BANDS.contains(&b) { panic!("ECON_COOP_NETS: {} is not a ported band ({})", b, PORTED_BANDS.join(", ")); }
+            if !crate::econ::attn::AttnNet::is_attn(p) { panic!("ECON_COOP_NETS: {} ({}) is not an attention net export", p, b); }
+            let n = crate::econ::attn::AttnNet::load(p);
+            if n.dyn_w != crate::econ::cands::dyn_w() { panic!("ECON_COOP_NETS: {} reads {} dyn features, the candidates carry {} (ECON_MORPHFEAT)", p, n.dyn_w, crate::econ::cands::dyn_w()); }
+            (b.to_string(), n)
+        }).collect()
+    })
+}
+fn coop_net(band: &str) -> Option<&'static crate::econ::attn::AttnNet> { coop_nets().iter().find(|x| x.0 == band).map(|x| &x.1) }
+
+/// a seat acting: its own net (ECON_COOP_NETS) and its teammates as of the last snapshot (crate::econ::team) on this thread,
+/// cleared when dropped
+struct Acting;
+impl Acting {
+    fn new(i: usize, nets: &[Option<&'static crate::econ::attn::AttnNet>; SEATS], snaps: &[SeatSnap]) -> Acting {
+        crate::env::set_net_override(nets[i]);
+        team::set(Some(std::sync::Arc::new(team::assemble(snaps, i))));
+        Acting
+    }
+    fn clear() { crate::env::set_net_override(None); team::set(None); }
+}
+impl Drop for Acting { fn drop(&mut self) { Acting::clear(); } }
 
 /// match/phases.js enterBandDraft + pickBand / skipBand: the order shuffled on the draft stream (co-op), each seat one skip
 /// (refused to the last one left to pick; the skipper goes to the end), no two seats on one band. The seats choose among
@@ -386,7 +419,9 @@ pub fn pair_seats(alive: &[usize], seed: u32, salt: &str) -> Vec<Vec<usize>> {
 }
 
 /// one boss round's outcome: the pool share depleted, victory, the team LP after
-struct BossOut { victory: bool, share: f64 }
+struct BossOut { victory: bool, share: f64,
+    /// each seat's damage to the shared leader pool (perPlayer bossDamage) ÷ the pool's HP (0: a seat not in the fight)
+    dmg: [f64; SEATS] }
 
 /// startFinalAssault(hidden) → the round's boss fields (one per pair, the pairs drawn at the round's start) on one shared leader
 /// pool and the team LP (enemyLeak / lpLoss, the overtime drain from bossOvertimeAfterReal — a team with AI seats), stepped
@@ -455,15 +490,18 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
     for (b, _) in fields.iter_mut() { if !b.finished { set_hp(b, pool); b.force_end("timeout"); } }
     *team_lp = team.get();
     let victory = pool <= 0.0;
+    let mut dmg = [0.0f64; SEATS];
     for (b, g) in fields.iter() {
         for &i in g {
             let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get(pid(i))).cloned().unwrap_or(Value::Null);
+            let bd = pp.get("bossDamage").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            dmg[i] = if bd.is_finite() { crate::jsmath::max(0.0, bd) / max_hp } else { 0.0 };
             c.take(i);
             crate::teach::finish_final_seat(&mut c.seats[i], victory, &pp);
         }
     }
     sync_team_lp(c, *team_lp, lp_at_final);
-    BossOut { victory, share: crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - pool / max_hp)) }
+    BossOut { victory, share: crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - pool / max_hp)), dmg }
 }
 
 /// _syncTeamLp: the team LP shown per seat in proportion to each seat's LP at the Final Assault (largest remainders, ties by
@@ -486,29 +524,59 @@ fn sync_team_lp(c: &mut Coop, team_lp: f64, at: &[f64; SEATS]) {
 
 fn active_layers(g: &Game) -> f64 { g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum() }
 
-/// the policy's prep of one seat (env.rs run_game_cap's PREP loop and layoutOnly)
-fn prep_seat(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, bans_on: bool, diy_obs: bool, obs_dim: usize, r: i64) {
+/// one seat's state through an interleaved prep (env.rs run_game_cap's PREP loop locals)
+#[derive(Default)]
+struct PrepSt { steps_n: usize, fails: usize, froze: bool, fielded: Vec<u32>, benched: Vec<u32>, linked: Vec<u32>, done: bool }
+
+/// SH_COOP_PREPSEQ=1: real.coop.prepSeq, per round the seats in the order their prep decisions were made ([round, "0213…"])
+fn prep_seq_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_PREPSEQ").map(|v| v == "1").unwrap_or(false)) }
+
+/// the interleaved prep (2026-12-16): cycles in which every seat not yet finished makes one decision, the seats' order shuffled
+/// every cycle on the round's own stream (derive_seed(seed, "prep-order:<round>"), none of the match streams), so a buy is in the
+/// shared pool before the next seat's next decision, as with players acting at once. `step(i)` makes seat i's next decision and
+/// returns true when the seat is finished for this prep. → the seats in the order they stepped.
+pub fn interleave_prep(alive: &[usize], seed: u32, round: i64, mut step: impl FnMut(usize) -> bool) -> Vec<usize> {
+    let mut rng = Rng::new(derive_seed(seed, &format!("prep-order:{}", round)));
+    let mut live: Vec<usize> = alive.to_vec();
+    let mut seq = vec![];
+    while !live.is_empty() {
+        let mut order = live.clone();
+        rng.shuffle(&mut order);
+        for i in order { seq.push(i); if step(i) { live.retain(|&x| x != i); } }
+    }
+    seq
+}
+
+/// the start of a seat's prep (the policy's state for it)
+fn prep_begin(g: &mut Game, sh: &Shared, sr: &mut SeatRun, r: i64) {
     sr.st = St::default();
     sr.last = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(g)));
     if g.alive { sr.lp_real.push(vec![json!(r), jn(g.lp)]); }
-    let mut steps_n = 0; let mut fails = 0; let mut froze = false;
-    let mut fielded: Vec<u32> = vec![]; let mut benched: Vec<u32> = vec![]; let mut linked: Vec<u32> = vec![];
-    while steps_n < 160 {
-        let phase = if !g.offers.is_empty() && !(crate::econ::cands::offer_wait() && g.offer_blocked()) { "offer" } else { "econ" };
-        let ctx = g.cctx(&sh.tabs);
-        let cands: Vec<Cand> = if phase == "offer" { g.enumerate_offer(&sh.tabs, &ctx) } else { g.enumerate_econ(&sh.tabs, &sh.gains, &ctx, &EnumExtra { froze, fielded: &fielded, benched: &benched, linked: &linked }) };
-        let k = decide(g, sh, cfg, &ctx, phase, &cands, &mut sr.ec, &sr.st, sr.last.as_ref(), bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None);
-        let act = cands[k].act.clone();
-        steps_n += 1; sr.st.steps += 1;
-        if act == Act::End { break; }
-        let ok = g.apply_cand(&act);
-        if act == Act::SkipOffer || (!ok && phase == "offer") { if !g.offers.is_empty() { g.offers.remove(0); } }
-        if ok {
-            match act { Act::Freeze => froze = true, Act::Field(u) => fielded.push(u), Act::Bench(u) => benched.push(u), Act::Link(s, _) => linked.push(s),
-                Act::Refresh => sr.st.refreshes += 1, Act::Buy(_) => sr.st.buys += 1, Act::Sell(_) => sr.st.sells += 1, _ => {} }
-            if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_)) { sr.last = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(g))); }
-        } else { fails += 1; if fails > 12 { break; } }
-    }
+}
+
+/// one decision of a seat's prep (one candidate chosen and applied); sets ps.done at End, at 160 decisions or after 13 failures
+fn prep_step(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, ps: &mut PrepSt, bans_on: bool, diy_obs: bool, obs_dim: usize) {
+    if ps.done || ps.steps_n >= 160 { ps.done = true; return; }
+    let phase = if !g.offers.is_empty() && !(crate::econ::cands::offer_wait() && g.offer_blocked()) { "offer" } else { "econ" };
+    let ctx = g.cctx(&sh.tabs);
+    let cands: Vec<Cand> = if phase == "offer" { g.enumerate_offer(&sh.tabs, &ctx) } else { g.enumerate_econ(&sh.tabs, &sh.gains, &ctx, &EnumExtra { froze: ps.froze, fielded: &ps.fielded, benched: &ps.benched, linked: &ps.linked }) };
+    let k = decide(g, sh, cfg, &ctx, phase, &cands, &mut sr.ec, &sr.st, sr.last.as_ref(), bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None);
+    let act = cands[k].act.clone();
+    ps.steps_n += 1; sr.st.steps += 1;
+    if act == Act::End { ps.done = true; return; }
+    let ok = g.apply_cand(&act);
+    if act == Act::SkipOffer || (!ok && phase == "offer") { if !g.offers.is_empty() { g.offers.remove(0); } }
+    if ok {
+        match act { Act::Freeze => ps.froze = true, Act::Field(u) => ps.fielded.push(u), Act::Bench(u) => ps.benched.push(u), Act::Link(s, _) => ps.linked.push(s),
+            Act::Refresh => sr.st.refreshes += 1, Act::Buy(_) => sr.st.buys += 1, Act::Sell(_) => sr.st.sells += 1, _ => {} }
+        if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_)) { sr.last = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(g))); }
+    } else { ps.fails += 1; if ps.fails > 12 { ps.done = true; return; } }
+    if ps.steps_n >= 160 { ps.done = true; }
+}
+
+/// the end of a seat's prep after its decisions: layoutOnly (the built-in layout), the layout tools, the temp row, autosell, the
+/// round's records (env.rs run_game_cap)
+fn prep_finish(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, r: i64) {
     // layoutOnly (the built-in layout)
     let chosen: Vec<Piece> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.clone()).collect();
     if !chosen.is_empty() {
@@ -564,7 +632,12 @@ fn prep_seat(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, bans_on: bo
 }
 
 /// a 联合模拟 match: four GameOut, one per seat (seat order), each with the team's outcome in `real` (R = ECON_REAL_SCALE ×
-/// (FA + HC), the same for every seat: the team wins or loses together)
+/// (FA + HC), the same for every seat: the team wins or loses together) and the seat's own leader damage (real.coop.hcDmg /
+/// faDmg: its perPlayer bossDamage ÷ the pool HP of the Hidden Core / Final Assault; the training reward, real_reward.py).
+/// Each seat decides with its band's net (ECON_COOP_NETS) and sees its teammates as of the last snapshot (crate::econ::team):
+/// the match start (after BAND_DRAFT), every round's start (after onRoundStart + recompute) and end (after SETTLE / a boss
+/// round). The round-start snapshot follows the previous round-end one before any decision, so it is the one the seats read.
+#[allow(unused_assignments)]
 pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
     let d = &sh.d;
     let _view = crate::diy::ViewGuard::new();
@@ -585,12 +658,20 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
     c.set_all(|g| g.phase = Phase::InfoCheck);
     c.set_all(|g| g.phase = Phase::BandDraft);
     let draft = band_draft(&mut c);
+    // the seats' nets (ECON_COOP_NETS: each band its own; the main net otherwise) and the teammate snapshots (crate::econ::team):
+    // the match start, then every round's start and end
+    Acting::clear();
+    if !coop_nets().is_empty() && sh.attn.is_none() { panic!("ECON_COOP_NETS needs an attention net as the main net"); }
+    let nets: [Option<&'static crate::econ::attn::AttnNet>; SEATS] = std::array::from_fn(|i| c.seats[i].band_id.as_deref().and_then(coop_net));
+    let snap_all = |c: &Coop| -> Vec<SeatSnap> { c.seats.iter().map(|g| team::snap(g, &sh.tabs)).collect() };
+    let mut snaps = snap_all(&c);
     c.set_all(|g| g.phase = Phase::CustomCheck);
     // ---- CUSTOM_CHECK (选择自编, ECON_DIY): each seat's bring, in seat order
     if cfg.diy {
         let tab = sh.diy.expect("ECON_DIY=1 without the 自选 table");
         for i in 0..SEATS {
             c.take(i);
+            let _act = Acting::new(i, &nets, &snaps);
             let g = &mut c.seats[i]; let sr = &mut runs[i];
             let mut bst = crate::diy::BringSt { tier: 5, picks: vec![], used_owned: vec![], off: g.diy_off(), tab };
             let mut nsteps: Vec<usize> = vec![];
@@ -622,6 +703,7 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
     let (mut fa, mut hc): (Option<BossOut>, Option<BossOut>) = (None, None);
     let mut outcome: Option<(bool, bool, bool)> = None; // (victory, hiddenReached, hiddenCleared)
     let mut pairs_log: Vec<Value> = vec![];
+    let mut prep_seq: Vec<Value> = vec![];
     for r in 1..=last_round {
         let alive = c.alive();
         if alive.is_empty() { outcome = Some((false, false, false)); break; }
@@ -643,6 +725,7 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
         for &i in &alive { c.take(i).ps_start_round(r); }
         for &i in &alive { let g = c.take(i); let mut ev = Ev { round: Some(r), ..Default::default() }; g.dispatch(Hook::RoundStart, &mut ev); }
         for &i in &alive { c.take(i).recompute(); }
+        snaps = snap_all(&c);
         // ---- SP_DRAFT: the mode's cards, drawn once; the order shuffled on the draft stream; a taken card is gone
         if d.sp_rounds().contains(&r) {
             let first = alive[0];
@@ -653,6 +736,7 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
                 let mut taken: Vec<usize> = vec![];
                 for &i in &order {
                     c.take(i);
+                    let _act = Acting::new(i, &nets, &snaps);
                     let g = &mut c.seats[i]; let sr = &mut runs[i];
                     let available: Vec<usize> = cards.iter().filter(|cd| !taken.contains(&(cd["idx"].as_u64().unwrap() as usize)))
                         .filter(|cd| cd.get("kind").and_then(|x| x.as_str()) != Some("item") || cd.get("id").and_then(|x| x.as_str()).and_then(|s| d.iid(s)).map(|it| g.item_can_gain(it)).unwrap_or(false))
@@ -683,7 +767,18 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
             g.temp_layers = None;
             g.recompute();
         }
-        for &i in &alive { c.take(i); prep_seat(&mut c.seats[i], sh, cfg, &mut runs[i], bans_on, diy_obs, obs_dim, r); }
+        // the seats' decisions interleaved one at a time (interleave_prep); the shared state, the seat's net and its teammates (the
+        // round-start snapshot: the others' moves in this prep are not in it) are handed over before every single decision
+        for &i in &alive { let g = c.take(i); prep_begin(g, sh, &mut runs[i], r); }
+        let mut pst: Vec<PrepSt> = (0..SEATS).map(|_| PrepSt::default()).collect();
+        let seq = interleave_prep(&alive, seed, r, |i| {
+            c.take(i);
+            let _act = Acting::new(i, &nets, &snaps);
+            prep_step(&mut c.seats[i], sh, cfg, &mut runs[i], &mut pst[i], bans_on, diy_obs, obs_dim);
+            pst[i].done
+        });
+        if prep_seq_on() { prep_seq.push(json!([r, seq.iter().map(|i| char::from(b'0' + *i as u8)).collect::<String>()])); }
+        for &i in &alive { c.take(i); prep_finish(&mut c.seats[i], sh, cfg, &mut runs[i], r); }
         if r == d.boss_round() { for &i in &alive { runs[i].fa_lp = Some(c.seats[i].lp); } }
         for &i in &alive {
             let g = c.take(i);
@@ -705,6 +800,7 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
             }
             c.set_all(|g| g.phase = if hidden { Phase::HiddenCore } else { Phase::FinalAssault });
             let out = run_boss_round(&mut c, &sim, &pairs, hidden, &mut team_lp, &lp_at_final);
+            snaps = snap_all(&c);
             let victory = out.victory;
             if hidden { hc = Some(out); outcome = Some((true, true, victory)); break; }
             fa = Some(out);
@@ -741,6 +837,7 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
         }
         // SH_COOP_POOLCHECK=1: the shared pool's invariant after every settle (a debugging check)
         if std::env::var("SH_COOP_POOLCHECK").map(|v| v == "1").unwrap_or(false) { if let Err(e) = c.pool_check() { panic!("SH_COOP_POOLCHECK round {}: {}", r, e); } }
+        snaps = snap_all(&c);
         if c.alive().is_empty() { outcome = Some((false, false, false)); break; }
     }
     // ---- the four GameOut: the team's outcome in every seat's `real`
@@ -749,17 +846,20 @@ pub fn run_coop(sh: &Shared, cfg: &Cfg, seed: u32) -> Vec<GameOut> {
     let hc_v = if hcl == Some(true) { 1.0 } else { hc.as_ref().map(|x| x.share).unwrap_or(0.0) };
     let r_real = cfg.real_scale * (fa_v + hc_v);
     let ob = |x: Option<bool>| x.map(Value::Bool).unwrap_or(Value::Null);
+    let prep_seq = Value::Array(prep_seq);
     let mut outs = vec![];
     for (i, sr) in runs.into_iter().enumerate() {
         let g = &c.seats[i];
         let mut v = json!({ "win": ob(win), "hid": hid, "hcl": ob(hcl), "fa": jn(crate::jsmath::fixed_num(fa_v, 4)), "hc": jn(crate::jsmath::fixed_num(hc_v, 4)),
             "faLp": sr.fa_lp.map(jn).unwrap_or(Value::Null), "faEndLp": fa.as_ref().map(|_| jn(g.lp)).unwrap_or(Value::Null), "hidSum": jn(g.hidden_layer_sum),
             "dead": !g.alive && g.round < d.boss_round(), "round": g.round, "lp": sr.lp_real, "lvl": g.shop.level,
-            "coop": { "mode": d.mode_id, "seat": i, "seats": SEATS, "draft": draft, "pairs": pairs_log, "teamLp": jn(team_lp), "unite": sr.unite } });
+            "coop": { "mode": d.mode_id, "seat": i, "seats": SEATS, "draft": draft, "pairs": pairs_log, "teamLp": jn(team_lp), "unite": sr.unite,
+                "hcDmg": jn(crate::jsmath::fixed_num(hc.as_ref().map(|x| x.dmg[i]).unwrap_or(0.0), 6)), "faDmg": jn(crate::jsmath::fixed_num(fa.as_ref().map(|x| x.dmg[i]).unwrap_or(0.0), 6)) } });
         let o = v.as_object_mut().unwrap();
         if !sr.auto_sold.is_empty() { o.insert("autoSell".into(), json!(sr.auto_sold)); }
         if !sr.hand_full.is_empty() { o.insert("handFull".into(), json!(sr.hand_full)); }
         if !sr.picks.is_empty() { o.insert("picks".into(), Value::Array(sr.picks)); }
+        if prep_seq_on() { o["coop"].as_object_mut().unwrap().insert("prepSeq".into(), prep_seq.clone()); }
         let diy = sr.diy_out.map(|(picks, nsteps)| json!({ "picks": picks, "steps": nsteps, "stock": g.diy_stock_json() }));
         outs.push(GameOut { seed, hard_ban: false, rounds: g.round, scores: sr.scores, err: None, bounty: g.econ_bounty, steps: sr.steps, trace: sr.tr, obs_dim,
             pdata: vec![], lp_track: vec![], teach: vec![], fin: None, score_cut: None, real: Some(v.to_string()), r_real: Some(r_real), band: g.band_id.clone().unwrap_or_default(),

@@ -101,6 +101,14 @@ thread_local! {
     /// the battle data of this thread (SH_SIMDATA, default scratch/simdata.json): the sim's defs are not Send
     static SIM: std::cell::RefCell<Option<std::rc::Rc<crate::teach::SimCtx>>> = const { std::cell::RefCell::new(None) };
 }
+thread_local! {
+    /// 联合模拟 ECON_COOP_NETS (crate::coop): the acting seat's own net, in place of `Shared::attn` for its decisions
+    static NET_OV: std::cell::Cell<Option<&'static crate::econ::attn::AttnNet>> = const { std::cell::Cell::new(None) };
+}
+/// the net `decide` uses on this thread in place of `Shared::attn` (None: Shared's own); crate::coop sets it around a seat's
+/// decisions. With one set, the forward stays on the CPU (no ECON_INFER_SOCK batcher: it serves the main net only).
+pub fn set_net_override(n: Option<&'static crate::econ::attn::AttnNet>) { NET_OV.with(|c| c.set(n)); }
+pub fn net_override() -> Option<&'static crate::econ::attn::AttnNet> { NET_OV.with(|c| c.get()) }
 pub fn sim_ctx() -> std::rc::Rc<crate::teach::SimCtx> {
     SIM.with(|s| s.borrow_mut().get_or_insert_with(|| std::rc::Rc::new(crate::teach::SimCtx::load(&std::env::var("SH_SIMDATA").unwrap_or_else(|_| "scratch/simdata.json".into())))).clone())
 }
@@ -958,11 +966,14 @@ pub(crate) fn decide(g: &mut Game, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::ca
     if bans_on { if ec.ban.is_none() { ec.ban = Some(g.encode_bans(&sh.tabs)); } obs[base + ext..base + ext + ban].copy_from_slice(ec.ban.as_ref().unwrap()); }
     if diy_obs { g.encode_diy(bring, &mut obs[base + ext + ban..base + ext + ban + crate::diy::DIY_OBS]); }
     // tokens: for the attention net's forward and SH_TOK's output
-    let tok = if sh.attn.is_some() || crate::econ::tokens::on() { Some(g.tokens(&sh.tabs, ctx, st, phase, last.map(|s| (s.total, s.dmg, s.surv, s.pen)), cands)) } else { None };
+    let ov = net_override();
+    let attn = ov.or(sh.attn.as_ref());
+    let tok = if attn.is_some() || crate::econ::tokens::on() { Some(g.tokens(&sh.tabs, ctx, st, phase, last.map(|s| (s.total, s.dmg, s.surv, s.pen)), cands)) } else { None };
     let (a, logp, value, logits) = if cands.len() == 1 { (0usize, 0.0f64, 0.0f32, None) } else {
         let tp = crate::tprof::start();
-        let (logits, value) = match &sh.attn {
-            Some(an) => match crate::econ::remote::get() {
+        let (logits, value) = match attn {
+            // the GPU batcher serves the main net, and only without the teammate input (its server has no team pathway)
+            Some(an) => match crate::econ::remote::get().filter(|_| ov.is_none() && !(an.has_team() && tok.as_ref().map(|t| t.tm.is_some()).unwrap_or(false))) {
                 Some(r) => r.forward(tok.as_ref().unwrap(), cands),
                 None => crate::econ::attn::forward_toks(an, &mut fwd.attn, tok.as_ref().unwrap(), cands),
             },

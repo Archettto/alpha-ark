@@ -32,6 +32,24 @@ MAP = {(0, 1): 'boss', (0, 2): 'pair', (0, 3): 'round', (0, 4): 'phase',
        (0, 7): 'tilecnt', (0, 8): 'tilecnt', (0, 9): 'tilecnt', (0, 10): 'tilecnt', (0, 11): 'tilecnt'}
 
 
+# 联合模拟 (2026-12-16, stronghold-rs src/econ/team.rs): the acting seat's three teammates as of the last snapshot (round start /
+# end), per step: units TM_N × TM_UNITS × TM_UI ints [chess vocab id, item 1, item 2, item 3, on board] and TM_N × TM_F floats
+# (bond layers / active × 26, LP, alive, shop level, deploy count, band one-hot × 8). team=True adds the pathway: per teammate
+# u = mean over its units of (E[chess] + Σ E[items] + onboard · tm_board) (the emb rows the candidate pointers use), s = tm_lin(f);
+# the global token gets tm_proj(Σ (u + s)) before the encoder. tm_proj (weight and bias) and tm_board start at zero, so a net
+# loaded from one without the pathway (pad_team) gives the same outputs until training moves them.
+TM_N, TM_UNITS, TM_UI, TM_F = 3, 24, 5, 64
+
+
+def pad_team(sd, m):
+    """a state dict without the teammate tensors, for a team=True model m: m's own initial values added (tm_proj and tm_board
+    zero, tm_lin its init; in place; returns sd)"""
+    if getattr(m, 'team', False):
+        for k, v in m.state_dict().items():
+            if k.startswith('tm_') and k not in sd: sd[k] = v.detach().clone()
+    return sd
+
+
 def pad_emb(sd, m):
     """a state dict whose emb table predates the last sections: zero rows appended to m's size (in place; returns sd)"""
     w = sd.get('emb.weight')
@@ -56,9 +74,9 @@ def symlog(x):
 
 
 class AttnNet(nn.Module):
-    def __init__(self, d=128, layers=3, heads=4, ffn=512, dyn=92):
+    def __init__(self, d=128, layers=3, heads=4, ffn=512, dyn=92, team=False):
         super().__init__()
-        self.d, self.dyn = d, dyn
+        self.d, self.dyn, self.team = d, dyn, team
         off, o = {}, 1
         for name, n in SECS: off[name] = o - 1; o += n - 1  # value v ≥ 1 of section s → row off[s] + v
         self.sec_off = off
@@ -81,6 +99,11 @@ class AttnNet(nn.Module):
         self.qln = nn.LayerNorm(d)
         self.xattn = nn.MultiheadAttention(d, heads, batch_first=True)
         self.out = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
+        if team:   # 联合模拟's teammate input (TM_*); exactly neutral at init
+            self.tm_board = nn.Parameter(torch.zeros(d))
+            self.tm_lin = nn.Linear(TM_F, d)
+            self.tm_proj = nn.Linear(d, d)
+            nn.init.zeros_(self.tm_proj.weight); nn.init.zeros_(self.tm_proj.bias)
 
     def tok_ids(self, ti):
         ty = ti[..., 0].long().clamp(0, NTYPE - 1)
@@ -88,12 +111,25 @@ class AttnNet(nn.Module):
         v = ti.long()
         return torch.where((off >= 0) & (v > 0), off + v, torch.zeros_like(v)), ty
 
-    def encode(self, ti, tf, tmask):
-        """ti B×T×TI (int), tf B×T×TF, tmask B×T (True = a token) → token outputs B×T×d"""
+    def team_vec(self, tmu, tmf):
+        """tmu B×TM_N×TM_UNITS×TM_UI (int), tmf B×TM_N×TM_F → the global token's addition B×d"""
+        E = self.emb.weight
+        c = tmu[..., 0].long(); um = (c > 0).to(E.dtype)
+        row = lambda v, sec: F.embedding(torch.where(v > 0, v + self.sec_off[sec], torch.zeros_like(v)), E, padding_idx=0)
+        v = row(c, 'chess') + sum(row(tmu[..., k].long(), 'item') for k in (1, 2, 3)) + tmu[..., 4].to(E.dtype)[..., None] * self.tm_board
+        u = (v * um[..., None]).sum(2) / um.sum(2, keepdim=True).clamp(min=1)
+        s = self.tm_lin(tmf.to(E.dtype))
+        return self.tm_proj((u + s).sum(1))
+
+    def encode(self, ti, tf, tmask, tmu=None, tmf=None):
+        """ti B×T×TI (int), tf B×T×TF, tmask B×T (True = a token), optionally the team input tmu / tmf (team=True) → token outputs
+        B×T×d"""
         ids, ty = self.tok_ids(ti)
         x = self.emb(ids).sum(2) + self.temb(ty)
         oh = F.one_hot(ty, NTYPE).to(tf.dtype)
         x = x + self.fproj((oh[..., :, None] * symlog(tf)[..., None, :]).flatten(2))
+        if self.team and tmu is not None:
+            x = torch.cat([x[:, :1] + self.team_vec(tmu, tmf)[:, None].to(x.dtype), x[:, 1:]], 1)
         h = self.enc(x, src_key_padding_mask=~tmask)
         return self.ln(h), ty
 
@@ -121,7 +157,7 @@ class AttnNet(nn.Module):
         return lg.masked_fill(~cmask, -1e9)
 
     def forward(self, b):
-        h, ty = self.encode(b['ti'], b['tf'], b['tmask'])
+        h, ty = self.encode(b['ti'], b['tf'], b['tmask'], b.get('tmu'), b.get('tmf'))
         v = self.value(h, ty, b['tmask'])
         lg = self.logits(h, b['tmask'], b['ct'], b['cA'], b['cB'], b['cI'], b['cY'], b['cd'], b['cp'], b['cmask'])
         return lg, v
