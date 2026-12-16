@@ -762,13 +762,32 @@ fn kit_equip() -> Vec<Ability> {
 // ---------------------------------------------------------------------------------------------------------------
 // “萨米的意志” (boss_7)
 
-struct DeerP { low: bool, acc: f64, held_until: f64 }
+struct DeerP { low: bool, acc: f64, held_until: f64, turn: i64 }
 
 /// fairOrder(b, e, list, P): the engine priority (one player: byPriority)
-fn fair_order(b: &mut Battle, e: UId, l: Vec<UId>) -> Vec<UId> {
+/// fairOrder(b, e, list, P): the engine's priority (blocker → taunt → latest deployed), and on a pair field the top tier taken
+/// in turns between the players' units, starting with the next player each call (`turn` = P.turn) [ASSUMED fairness rule]
+fn fair_order(b: &mut Battle, e: UId, l: Vec<UId>, turn: &mut i64) -> Vec<UId> {
     let l = super::ekits::by_priority(b, e, l);
-    if b.players.len() >= 2 && l.len() >= 2 { todo!("fairOrder for two players"); }
-    l
+    if b.players.len() < 2 || l.len() < 2 { return l; }
+    let blocked_by = b.units[e].blocked_by;
+    let mut key = |b: &mut Battle, u: UId| -> (i32, f64) { (if blocked_by == Some(u) { 0 } else { 1 }, { let t = b.units[u].s().taunt; if t.is_nan() { 0.0 } else { t } }) };
+    let top = key(b, l[0]);
+    let (mut tier, mut rest) = (vec![], vec![]);
+    for &u in &l { if key(b, u) == top { tier.push(u); } else { rest.push(u); } }
+    let ids: Vec<Option<String>> = b.players.iter().map(|p| Some(p.player_id.clone())).collect();
+    *turn = (*turn + 1).rem_euclid(ids.len() as i64);
+    let mut queues: Vec<std::collections::VecDeque<UId>> = ids.iter().map(|pid| tier.iter().copied().filter(|&u| b.units[u].owner_id == *pid).collect()).collect();
+    let mut out: Vec<UId> = vec![];
+    let mut k = 0usize;
+    while out.len() < tier.len() && k < tier.len() * ids.len() + ids.len() {
+        let q = &mut queues[(*turn as usize + k) % ids.len()];
+        if let Some(u) = q.pop_front() { out.push(u); }
+        k += 1;
+    }
+    for &u in &tier { if !out.contains(&u) { out.push(u); } }
+    out.extend(rest);
+    out
 }
 
 fn kit_deer(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
@@ -777,7 +796,7 @@ fn kit_deer(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
     let atk_n = a0.t(&["Madness.enemy_smdeer_mad[attack].max_cnt"]).unwrap_or(1.0);
     let sk_n = a0.t(&["Madness.enemy_smdeer_mad[skill].max_target"]).unwrap_or(1.0);
     let (lasso, doom) = (sk(&a0, "Lasso"), sk(&a0, "Doom"));
-    let p = Rc::new(RefCell::new(DeerP { low: false, acc: f64::INFINITY, held_until: 0.0 }));
+    let p = Rc::new(RefCell::new(DeerP { low: false, acc: f64::INFINITY, held_until: 0.0, turn: -1 }));
     let (p1, p2) = (p.clone(), p.clone());
     let mut out = vec![Ability {
         spawn: spawn_fn(|bt, e2, _a| { bt.units[e2].eprofile.no_attack = true; }),
@@ -791,7 +810,7 @@ fn kit_deer(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
             let iv = bt.units[e2].s().interval;
             if p1.borrow().acc < iv || bt.time < p1.borrow().held_until { return; }
             let l = all_targets(bt, e2);
-            let cands = fair_order(bt, e2, l);
+            let cands = { let mut t = p1.borrow().turn; let r = fair_order(bt, e2, l, &mut t); p1.borrow_mut().turn = t; r };
             if cands.is_empty() { return; }
             p1.borrow_mut().acc = 0.0;
             if let Some(cast) = attack_turn_skill(bt, e2, false) { p1.borrow_mut().held_until = bt.time + if cast.clip > 0.0 { cast.clip } else { 0.0 }; return; }
@@ -814,7 +833,7 @@ fn kit_deer(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>) -> Vec<Ability> {
             let dur = skb(Some(&s), "projectile_life_time", 0.0);
             let sc = skb(Some(&s), "atk_scale", 0.0);
             let l = all_targets(bt, e2);
-            let l = fair_order(bt, e2, l);
+            let l = { let mut t = p2.borrow().turn; let r = fair_order(bt, e2, l, &mut t); p2.borrow_mut().turn = t; r };
             let k = (n.max(0.0).floor() as usize).min(l.len());
             for t in l.into_iter().take(k) {
                 bt.apply_status(t, "stun", crate::sim::status::StatusOpts { duration: Some(dur), source: Some(e2), ..Default::default() });

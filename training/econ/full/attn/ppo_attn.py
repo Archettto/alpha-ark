@@ -1,6 +1,11 @@
 """PPO for the attention net (DESIGN.md step 6): rl/ppo_full.py's loop with AttnNet on the SH_TOK tokens.
 
-  python ppo_attn.py <init .pt (train.py best.pt / a state.pt)> <run dir> [iters=150] [games=3000] [jobs=44]
+  python ppo_attn.py [--mode single_20|multi_abyss] <init .pt (train.py best.pt / a state.pt)> <run dir> [iters=150] [games=3000] [jobs=44]
+
+--mode (or ECON_MODE=mode_<…>; default: the environment's, else single_20) picks the game mode the rollouts play. multi_abyss = 联合模拟
+终极模拟 (engine/src/coop.rs): four seats played by the net, each seat's steps a trajectory of its own with the team's reward, so a
+rollout of GAMES matches holds 4 × GAMES trajectories; the co-op settings (SH_BOSSRULES, the 终极模拟 enemy buffs) come from env.sh
+when it is sourced with the mode set (ECON_MODE=mode_multi_abyss source env.sh), or are filled in here.
 
 Each iteration: export the net (export.py format) → sh_env plays GAMES sampled games with it and SH_TOK=1 → GAE (γ = 1,
 λ 0.95; rewards full_net.game_rewards: real_reward terminal, optional γΦ′−Φ shaping) → EPOCHS passes of clipped PPO over
@@ -71,6 +76,18 @@ from tokens import Run  # noqa: E402
 from full_net import game_rewards, game_R, comp, GAMMA, REW, REAL_RW, FULL, PHI_W  # noqa: E402
 import full_net  # noqa: E402
 
+# --mode: the game mode of the rollouts (sh_env reads ECON_MODE)
+if '--mode' in sys.argv:
+    _i = sys.argv.index('--mode'); _m = sys.argv[_i + 1]; del sys.argv[_i:_i + 2]
+    os.environ['ECON_MODE'] = _m if _m.startswith('mode_') else f'mode_{_m}'
+MODE = os.environ.get('ECON_MODE') or 'mode_single_20'
+if MODE not in ('mode_single_20', 'mode_multi_abyss'): sys.exit(f'ppo_attn: mode {MODE} is not ported (single_20, multi_abyss)')
+if MODE.startswith('mode_multi_'):
+    _root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', '..'))
+    os.environ.setdefault('SH_BOSSRULES', os.path.join(_root, 'data', f'bossrules_{MODE}.json'))
+    _b = os.environ.get('SH_ENEMY_BUFFS', '')
+    if _b.endswith('enemy_buffs_single20.json'): os.environ['SH_ENEMY_BUFFS'] = _b.replace('enemy_buffs_single20.json', f"enemy_buffs_{MODE[len('mode_'):]}.json")
+    if os.environ.get('ECON_REAL') != '1': sys.exit('ppo_attn: the co-op mode needs ECON_REAL=1 (source env.sh)')
 init, runp = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 ITERS = int(sys.argv[3]) if len(sys.argv) > 3 else 150; GAMES = int(sys.argv[4]) if len(sys.argv) > 4 else 3000; JOBS = sys.argv[5] if len(sys.argv) > 5 else '44'
 LAM, CLIP, VF = 0.95, 0.2, 0.5
@@ -687,7 +704,7 @@ if WORLD > 1 and not MAIN:   # a helper rank: the update of each rollout rank 0 
         if it < 0: break
         dp_weights(); rd = os.path.join(runp, 'roll' if k == 2 else f'roll{k}'); R = Roll(rd, GPU_ROLL); roll_rm(rd); c = prep(R); update(R, c, it); del R
     dist.destroy_process_group(); sys.exit(0)
-print(f'ppo_attn: start {start} iters {ITERS} games {GAMES} jobs {JOBS} dev {dev} gpu_roll {GPU_ROLL} bf16 {BF16} overlap {OVERLAP} ref_cache {REF_CACHE} keep {KEEP}'
+print(f'ppo_attn: start {start} mode {MODE} iters {ITERS} games {GAMES} jobs {JOBS} dev {dev} gpu_roll {GPU_ROLL} bf16 {BF16} overlap {OVERLAP} ref_cache {REF_CACHE} keep {KEEP}'
       + (f' infer gpu {INFER_GPU or "same"} jobs {INFER_JOBS} eval {INFER_EVAL}' if INFER else '') + (f' ranks {WORLD}' if WORLD > 1 else ''), flush=True)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))   # a stop (kill / a job runner) runs the finally below: no orphan rollout
 pend = launch(start) if OVERLAP and start < ITERS else None; ready = None

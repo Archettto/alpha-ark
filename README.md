@@ -155,7 +155,7 @@ v0.2.0 的成绩（95.2%）是在旧规则下测的（上面这些新开关都�
 ### 训练范围
 
 - **技能是人工指定的**：每个干员固定一个技能和一个模组（`data/loadout_v3_1_1.json`），模型不选技能。
-- **策略只训练了「复奏」**：其他策略模型没有见过，直接使用效果没有保证。
+- **策略只训练了「复奏」**：其他策略模型没有见过，直接使用效果没有保证（引擎已移植复奏、小贾斯汀、阿米娅、华法琳，见「联合模拟」）。
 - **选择自编**：自选池只有莫菲丝和赤刃明霄陈，只开放 5 阶。
 - **规则是陆续加进训练的**：上面的规则开关和模型输入是在 T5（共 1399 轮）训练途中依次打开的，例如 `SH_REAL_FIXES` 和地图输入都从第 1336 轮起。
 
@@ -195,6 +195,22 @@ SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.0 v0.3.0 
 - 只重算统计：`SP_REPO=third_party/Stronghold-Protocol-dev python3 training/demo/upeval_stats.py runs/upeval/v0.3.0 --label v0.3.0 --md runs/upeval/v0.3.0/stats.md`。
 - `placement-scorer-v0.1.0.bin` 是同一个打分器的 `sh_env` 格式：正式测试加上 `ECON_GEN_SCORER=models/placement-scorer-v0.1.0.bin`，引擎里普通回合的站位也由打分器从生成器的候选里挑。
 
+## 联合模拟（终极模拟）
+
+引擎支持 4 人的联合模拟（`ECON_MODE=mode_multi_abyss`，目前只做了终极模拟），4 个座位都由同一个模型操作，代码在 `engine/src/coop.rs`。规则按上游复刻版 0.4.1 的联合模拟移植，上面「引擎里修正的复刻版 bug」和各个规则开关照样对每个座位生效：
+
+- **选策略**：顺序随机，每人可以跳过一次，不能重复。已移植的策略有复奏、小贾斯汀、阿米娅、华法琳，正好 4 个；`ECON_COOP_BANDS=<座位0>,<座位1>,<座位2>,<座位3>` 可以指定，否则随机分配（模型还不能选策略）。
+- **对局**：共享卡池（干员份数 ×2）和机变卡（每次 6 张，轮流选）；每个座位各自作战，之后是**联防**（漏怪的座位由没漏怪的座位最多 2 人援助，按剩下的敌人扣生命）；R14 首领战两两配对，所有战场共享首领血池和全队生命；层数总和超过 1200 才进入隐藏核心（R15 重新配对）。
+- **小贾斯汀的指令**：`ECON_CMD_CAND=1` 时，指令可用就作为一个候选（类型 13）交给模型决定。现有网络要先用 `training/econ/full/rl/widen_cmd.py` 加一行类型嵌入。
+- **一致性**：首领配对和联防波次与复刻版逐项对拍（`engine/tests/coop_ref.rs`，参考数据由 `engine/tools/coop_ref.mjs` 用复刻版生成）；单人模式的输出和改动前逐字节相同。
+- **暂不支持**：站位生成器（`ECON_GEN`、`ECON_PICK`，联合模拟用内置站位）、隐藏核心分支训练（`SH_HC_BRANCH`）、其他难度。
+
+```bash
+ECON_MODE=mode_multi_abyss source env.sh
+engine/target/release/sh_env runs/coop policy 100 1 models/econ-v0.3.0        # 每局在 games.json 里写 4 条（每个座位一条）
+python training/econ/full/attn/ppo_attn.py --mode multi_abyss <init.pt> runs/ppo_coop 150 750 44   # 750 局 = 3000 条轨迹
+```
+
 ## 许可证
 
 - **代码**：GPL-3.0-or-later（见 [LICENSE](LICENSE)）。引擎移植自 GPL-3.0-or-later 的 Stronghold-Protocol，属于其衍生作品。
@@ -225,6 +241,10 @@ by Hypergryph or Yostar; non-commercial use only.**
 - On the unmodified web remake (upstream dev 8772b8fc, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with the same model: 0.4% eliminated before the Final Assault, 99.6% Final Assault wins, 98.6% of games clear their own hidden core (95% CI 97.7–99.2%). Placement: placement-v0.1.0 samples 16 layouts and the placement scorer placement-scorer-v0.1.0 picks one. To reproduce: `scripts/fetch_upstream.sh --dev` (upstream dev 8772b8fc, unmodified), put econ-v0.3.0 (+ .json), placement-v0.1.0.pt and placement-scorer-v0.1.0.pt in `models/`, then
   `SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.0 v0.3.0 1000 9700000 8` (needs Node.js 22+ and uv; results and `stats.md` in `runs/upeval/v0.3.0/`).
 - v0.3.0 reads map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it.
+- Co-op (联合模拟, 终极模拟 only): `ECON_MODE=mode_multi_abyss` runs a 4-seat match played by the net (`engine/src/coop.rs`, ported from
+  the remake's 0.4.1 co-op: band draft with one skip, shared pools, 6-card SP draft, 联防, paired boss fields on one pool and the team LP,
+  the co-op hidden-core gate), writing one games[] entry per seat; `ppo_attn.py --mode multi_abyss` trains on it. Ported strategies:
+  复奏, 小贾斯汀 (`ECON_CMD_CAND=1` makes its command a candidate; widen nets with `rl/widen_cmd.py`), 阿米娅, 华法琳.
 - Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.3.0 release assets in `models/`, then
   `SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.0 v0.3.0 10000`.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its
