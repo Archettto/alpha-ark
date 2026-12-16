@@ -135,9 +135,18 @@ BENCH = os.environ.get('ECON_BENCH', ''); BENCH_N = int(os.environ.get('ECON_BEN
 INFER = os.environ.get('ECON_INFER', '0') == '1'; INFER_GPU = os.environ.get('ECON_INFER_GPU', '')
 INFER_JOBS = os.environ.get('ECON_INFER_JOBS') or JOBS; INFER_EVAL = os.environ.get('ECON_INFER_EVAL', '0') == '1'
 ROLL_RM = os.environ.get('ECON_ROLL_RM', '0') == '1'
+# ECON_ROLL_TMP=<dir> (or 1 = /dev/shm/ppo_<run name>, RAM-backed tmpfs): every per-iteration file — the rollouts (roll*), the evaluation
+# (eval) and the exported current nets (cur) — lives there instead of the run dir, so the SSD sees only the logs and the checkpoints;
+# with ECON_ROLL_RM=1 the rollout's arrays leave the tmpfs as soon as they are loaded. ECON_SAVE_EVERY=<n> (default 1): state.pt
+# every n iterations (and at a stop / the last iteration)
+_rt = os.environ.get('ECON_ROLL_TMP', '')
+ROLL_BASE = (f"/dev/shm/ppo_{os.path.basename(os.path.normpath(runp))}" if _rt == '1' else _rt) or runp
+os.makedirs(ROLL_BASE, exist_ok=True)
+SAVE_EVERY = max(1, int(os.environ.get('ECON_SAVE_EVERY', 1)))
+def tmpd(name): return os.path.join(ROLL_BASE, name)
 KEEP = int(os.environ.get('ECON_KEEP', 0)); KEEP_DIR = os.environ.get('ECON_KEEP_DIR') or os.path.join(os.path.abspath(sys.argv[2]), 'keep')
 os.makedirs(runp, exist_ok=True)
-log = open(os.path.join(runp, 'log.txt') if MAIN else os.devnull, 'a', encoding='utf-8'); netp = os.path.join(runp, 'cur')
+log = open(os.path.join(runp, 'log.txt') if MAIN else os.devnull, 'a', encoding='utf-8'); netp = tmpd('cur')
 PROG, _prog = os.path.join(runp, 'progress.json'), {'t_last': 0.0}
 
 
@@ -593,7 +602,7 @@ def keep(it, R, mc):
 def launch(it):
     """ECON_OVERLAP: iteration it's rollout with the net as it is now"""
     k = it % 2; npth = os.path.join(runp, f'cur{k}'); export(net, npth)
-    return start_collect(os.path.join(runp, f'roll{k}'), GAMES, 70_000_000 + it * 10_000, False, npth)
+    return start_collect(tmpd(f'roll{k}'), GAMES, 70_000_000 + it * 10_000, False, npth)
 
 
 amp = lambda: torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=BF16)
@@ -657,6 +666,30 @@ def upd_mb(R, c, ixr, ix, ixd, warm, acc):
     torch.nn.utils.clip_grad_norm_(net.parameters(), 0.5); opt.step()
     if VPROBE: vopt.step()
     acc += st.double()   # summed on the device: no host sync per minibatch
+
+
+def coop_stats(it, kind, games):
+    """<run>/coop_stats.jsonl (training/econ/full/attn/coop_watch.py): one line per co-op rollout / evaluation — the team outcome
+    rates per match (Final Assault won, Hidden Core reached / cleared), per band the mean own Hidden Core damage (share of the pool,
+    and HP), the mean 联防 fields per match and the mean LP 联防 saved per match (all seats)"""
+    if not MAIN: return
+    recs = [g for g in games if not g.get('err') and isinstance(g.get('real'), dict) and g['real'].get('coop')]
+    if not recs: return
+    matches = {}
+    for g in recs: matches.setdefault(g.get('seed'), []).append(g)
+    M = list(matches.values()); n = len(M)
+    first = lambda m: m[0]['real']
+    co = lambda g: g['real']['coop']
+    band = {}
+    for b in sorted({g.get('band') for g in recs if g.get('band')}):
+        gs = [g for g in recs if g.get('band') == b]
+        band[b] = {'hcDmg': round(float(np.mean([co(g).get('hcDmg', 0.0) for g in gs])), 4), 'hcHp': round(float(np.mean([co(g).get('hcHp', 0.0) for g in gs])), 1), 'seats': len(gs)}
+    line = {'it': it, 'kind': kind, 't': round(time.time()), 'games': n,
+            'faWin': round(sum(1 for m in M if first(m).get('win')) / n, 4), 'hcReached': round(sum(1 for m in M if first(m).get('hid')) / n, 4),
+            'hcClear': round(sum(1 for m in M if first(m).get('hcl')) / n, 4), 'band': band,
+            'uniteN': round(float(np.mean([co(m[0]).get('uniteN', len(co(m[0]).get('unite', []))) for m in M])), 3),
+            'lpSaved': round(float(np.mean([sum(co(g).get('lpSaved', 0.0) for g in m) for m in M])), 3)}
+    with open(os.path.join(runp, 'coop_stats.jsonl'), 'a', encoding='utf-8') as f: f.write(json.dumps(line, ensure_ascii=False) + '\n')
 
 
 def roll_rm(rdir):
@@ -730,7 +763,7 @@ if WORLD > 1 and not MAIN:   # a helper rank: the update of each rollout rank 0 
     while True:
         it, k = dp_cmd()
         if it < 0: break
-        dp_weights(); rd = os.path.join(runp, 'roll' if k == 2 else f'roll{k}'); R = Roll(rd, GPU_ROLL); roll_rm(rd); c = prep(R); update(R, c, it); del R
+        dp_weights(); rd = tmpd('roll' if k == 2 else f'roll{k}'); R = Roll(rd, GPU_ROLL); roll_rm(rd); c = prep(R); update(R, c, it); del R
     dist.destroy_process_group(); sys.exit(0)
 
 
@@ -750,7 +783,7 @@ def coop_band(b):
         s = torch.load(sp_, map_location=dev, weights_only=False)
         n_.load_state_dict(pad_team(pad_emb(dict(s['net']), n_), n_)); o_.load_state_dict(s['opt']); st0 = s['iter'] + 1
     if ZERO_IN: zero_in(r_); zero_in(n_, at=st0)
-    return dict(net=n_, ref=r_, opt=o_, start=st0, dir=bd, cur=os.path.join(bd, 'cur'), log=open(os.path.join(bd, 'log.txt'), 'a', encoding='utf-8'))
+    return dict(net=n_, ref=r_, opt=o_, start=st0, dir=bd, cur=os.path.join(ROLL_BASE, os.path.basename(bd) + '_cur'), log=open(os.path.join(bd, 'log.txt'), 'a', encoding='utf-8'))
 
 
 def coop_use(B):
@@ -777,12 +810,13 @@ def coop_main():
     for it in range(st, ITERS):
         t0 = time.time(); prog(it=it, phase='wait', t_iter=t0, t_phase=t0, ep=0, mb=0)
         for b in COOP_BANDS: export(B[b]['net'], B[b]['cur'])
-        rdir = os.path.join(runp, 'roll')
+        rdir = tmpd('roll')
         info = collect(rdir, GAMES, 70_000_000 + it * 10_000, False, B[COOP_BANDS[0]]['cur'], nets_env())
         t1 = time.time(); prog(phase='load', t_phase=t1)
         R = Roll(rdir, GPU_ROLL)
         if R.N == 0: raise RuntimeError(f'the rollout recorded no steps ({info})')
         if R.tmu is None: raise RuntimeError('the co-op rollout has no team input (tmu.i16 / tmf.f16): an sh_env from before 2026-12-16?')
+        coop_stats(it, 'roll', R.meta['games']); roll_rm(rdir)
         prog(phase='prep', t_phase=time.time()); c = prep(R)   # GAE along every seat's own path (its steps carry its own net's values)
         bandof = np.full(R.N, -1, np.int64)
         for g in R.meta['games']:
@@ -810,15 +844,18 @@ def coop_main():
         if EVAL_GAMES > 0 and (it % EVAL_EVERY == EVAL_EVERY - 1 or it == ITERS - 1):
             prog(phase='eval', t_phase=time.time())
             for b in COOP_BANDS: export(B[b]['net'], B[b]['cur'])
-            ev = collect(os.path.join(runp, 'eval'), EVAL_GAMES, 9_200_000, EVAL_GREEDY, B[COOP_BANDS[0]]['cur'], nets_env())
-            eg = json.load(open(os.path.join(runp, 'eval', 'games.json'), encoding='utf-8'))['games']
+            ev = collect(tmpd('eval'), EVAL_GAMES, 9_200_000, EVAL_GREEDY, B[COOP_BANDS[0]]['cur'], nets_env())
+            eg = json.load(open(os.path.join(tmpd('eval'), 'games.json'), encoding='utf-8'))['games']
+            coop_stats(it, 'eval', eg)
             per = ' '.join(f"{b} {np.mean([game_R(g) for g in eg if g.get('band') == b and not g.get('err')] or [0]):.3f}" for b in COOP_BANDS)
             line += f" | {'greedy' if EVAL_GREEDY else 'sampled'} eval {EVAL_GAMES}: R {ev['R']:.3f} median {ev['median']:.3f}{real_str(ev)} per band {per}"
             for b in COOP_BANDS: torch.save({'net': B[b]['net'].state_dict()}, os.path.join(B[b]['dir'], f'net_{it:03d}.pt'))
         for l in [line] + lines: print(l, flush=True); log.write(l + '\n')
         log.flush(); prog(phase='save', t_phase=time.time())
-        for b in COOP_BANDS: torch.save({'net': B[b]['net'].state_dict(), 'opt': B[b]['opt'].state_dict(), 'iter': it}, os.path.join(B[b]['dir'], 'state.pt'))
-        if os.path.exists(os.path.join(runp, 'stop')):
+        stopping = os.path.exists(os.path.join(runp, 'stop'))
+        if it % SAVE_EVERY == SAVE_EVERY - 1 or stopping or it == ITERS - 1:
+            for b in COOP_BANDS: torch.save({'net': B[b]['net'].state_dict(), 'opt': B[b]['opt'].state_dict(), 'iter': it}, os.path.join(B[b]['dir'], 'state.pt'))
+        if stopping:
             os.remove(os.path.join(runp, 'stop')); print(f'stop file: ending after iteration {it}', flush=True); break
     for b in COOP_BANDS: export(B[b]['net'], B[b]['cur'])
 
@@ -836,7 +873,7 @@ try:
             rdir = os.path.join(runp, f'roll{it % 2}'); info = ready if ready is not None else finish_collect(pend); ready = None
             pend = launch(it + 1) if it + 1 < ITERS else None   # plays the pre-update net: one update stale
         else:
-            export(net, netp); rdir = os.path.join(runp, 'roll'); info = collect(rdir, GAMES, 70_000_000 + it * 10_000, False)
+            export(net, netp); rdir = tmpd('roll'); info = collect(rdir, GAMES, 70_000_000 + it * 10_000, False)
         t_wait = time.time() - t0; t1 = time.time(); prog(phase='load', t_phase=t1)
         if WORLD > 1: dp_cmd((it, it % 2 if OVERLAP else 2)); dp_weights()
         R = Roll(rdir, GPU_ROLL); roll_rm(rdir); t_ld = time.time() - t1
@@ -851,11 +888,11 @@ try:
         if it % EVAL_EVERY == EVAL_EVERY - 1 or it == ITERS - 1:
             if OVERLAP and pend is not None:   # let the next rollout finish first: one sh_env at a time (memory), the eval gets the CPU
                 prog(phase='evalwait', t_phase=time.time()); ready = finish_collect(pend); pend = None
-            prog(phase='eval', t_phase=time.time()); export(net, netp); ev = collect(os.path.join(runp, 'eval'), EVAL_GAMES, 9_200_000, EVAL_GREEDY)
+            prog(phase='eval', t_phase=time.time()); export(net, netp); ev = collect(tmpd('eval'), EVAL_GAMES, 9_200_000, EVAL_GREEDY)
             line += f" | {'greedy' if EVAL_GREEDY else 'sampled'} eval {EVAL_GAMES}: R {ev['R']:.2f} median {ev['median']:.2f} dmg {ev['dmg']:.2f}{real_str(ev)}"
             torch.save({'net': net.state_dict()}, os.path.join(runp, f'net_{it:03d}.pt'))
             if os.environ.get('ECON_EVAL_HOOK'):
-                hr = subprocess.run(os.environ['ECON_EVAL_HOOK'].split() + [os.path.join(runp, 'eval'), str(it)], capture_output=True, text=True)
+                hr = subprocess.run(os.environ['ECON_EVAL_HOOK'].split() + [tmpd('eval'), str(it)], capture_output=True, text=True)
                 print(f'hook (iteration {it}): ' + (hr.stdout.strip().splitlines() or [''])[-1][:300], file=log, flush=True)
         if 'dead' in info: line = line.replace(" | ", real_str(info) + " | ", 1) if ' | ' in line else line + real_str(info)
         print(line, flush=True); log.write(line + '\n'); log.flush(); prog(phase='save', t_phase=time.time())
