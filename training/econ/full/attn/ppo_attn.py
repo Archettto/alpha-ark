@@ -4,9 +4,9 @@
   python ppo_attn.py --mode multi_abyss --coop-nets <init .pt> <run dir> [iters] [games] [jobs]   (one net per strategy, below)
 
 --mode (or ECON_MODE=mode_<…>; default: the environment's, else single_20) picks the game mode the rollouts play. multi_abyss = 联合模拟
-终极模拟 (engine/src/coop.rs): four seats played by the net, each seat's steps a trajectory of its own with the team's reward, so a
+终极模拟 (engine/src/coop.rs): four seats played by the net, each seat's steps a trajectory of its own with its own reward (real_reward.py: 30 × its Hidden Core damage share), so a
 rollout of GAMES matches holds 4 × GAMES trajectories; the co-op settings (SH_BOSSRULES, the 终极模拟 enemy buffs) come from env.sh
-when it is sourced with the mode set (ECON_MODE=mode_multi_abyss source env.sh), or are filled in here.
+when it is sourced with the mode set (export ECON_MODE=mode_multi_abyss; source env.sh), or are filled in here.
 
 --coop-nets (with --mode multi_abyss; 2026-12-16): one net per strategy, the four trained at once. Each band (复奏 band_bonus,
 小贾斯汀 band_fund, 阿米娅 band_amiya, 华法琳 band_takecare) has its own net, optimizer, frozen reference (KL) and value-head rescale, all

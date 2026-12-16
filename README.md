@@ -197,18 +197,24 @@ SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.0 v0.3.0 
 
 ## 联合模拟（终极模拟）
 
-引擎支持 4 人的联合模拟（`ECON_MODE=mode_multi_abyss`，目前只做了终极模拟），4 个座位都由同一个模型操作，代码在 `engine/src/coop.rs`。规则按上游复刻版 0.4.1 的联合模拟移植，上面「引擎里修正的复刻版 bug」和各个规则开关照样对每个座位生效：
+引擎支持 4 人的联合模拟（`ECON_MODE=mode_multi_abyss`，目前只做了终极模拟），代码在 `engine/src/coop.rs`。规则按上游复刻版 0.4.1 的联合模拟移植，上面「引擎里修正的复刻版 bug」和各个规则开关照样对每个座位生效：
 
 - **选策略**：顺序随机，每人可以跳过一次，不能重复。已移植的策略有复奏、小贾斯汀、阿米娅、华法琳，正好 4 个；`ECON_COOP_BANDS=<座位0>,<座位1>,<座位2>,<座位3>` 可以指定，否则随机分配（模型还不能选策略）。
 - **对局**：共享卡池（干员份数 ×2）和机变卡（每次 6 张，轮流选）；每个座位各自作战，之后是**联防**（漏怪的座位由没漏怪的座位最多 2 人援助，按剩下的敌人扣生命）；R14 首领战两两配对，所有战场共享首领血池和全队生命；层数总和超过 1200 才进入隐藏核心（R15 重新配对）。
-- **小贾斯汀的指令**：`ECON_CMD_CAND=1` 时，指令可用就作为一个候选（类型 13）交给模型决定。现有网络要先用 `training/econ/full/rl/widen_cmd.py` 加一行类型嵌入。
-- **一致性**：首领配对和联防波次与复刻版逐项对拍（`engine/tests/coop_ref.rs`，参考数据由 `engine/tools/coop_ref.mjs` 用复刻版生成）；单人模式的输出和改动前逐字节相同。
-- **暂不支持**：站位生成器（`ECON_GEN`、`ECON_PICK`，联合模拟用内置站位）、隐藏核心分支训练（`SH_HC_BRANCH`）、其他难度。
+- **整备轮流进行**：4 个座位的整备操作一步一步交替——每一轮里每个还没结束整备的座位各做一个决定（买、卖、刷新、上场、选奖励、用指令……或结束），座位顺序每轮重新打乱（单独的随机流 `prep-order:<回合>`，不动对局的随机流），所以别人刚买走的干员马上从共享卡池里消失。选择结束（或到 160 步 / 失败 13 次）的座位退出轮转；全部结束后各座位再依次布置站位。`SH_COOP_PREPSEQ=1` 会把每回合的操作顺序写进 `real.coop.prepSeq`。
+- **每个策略一个模型**：`ECON_COOP_NETS=band_bonus=<网络>,band_fund=<网络>,band_amiya=<网络>,band_takecare=<网络>`（注意力网络的导出前缀，每个进程只加载一次）让每个座位用自己策略的模型决策；没列出的策略用 `sh_env` 的主网络参数。
+- **队友信息**：做决定的座位能看到另外 3 个座位（按座位 i+1、i+2、i+3）的**快照**：场上和整备区的干员（干员 id、最多 3 件装备、是否在场，最多 24 个）、26 个盟约的层数和是否激活、生命、是否存活、调度中心等级、策略、上场人数。快照只在对局开始（选完策略后）、每回合开始（所有座位的回合开始效果和重算之后）和每回合结束（结算后 / 首领战后）拍下，整备中途不更新，所以看不到别人这一回合整备里做了什么。网络里每个队友的干员按 id 和装备的嵌入取平均，加上其他信息的线性映射，三人相加后经 `tm_proj` 加到全局 token 上；`tm_proj` 初始为 0，所以加了这条通路的模型一开始和原模型完全一样（`SH_TOK=1` 的联合模拟输出多两个文件 `tmu.i16`、`tmf.f16`，单人输出不变）。
+- **奖励**：每个座位的奖励是它自己打隐藏核心的伤害占隐藏核心总血量的比例，`R = ECON_COOP_RW_SCALE（默认 30）× hcDmg`（没进隐藏核心或已出局为 0）；`real.coop.faDmg` 是最终突袭的同样比例，只作记录。
+- **训练**：`ppo_attn.py --coop-nets` 同时训练 4 个模型：都从 `econ-v0.3.0.pt` 出发（加上为 0 的队友通路），每轮用 4 个当前模型打一批联合模拟，每个模型只用自己策略那个座位的轨迹做 PPO 更新（优势按策略各自归一化）。每个策略的检查点和导出在 `<运行目录>/<策略>/`（`state.pt`、`cur`、`log.txt`），每轮每个策略打一行日志。`ECON_CMD_CAND=1` 时只给小贾斯汀的模型加指令的类型行（按 `widen_cmd.py` 的规则复制「刷新」那一行），其他策略不会出现这个候选。
+- **小贾斯汀的指令**：`ECON_CMD_CAND=1` 时，指令可用就作为一个候选（类型 13）交给模型决定。
+- **一致性**：首领配对和联防波次与复刻版逐项对拍（`engine/tests/coop_ref.rs`，参考数据由 `engine/tools/coop_ref.mjs` 用复刻版生成）；Rust 前向和 PyTorch 在带队友信息的步上一致（`export.py --check-run` + `sh_env attn-check`）；单人模式的输出和改动前逐字节相同。
+- **站位**：站位生成器 / 打分器按座位各自运行，和单人一样，它的目标里没有联防。
+- **暂不支持**：隐藏核心分支训练（`SH_HC_BRANCH`）、其他难度。
 
 ```bash
-ECON_MODE=mode_multi_abyss source env.sh
+export ECON_MODE=mode_multi_abyss; source env.sh     # 先 export：`ECON_MODE=… source env.sh` 的临时赋值在 source 结束后失效
 engine/target/release/sh_env runs/coop policy 100 1 models/econ-v0.3.0        # 每局在 games.json 里写 4 条（每个座位一条）
-python training/econ/full/attn/ppo_attn.py --mode multi_abyss <init.pt> runs/ppo_coop 150 750 44   # 750 局 = 3000 条轨迹
+python training/econ/full/attn/ppo_attn.py --mode multi_abyss --coop-nets models/econ-v0.3.0.pt runs/ppo_coop4 150 750 44   # 每轮 750 局，每个策略 750 条轨迹
 ```
 
 ## 许可证
@@ -241,10 +247,17 @@ by Hypergryph or Yostar; non-commercial use only.**
 - On the unmodified web remake (upstream dev 8772b8fc, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with the same model: 0.4% eliminated before the Final Assault, 99.6% Final Assault wins, 98.6% of games clear their own hidden core (95% CI 97.7–99.2%). Placement: placement-v0.1.0 samples 16 layouts and the placement scorer placement-scorer-v0.1.0 picks one. To reproduce: `scripts/fetch_upstream.sh --dev` (upstream dev 8772b8fc, unmodified), put econ-v0.3.0 (+ .json), placement-v0.1.0.pt and placement-scorer-v0.1.0.pt in `models/`, then
   `SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.0 v0.3.0 1000 9700000 8` (needs Node.js 22+ and uv; results and `stats.md` in `runs/upeval/v0.3.0/`).
 - v0.3.0 reads map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it.
-- Co-op (联合模拟, 终极模拟 only): `ECON_MODE=mode_multi_abyss` runs a 4-seat match played by the net (`engine/src/coop.rs`, ported from
+- Co-op (联合模拟, 终极模拟 only): `ECON_MODE=mode_multi_abyss` runs a 4-seat match (`engine/src/coop.rs`, ported from
   the remake's 0.4.1 co-op: band draft with one skip, shared pools, 6-card SP draft, 联防, paired boss fields on one pool and the team LP,
-  the co-op hidden-core gate), writing one games[] entry per seat; `ppo_attn.py --mode multi_abyss` trains on it. Ported strategies:
-  复奏, 小贾斯汀 (`ECON_CMD_CAND=1` makes its command a candidate; widen nets with `rl/widen_cmd.py`), 阿米娅, 华法琳.
+  the co-op hidden-core gate), writing one games[] entry per seat. Ported strategies: 复奏, 小贾斯汀 (`ECON_CMD_CAND=1` makes its command a
+  candidate), 阿米娅, 华法琳. The four seats' prep decisions interleave one at a time (order reshuffled every cycle), so a buy leaves the
+  shared pool before the next seat's next decision. One net per strategy: `ECON_COOP_NETS=band_bonus=<net>,band_fund=<net>,…`. Each seat
+  sees its three teammates as snapshotted at the match start, every round start and every round end (never mid-prep): operators on the board
+  and in hand (id, items, on board), the 26 bonds' layers and active state, LP, alive, shop level, band, deploy count — a pathway into the
+  global token whose output projection starts at zero (co-op `SH_TOK=1` runs add `tmu.i16` / `tmf.f16`). Reward per seat: 30 ×
+  (its own damage to the Hidden Core ÷ the core's HP) (`ECON_COOP_RW_SCALE`). Training: `ppo_attn.py --mode multi_abyss --coop-nets
+  models/econ-v0.3.0.pt runs/ppo_coop4 150 750 44` trains the four nets at once, each on its own band's seats (per-band checkpoints in
+  `<run>/<band>/`).
 - Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.3.0 release assets in `models/`, then
   `SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.0 v0.3.0 10000`.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its
