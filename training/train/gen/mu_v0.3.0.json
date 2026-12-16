@@ -1,0 +1,71 @@
+{
+ "mu": {
+  "1": 0.071,
+  "2": 0.712,
+  "3": 2.12,
+  "4": 5.995,
+  "5": 11.78,
+  "6": 18.428,
+  "7": 30.806,
+  "8": 45.904,
+  "9": 64.987,
+  "10": 85.27,
+  "11": 104.114,
+  "12": 116.548,
+  "13": 133.773
+ },
+ "n": {
+  "1": 312,
+  "2": 312,
+  "3": 312,
+  "4": 312,
+  "5": 312,
+  "6": 312,
+  "7": 307,
+  "8": 306,
+  "9": 306,
+  "10": 304,
+  "11": 303,
+  "12": 302,
+  "13": 300
+ },
+ "sd": {
+  "1": 0.332,
+  "2": 1.373,
+  "3": 2.867,
+  "4": 5.785,
+  "5": 8.623,
+  "6": 11.764,
+  "7": 20.692,
+  "8": 25.366,
+  "9": 33.092,
+  "10": 39.436,
+  "11": 47.593,
+  "12": 52.021,
+  "13": 52.833
+ },
+ "gains": {
+  "1": 0.071,
+  "2": 0.705,
+  "3": 2.027,
+  "4": 4.62,
+  "5": 8.239,
+  "6": 13.748,
+  "7": 24.689,
+  "8": 38.113,
+  "9": 54.644,
+  "10": 70.26,
+  "11": 84.51,
+  "12": 93.303,
+  "13": 106.65
+ },
+ "how": "mu_table.py: 4000 solo positions from 360 games (seeds 990000000…990000359), econ net econ-v0.3.0 greedy, every round laid out by the generator placement-v0.1.0.genrs (mode b), real battles; per position the layout it fights with, after the prep end, on 2 battle seeds: battle layer gains + temporary layers + positional prep layers",
+ "env": {
+  "ECON_VERSION": "act3autochess@V3_1_1",
+  "ECON_MODE": "mode_single_20",
+  "SH_MAP_FEAT": "1",
+  "SH_ENEMY_BUFFS": "/home/xinyu/alpha-ark/training/econ/full/enemy_buffs_single20.json",
+  "ECON_GEN_RS": "/home/xinyu/alpha-ark/models/placement-v0.1.0.genrs",
+  "ECON_DIY": "1"
+ }
+}

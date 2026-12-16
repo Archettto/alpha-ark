@@ -101,6 +101,7 @@ ap.add_argument('--coop-hold', type=int, default=128); ap.add_argument('--coop-h
 ap.add_argument('--coop-set', action='append', default=[])   # KEY=VALUE overrides of the co-op evaluator's env
 ap.add_argument('--coop-eval-every', type=int, default=0); ap.add_argument('--coop-eval-games', type=int, default=100); ap.add_argument('--coop-eval-seed0', type=int, default=9_600_000)
 ap.add_argument('--coop-eval-jobs', type=int, default=4); ap.add_argument('--tmp', default='')   # RAM directory for the evaluations' files (/dev/shm/…)
+ap.add_argument('--export-final', type=int, default=1)   # at the end: <out>/final.genrs from the last generator (export_gen_rs.py)
 args = ap.parse_args()
 
 E = os.environ
@@ -567,7 +568,7 @@ hist_f = open(f'{args.out}/hist.jsonl', 'a')
 if ST['it'] == 0 and not ST['hold_hist']:
     h = held_out(0)
     if h: ST['hold_hist'].append(h); ST['best_hold'] = h['score']; save(f'{args.out}/best.pt', {'hold': h})
-if CEVAL and not os.path.exists(f'{args.out}/coop_stats.jsonl'): CEVAL.start(ST['it'], save_gen)   # the starting generator
+if CEVAL: CEVAL.start(ST['it'], save_gen)   # the generator this block starts from (the economy nets may have changed since the last block)
 prev = None      # (batch, smp, fut, meta, seeds_of, t_sent)
 agg = {}; t_last = time.time(); n_last = 0; b_last = 0; info = {}; info_fut = None
 try:
@@ -661,4 +662,15 @@ finally:
     except Exception: pass
     ev.close()
     if CEVAL and CEVAL.busy(): log('waiting for the running co-op evaluation'); CEVAL.th.join(3600)
+    if args.export_final:
+        try:
+            import subprocess
+            tmpd = args.tmp or f'/dev/shm/rl_gen_{os.path.basename(os.path.abspath(args.out))}'; os.makedirs(tmpd, exist_ok=True)
+            save_gen(f'{tmpd}/final.pt')
+            r = subprocess.run(['python', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'export_gen_rs.py'), 'export', f'{tmpd}/final.pt', f'{args.out}/final.genrs.tmp'],
+                               capture_output=True, text=True, timeout=1800)
+            os.remove(f'{tmpd}/final.pt')
+            if r.returncode == 0: os.replace(f'{args.out}/final.genrs.tmp', f'{args.out}/final.genrs'); log(f'exported {args.out}/final.genrs (iteration {ST["it"]})')
+            else: log(f'final export failed: {r.stderr[-500:]}')
+        except Exception as e: log(f'final export failed: {e}')
     log(f'done: {ST["it"]} iterations, {ST["states"]} states, {ST["battles"]} battles, {ST["restarts"]} evaluator restarts')
