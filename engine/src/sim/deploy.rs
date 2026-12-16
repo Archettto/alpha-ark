@@ -33,7 +33,9 @@ impl Battle {
         }
         let cs = if o.initial || (first && self.start_deploying) { o.carry.clone().or_else(|| Some(self.units[u].carry.clone())).filter(|x| !x.is_null()) } else { None };
         let restore_later = self.kind == "unite" && self.start_deploying;
-        if cs.is_some() { todo!("联防 carry state on deploy"); }
+        // 联防 carry (PRTS 卫戍协议/帮助 §联防阶段): an operator restores its HP ratio here unless the 联防 opening restores it at the
+        // end of Battle.start (restoreLater); a summon only its SP (below)
+        if !restore_later { if let Some(c) = cs.as_ref() { if self.units[u].kind == Kind::Op { if let Some(h) = c.get("hpPct").and_then(|x| x.as_f64()).filter(|h| h.is_finite() && *h > 0.0) { let mh = self.units[u].s().max_hp; self.units[u].hp = mh * crate::jsmath::min(1.0, h); } } } }
         if !mobile { self.occ[k] = Some(u); }
         self.refresh_range(u);
         if self.units[u].skill.is_none() { self.setup_unit(u); }
@@ -53,6 +55,8 @@ impl Battle {
         }
         if first { self.ev_spawn(u); }
         if self.has_hook("deploy") { let mut c = Ctx { unit: Some(u), initial: o.initial, ..Default::default() }; self.emit("deploy", &mut c); }
+        // explicit carry outside the 联防 opening follows this one deployment (the opening restores at Battle.start's end)
+        if !restore_later { if let Some(sp) = cs.as_ref().and_then(|c| c.get("sp")).and_then(|x| x.as_f64()).filter(|x| x.is_finite()) { if self.units[u].alive && self.units[u].skill.is_some() { self.skill_set_sp_total(u, sp); } } }
         true
     }
     /// players.js onOwnBoard(ps, r, c): (r, c) is one of the player's board tiles (GEO.FIELD through _boardTile)

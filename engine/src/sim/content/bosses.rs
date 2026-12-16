@@ -85,7 +85,36 @@ fn on_spawn(b: &mut Battle, e: UId) {
         }
     }
     // mirrored leader for 2 players (boss_battle_multi_player)
-    if (b.units[e].is_boss || b.units[e].tag.as_deref() == Some("boss")) && b.players.len() >= 2 { todo!("boss mirror for two players"); }
+    if b.units[e].is_boss || b.units[e].tag.as_deref() == Some("boss") { mirror(b, e, &tpl); }
+}
+
+/// mirror(b, e, tpl): on a pair field (≥ 2 players) a leader of a template with a `boss_battle_multi_player` branch gets
+/// its mirrored copy from that branch (铳, 卢西恩) — once per leader key, on the branch's route, with the leader's mods;
+/// skipped when the field already has two of them, when versionRules.bossMirrorShare is false or opts.bossMirror false
+fn mirror(b: &mut Battle, e: UId, tpl: &Tpl) {
+    if b.data.raw.get("game").and_then(|g| g.get("versionRules")).and_then(|r| r.get("bossMirrorShare")) == Some(&Value::Bool(false)) { return; }
+    let tplv = match tpl.as_ref() { Some(t) => t.clone(), None => return };
+    let br = match tplv.get("branches").and_then(|x| x.get("boss_battle_multi_player")).and_then(|x| x.as_array()) { Some(a) if !a.is_empty() => a.clone(), _ => return };
+    let key = b.units[e].def_id.clone();
+    let done: Vec<String> = b.ext.get("bosses:mirrored").and_then(|x| x.clone().downcast::<Vec<String>>().ok()).map(|x| (*x).clone()).unwrap_or_default();
+    if done.contains(&key) || b.opts.get("bossMirror") == Some(&Value::Bool(false)) { return; }
+    if b.players.len() < 2 || b.units[e].mem.get("mirror").is_some() { return; }
+    let mut done2 = done; done2.push(key.clone()); b.ext.insert("bosses:mirrored", Rc::new(done2));
+    let mods = b.units[e].mods.clone();
+    for s in br[0].as_array().cloned().unwrap_or_default() {
+        let k = s.get("key").or_else(|| s.get("enemyKey")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if k != key { continue; }
+        let t = s.get("time").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let route = s.get("routeIndex").and_then(|x| x.as_u64()).and_then(|i| tplv.get("extraRoutes").and_then(|r| r.get(i as usize)).cloned()).filter(|r| !r.is_null()).unwrap_or(Value::Null);
+        let (k2, mods2) = (k.clone(), mods.clone());
+        let f: crate::sim::hooks::SchedFn = Rc::new(move |bt: &mut Battle, _r| {
+            let n = bt.enemies.iter().filter(|&&o| bt.units[o].alive && bt.units[o].def_id == k2 && bt.units[o].is_boss).count();
+            if n >= 2 { return; } // the match already did it
+            if let Some(u) = spawn(bt, &k2, route.clone(), None, Some("boss".into()), None, mods2.clone()) { bt.units[u].mem.insert("mirror".into(), Value::Bool(true)); }
+        });
+        let dt = crate::jsmath::max(0.0, t - b.time);
+        b.after(dt, f, Owner::None, false);
+    }
 }
 
 fn patrol_loop() -> Ability {

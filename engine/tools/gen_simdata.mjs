@@ -27,7 +27,7 @@ const { DataSource, normalizeStage } = await import(R('server/sim/simdata.js'));
 const { officialKitKey, skillSpecSource } = await import(R('server/sim/content/index.js'));
 const { traitAttackSpeedRule } = await import(R('server/sim/content/traitMods.js'));
 const data = getData({ log: { warn() {}, error() {}, info() {} } });
-const OPTS = new Set(['--version', '--diy', '--potential']);
+const OPTS = new Set(['--version', '--diy', '--potential', '--mode']);
 const argv = process.argv.slice(2);
 const out = argv.filter((x, i, a) => !OPTS.has(x) && !OPTS.has(a[i - 1]))[0] || 'simdata.json';
 const diyArg = argv.includes('--diy') ? argv[argv.indexOf('--diy') + 1] : null;
@@ -42,7 +42,12 @@ const { econPath } = await import(pathToFileURL(`${ECON}version.mjs`).href);
 const loadoutText = fs.readFileSync(econPath('loadout.json'), 'utf8');
 const LOADOUT = JSON.parse(loadoutText);
 
-const m = new Match({ roomCode: 'EF', mode: 'solo', difficulty: 'ABYSS', modeId: 'mode_single_20', seats: [{ seat: 0, playerId: 'ai_0', name: 'AI', isBot: true, connected: true }],
+// --mode <modeId> (default mode_single_20): the match the defs and bossRules come from; a mode_multi_* id builds a 4-seat
+// co-op match of bots ai_0..ai_3 (联合模拟: the boss pool per player count, the co-op hidden-core gate, the mode's tables)
+const MODE = argv.includes('--mode') ? argv[argv.indexOf('--mode') + 1] : 'mode_single_20';
+const COOP = MODE.startsWith('mode_multi_');
+const SEATS = COOP ? [0, 1, 2, 3].map((i) => ({ seat: i, playerId: `ai_${i}`, name: `AI${i}`, isBot: true, connected: true })) : [{ seat: 0, playerId: 'ai_0', name: 'AI', isBot: true, connected: true }];
+const m = new Match({ roomCode: 'EF', mode: COOP ? 'coop' : 'solo', difficulty: 'ABYSS', modeId: MODE, seats: SEATS,
   seed: 1, data, log: { info() {}, debug() {}, warn() {}, error() {} }, scheduler: new VirtualScheduler(), botRehearsal: 0, send: () => true, broadcast: () => {}, onEnd: () => {} });
 const ps = m.order[0];
 const res = checkLoadout(LOADOUT, (id) => (ps.gd || m.gd).chess(id));
@@ -154,6 +159,8 @@ const FA = await import(R('server/match/finalAssault.js'));
 const bossIds = Object.keys(data.bosses || {});
 game.bossRules = {
   poolHp: Object.fromEntries(bossIds.map((id) => [id, FA.bossPoolHp(gd, id, 1)])),
+  // co-op: the pool for 1–4 players alive at the fight's start (index n − 1); solo files have none
+  poolHpN: COOP ? Object.fromEntries(bossIds.map((id) => [id, [1, 2, 3, 4].map((n) => FA.bossPoolHp(gd, id, n))])) : null, modeId: MODE,
   hiddenCore: gd.hiddenCore, difficulty: gd.difficulty, isSolo: !!gd.isSolo, bossRound: gd.bossRound, hiddenRound: gd.hiddenRound ?? null,
   timeScale: gd.combatTimeScale, overtimeAfterReal: gd.bossOvertimeAfterReal, overtimeDrainReal: gd.bossOvertimeDrainReal,
   levelTime: Object.fromEntries([gd.bossRound, gd.hiddenRound].filter((r) => r != null).map((r) => [r, gd.bossLevelTime(r)])),
