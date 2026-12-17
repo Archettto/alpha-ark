@@ -25,7 +25,7 @@ import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_thread
 
 const ECON = fileURLToPath(new URL('../econ/', import.meta.url));
 const ATTN = fileURLToPath(new URL('../econ/full/attn/', import.meta.url));
-const BAND = 'band_bonus';
+const BAND = process.env.UPEVAL_BAND || 'band_bonus';
 const DIRS = ['RIGHT', 'UP', 'DOWN', 'LEFT'];
 
 // ---- synchronous POST to serve_gen (a helper thread does the request, this one waits)
