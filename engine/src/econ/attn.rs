@@ -88,6 +88,8 @@ pub struct AttnNet {
     oln: Ln, o1: Lin, o2: Lin,
     /// 联合模拟's teammate pathway (crate::econ::team; spec "team"): tm_board (d), tm_lin (TM_F → d), tm_proj (d → d); None: a net without it
     team: Option<(Vec<f32>, Lin, Lin)>,
+    /// SH_POOL_FEAT's input (crate::econ::tokens pool_feat; tensor pool_emb.weight, NTYPE × d): token t gets p_t · pool_emb[type]; None: a net without it
+    pool: Option<Vec<f32>>,
 }
 
 /// 0.5 x (1 + erf(x / √2)) (PyTorch's exact GELU); erf by Abramowitz–Stegun 7.1.28 (|error| ≤ 3e-7, no exp: four squarings)
@@ -188,7 +190,7 @@ impl AttnNet {
             q1: lin("qmlp.0"), q2: lin("qmlp.2"), qln: ln("qln"),
             xq: xpart(0), xk: xpart(1), xv: xpart(2), xout: lin("xattn.out_proj"),
             oln: ln("out.0"), o1: lin("out.1"), o2: lin("out.3"),
-            team,
+            team, pool: ts.get("pool_emb.weight").map(|t| { assert_eq!(t.0, vec![NTYPE, d], "{}: pool_emb.weight shape", path); t.1.clone() }),
         }
     }
 
@@ -196,7 +198,7 @@ impl AttnNet {
 
     /// (candidate logits, value) for one decision: its tokens (ids `ti` n × TI, features `tf` n × TF, pointers per
     /// candidate) and candidates
-    pub fn forward(&self, w: &mut AttnWork, ti: &[i16], tf: &[f32], ptr: &[[i16; 2]], cands: &[Cand], tm: Option<&Team>) -> (Vec<f32>, f32) {
+    pub fn forward(&self, w: &mut AttnWork, ti: &[i16], tf: &[f32], ptr: &[[i16; 2]], cands: &[Cand], tm: Option<&Team>, pool: Option<&[f32]>) -> (Vec<f32>, f32) {
         let d = self.d;
         let n = ti.len() / TI;
         // ---- token embeddings
@@ -217,6 +219,15 @@ impl AttnNet {
         self.fproj.fwd(&fin, n, &mut w.y);
         for (a, &b) in x.iter_mut().zip(&w.y) { *a += b; }
         w.e = fin;
+        // ---- SH_POOL_FEAT: p_t · pool_emb[type] (the value as tp.f16 stores it), when the net has pool_emb and the step the input
+        if let (Some(pw), Some(p)) = (&self.pool, pool) {
+            for t in 0..n {
+                let v = h16(p[t]);
+                if v == 0.0 { continue; }
+                let ty = (ti[t * TI] as usize).min(NTYPE - 1);
+                for (a, &b) in x[t * d..(t + 1) * d].iter_mut().zip(Self::row(pw, d, ty)) { *a += v * b; }
+            }
+        }
         // ---- 联合模拟: the teammates (crate::econ::team) into the global token, when the net has the pathway and the step the input
         if let (Some((board, tl, tp)), Some(t)) = (&self.team, tm) {
             let fin: Vec<f32> = t.f.iter().map(|&v| h16(v)).collect();
@@ -320,4 +331,4 @@ impl AttnNet {
 }
 
 /// forward on an SH_TOK token set (crate::econ::tokens::Toks)
-pub fn forward_toks(net: &AttnNet, w: &mut AttnWork, tk: &Toks, cands: &[Cand]) -> (Vec<f32>, f32) { net.forward(w, &tk.i, &tk.f, &tk.ptr, cands, tk.tm.as_deref()) }
+pub fn forward_toks(net: &AttnNet, w: &mut AttnWork, tk: &Toks, cands: &[Cand]) -> (Vec<f32>, f32) { net.forward(w, &tk.i, &tk.f, &tk.ptr, cands, tk.tm.as_deref(), if tk.p.is_empty() { None } else { Some(&tk.p) }) }

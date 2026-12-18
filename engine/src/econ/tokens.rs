@@ -75,6 +75,14 @@ pub fn on() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock:
 /// SH_MAP_FEAT == "1" (2026-12-15): the stage and the field's special-tile counts (global int columns 6–11) and the special tile
 /// under each board unit (unit float columns 23–31); unset, the tokens are byte-identical to before
 pub fn map_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_MAP_FEAT").ok().as_deref() == Some("1")) }
+/// SH_POOL_FEAT == "1" (2026-12-16, the public count a strong player tracks): Toks.p, one more float per token — for every unit
+/// token and every shop slot holding an operator, the copies of its base chess still in the shared pool as the acting seat can
+/// infer them: (cap − the copies its teammates held at the last team snapshot (crate::econ::team, co-op only) − its own copies now)
+/// ÷ cap, clamped to [0, 1]; 0 for the other tokens and for a chess not in the pool. Not a TF column (every unit column is taken):
+/// sh_env writes it as tp.f16 (one value per token) and the net reads it through its own tensor pool_emb.weight (NTYPE × d, model.py
+/// pool=True, zero at the start), so a net without pool_emb — or with it at zero — plays exactly as before. Unset: Toks.p is empty
+/// and every output is byte-identical.
+pub fn pool_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_POOL_FEAT").ok().as_deref() == Some("1")) }
 
 /// the stage column's value: STAGES index + 1, 0 for none / another stage (an unlisted act3autochess_m* stage is reported once)
 pub fn stage_code(stage: Option<&str>) -> i16 {
@@ -185,7 +193,9 @@ pub fn tile_counts(m: &MapTiles, field: &str) -> [i16; 5] {
 #[derive(Clone, Debug, Default)]
 pub struct Toks { pub i: Vec<i16>, pub f: Vec<f32>, pub ptr: Vec<[i16; 2]>,
     /// 联合模拟: the acting seat's teammates as of the last snapshot (crate::econ::team); None in solo games
-    pub tm: Option<std::sync::Arc<super::team::Team>> }
+    pub tm: Option<std::sync::Arc<super::team::Team>>,
+    /// SH_POOL_FEAT=1: per token the pool-copies input (pool_feat); empty without the switch
+    pub p: Vec<f32> }
 impl Toks {
     pub fn n(&self) -> usize { self.i.len() / TI }
     fn push(&mut self) -> (usize, usize) { let t = self.n(); self.i.extend_from_slice(&[0; TI]); self.f.extend_from_slice(&[0.0; TF]); (t * TI, t * TF) }
@@ -387,6 +397,25 @@ impl<'d> Game<'d> {
             });
         }
         tk.tm = super::team::current();
+        // ---- SH_POOL_FEAT: the pool copies left per unit / shop operator as the seat can infer them (pool_feat)
+        if pool_feat() {
+            let mut own = vec![0i64; n];
+            for &u in &pieces { if let Some(p) = self.piece(u) { own[d.base_chess(p.id) as usize] += p.pool_copies; } }
+            let others: &[i64] = tk.tm.as_ref().map(|t| t.held.as_slice()).unwrap_or(&[]);
+            let rem = |id: CId| -> f32 {
+                let b = d.base_chess(id);
+                let cap = self.pool.cap(b);
+                if cap <= 0 { return 0.0; }
+                let o = others.get(b as usize).copied().unwrap_or(0);
+                ((cap - o - own[b as usize]) as f64 / cap as f64).clamp(0.0, 1.0) as f32
+            };
+            let mut p = vec![0f32; tk.n()];
+            for (pc, _, _) in &units { if let Some(&(_, t)) = uid_tok.iter().find(|x| x.0 == pc.uid) { p[t as usize] = rem(pc.id); } }
+            for k in 0..self.shop.slots.len().min(8) {
+                if let Some(s) = self.shop.slots[k].as_ref() { if s.kind == Kind::Chess && !s.sold && shop_tok[k] >= 0 { p[shop_tok[k] as usize] = rem(s.id); } }
+            }
+            tk.p = p;
+        }
         tk
     }
 }
