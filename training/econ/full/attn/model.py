@@ -47,7 +47,22 @@ def pad_team(sd, m):
     if getattr(m, 'team', False):
         for k, v in m.state_dict().items():
             if k.startswith('tm_') and k not in sd: sd[k] = v.detach().clone()
+    if getattr(m, 'pool', False) and 'pool_emb.weight' not in sd: sd['pool_emb.weight'] = m.pool_emb.weight.detach().clone()   # SH_POOL_FEAT's tensor, zero
     return sd
+
+
+# SH_POOL_FEAT (2026-12-16, stronghold-rs tokens.rs pool_feat): per token one more float, tp — for a unit token or a shop slot holding
+# an operator, the copies of its base chess still in the shared pool as the seat can infer them (cap − teammates' copies at the last
+# snapshot − its own copies) ÷ cap; 0 elsewhere. Every unit float column is taken, so it is not a TF column: pool=True adds the
+# tensor pool_emb.weight (NTYPE × d, zero at init) and token t gets tp_t · pool_emb[type] after fproj (no symlog: tp ∈ [0, 1]). A net without
+# pool_emb (pad_team adds it at zero) plays exactly as before; sh_env writes tp.f16 (tok.json "pool": 1).
+def pad_opt_new(osd, m):
+    """an Adam state dict saved before pool_emb existed, for model m that has it as its last parameter: m's extra parameter indices
+    appended to the param group (their moments start empty, as a fresh parameter's; in place; returns osd)"""
+    n = len(list(m.parameters()))
+    g = osd['param_groups'][-1]; have = sum(len(x['params']) for x in osd['param_groups'])
+    if have < n: g['params'] = list(g['params']) + list(range(have, n))
+    return osd
 
 
 def pad_emb(sd, m):
@@ -74,9 +89,9 @@ def symlog(x):
 
 
 class AttnNet(nn.Module):
-    def __init__(self, d=128, layers=3, heads=4, ffn=512, dyn=92, team=False):
+    def __init__(self, d=128, layers=3, heads=4, ffn=512, dyn=92, team=False, pool=False):
         super().__init__()
-        self.d, self.dyn, self.team = d, dyn, team
+        self.d, self.dyn, self.team, self.pool = d, dyn, team, pool
         off, o = {}, 1
         for name, n in SECS: off[name] = o - 1; o += n - 1  # value v ≥ 1 of section s → row off[s] + v
         self.sec_off = off
@@ -104,6 +119,8 @@ class AttnNet(nn.Module):
             self.tm_lin = nn.Linear(TM_F, d)
             self.tm_proj = nn.Linear(d, d)
             nn.init.zeros_(self.tm_proj.weight); nn.init.zeros_(self.tm_proj.bias)
+        if pool:   # SH_POOL_FEAT's input (below); the last parameter (pad_opt_new), exactly neutral at init
+            self.pool_emb = nn.Embedding(NTYPE, d); nn.init.zeros_(self.pool_emb.weight)   # a module of its own, registered last: its weight is the last parameter
 
     def tok_ids(self, ti):
         ty = ti[..., 0].long().clamp(0, NTYPE - 1)
@@ -121,13 +138,15 @@ class AttnNet(nn.Module):
         s = self.tm_lin(tmf.to(E.dtype))
         return self.tm_proj((u + s).sum(1))
 
-    def encode(self, ti, tf, tmask, tmu=None, tmf=None):
+    def encode(self, ti, tf, tmask, tmu=None, tmf=None, tp=None):
         """ti B×T×TI (int), tf B×T×TF, tmask B×T (True = a token), optionally the team input tmu / tmf (team=True) → token outputs
         B×T×d"""
         ids, ty = self.tok_ids(ti)
         x = self.emb(ids).sum(2) + self.temb(ty)
         oh = F.one_hot(ty, NTYPE).to(tf.dtype)
         x = x + self.fproj((oh[..., :, None] * symlog(tf)[..., None, :]).flatten(2))
+        if self.pool and tp is not None:   # SH_POOL_FEAT: token t += p_t · pool_emb[type]
+            x = x + tp.to(x.dtype)[..., None] * self.pool_emb(ty)
         if self.team and tmu is not None:
             x = torch.cat([x[:, :1] + self.team_vec(tmu, tmf)[:, None].to(x.dtype), x[:, 1:]], 1)
         h = self.enc(x, src_key_padding_mask=~tmask)
@@ -157,7 +176,7 @@ class AttnNet(nn.Module):
         return lg.masked_fill(~cmask, -1e9)
 
     def forward(self, b):
-        h, ty = self.encode(b['ti'], b['tf'], b['tmask'], b.get('tmu'), b.get('tmf'))
+        h, ty = self.encode(b['ti'], b['tf'], b['tmask'], b.get('tmu'), b.get('tmf'), b.get('tp'))
         v = self.value(h, ty, b['tmask'])
         lg = self.logits(h, b['tmask'], b['ct'], b['cA'], b['cB'], b['cI'], b['cY'], b['cd'], b['cp'], b['cmask'])
         return lg, v

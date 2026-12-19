@@ -77,8 +77,6 @@ fn protect_mods() -> crate::sim::status::ValMods { Rc::new(|v: Option<f64>| { le
 fn hold_protect(b: &mut Battle, target: UId, value: f64, duration: f64, source: Option<UId>) {
     if value > 0.0 { b.apply_strongest(target, "protect", duration, value, protect_mods(), source); }
 }
-/// tier1.js PROTECT_TICK_HOLD
-const PROTECT_TICK_HOLD: f64 = 1.5 * crate::sim::TICK;
 /// legacy dealDamage(source, target, { …, sourceless: true }): 无来源 (hooks see no source), credited to `src`
 fn deal_sourceless(b: &mut Battle, src: UId, target: UId, d: DmgOpts) -> f64 {
     { let t = &b.units[target]; if !t.alive || t.removed || t.hidden || !t.deployed { return 0.0; } }
@@ -91,8 +89,5 @@ fn once(b: &mut Battle, key: &'static str, f: impl FnOnce(&mut Battle)) {
     b.ext.insert(key, Rc::new(()));
     f(b);
 }
-/// Battle.allyTargetsInKeys / allyTargetsInRadius: none registered (setAllyTarget is 白铁's 铁钳号 only)
-fn no_ally_targets(b: &Battle) -> Vec<UId> {
-    if (b.mem_bits & 1 != 0) { todo!("ally targets (setAllyTarget)"); }
-    vec![]
-}
+// 铁钳号·原型机's kit (specials.rs) registers the ally targets (Battle::set_ally_target); a kit's selector reads them with
+// Battle::ally_targets_in_keys / ally_targets_in_radius

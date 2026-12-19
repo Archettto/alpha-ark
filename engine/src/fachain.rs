@@ -110,10 +110,11 @@ struct FaWork { round: i64, boss: String, start_layers: f64, thr: f64, lp: f64, 
     cands: Vec<Cand>, fa_time: (f64, f64), hc: Option<Value>, err: Option<String> }
 
 /// bossRules (levelTime[round] or overtimeAfterReal, timeScale): the countdown the time bonus is measured on
-fn clock(sim: &teach::SimCtx, round: i64) -> (f64, f64) {
+fn clock(sim: &teach::SimCtx, g: &Game) -> (f64, f64) {
+    let round = g.round;
     let br = &sim.data.raw["game"]["bossRules"];
     let lt = br["levelTime"].get(round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(br["overtimeAfterReal"].as_f64().unwrap_or(120.0));
-    (lt, br["timeScale"].as_f64().unwrap_or(2.0))
+    (lt, teach::boss_time_scale(br, g.d.is_solo()))
 }
 
 fn fa_work(g: &Game, wave: &WaveJs, seed: u32, a: &Args) -> FaWork {
@@ -125,7 +126,7 @@ fn fa_work(g: &Game, wave: &WaveJs, seed: u32, a: &Args) -> FaWork {
     let start_layers = active_layers(&gr);
     let n_diy = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess && g.d.ch(x.1.id).is_diy).count();
     let boss = g.boss_id.clone().unwrap_or_default();
-    let mut w = FaWork { round: g.round, boss, start_layers, thr, lp: g.lp, n_diy, orig: Value::Null, orig_gains: vec![], cands: vec![], fa_time: clock(&sim, g.round), hc: None, err: None };
+    let mut w = FaWork { round: g.round, boss, start_layers, thr, lp: g.lp, n_diy, orig: Value::Null, orig_gains: vec![], cands: vec![], fa_time: clock(&sim, g), hc: None, err: None };
     gr.hidden_layer_sum = start_layers; gr.phase = Phase::FinalAssault;
     let mut team_lp = crate::jsmath::max(0.0, gr.lp);
     let out = teach::run_final(&mut gr, &sim, false, &mut team_lp);
@@ -205,7 +206,7 @@ fn hc_chain(g15: &Game, wave: &WaveJs, w: &mut FaWork, seed: u32, a: &Args) {
             c.hc[j] = Teacher::new(tc.clone(), false).eval_boss(&mut g, &sim, wave, &fight, &hseeds, true).map(|e| e.res);
         }
     }
-    w.hc = Some(json!({ "round": g15.round, "boss": g15.setup.hidden_boss_id.clone(), "time": { "lt": teach::jn(clock(&sim, g15.round).0), "ts": teach::jn(clock(&sim, g15.round).1) },
+    w.hc = Some(json!({ "round": g15.round, "boss": g15.setup.hidden_boss_id.clone(), "time": { "lt": teach::jn(clock(&sim, &g15).0), "ts": teach::jn(clock(&sim, &g15).1) },
         "layers": teach::jn(hc_layers), "hidSum": teach::jn(g15.hidden_layer_sum), "nPlan": hc_plan.len(),
         "origHc": orig_hc.map(|rs| Value::Array(rs.iter().map(row_json).collect())).unwrap_or(Value::Null) }));
 }

@@ -103,12 +103,20 @@ thread_local! {
 }
 thread_local! {
     /// 联合模拟 ECON_COOP_NETS (crate::coop): the acting seat's own net, in place of `Shared::attn` for its decisions
-    static NET_OV: std::cell::Cell<Option<&'static crate::econ::attn::AttnNet>> = const { std::cell::Cell::new(None) };
+    static NET_OV: std::cell::RefCell<Option<std::sync::Arc<crate::econ::attn::AttnNet>>> = const { std::cell::RefCell::new(None) };
 }
 /// the net `decide` uses on this thread in place of `Shared::attn` (None: Shared's own); crate::coop sets it around a seat's
 /// decisions. With one set, the forward stays on the CPU (no ECON_INFER_SOCK batcher: it serves the main net only).
-pub fn set_net_override(n: Option<&'static crate::econ::attn::AttnNet>) { NET_OV.with(|c| c.set(n)); }
-pub fn net_override() -> Option<&'static crate::econ::attn::AttnNet> { NET_OV.with(|c| c.get()) }
+pub fn set_net_override(n: Option<std::sync::Arc<crate::econ::attn::AttnNet>>) { NET_OV.with(|c| *c.borrow_mut() = n); }
+pub fn net_override() -> Option<std::sync::Arc<crate::econ::attn::AttnNet>> { NET_OV.with(|c| c.borrow().clone()) }
+thread_local! {
+    /// 联合模拟 ECON_COOP_POOL_EPS (crate::coop): the acting seat's probability of a uniformly random candidate in place of its net's
+    static RAND_EPS: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+/// the probability with which `decide` on this thread replaces the net's choice by a uniformly random candidate (0: never); crate::coop
+/// sets it around a seat's decisions (a pool seat: ECON_COOP_POOL_EPS, every other seat 0)
+pub fn set_rand_eps(e: f64) { RAND_EPS.with(|c| c.set(e)); }
+pub fn rand_eps() -> f64 { RAND_EPS.with(|c| c.get()) }
 pub fn sim_ctx() -> std::rc::Rc<crate::teach::SimCtx> {
     SIM.with(|s| s.borrow_mut().get_or_insert_with(|| std::rc::Rc::new(crate::teach::SimCtx::load(&std::env::var("SH_SIMDATA").unwrap_or_else(|_| "scratch/simdata.json".into())))).clone())
 }
@@ -303,6 +311,8 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     let mut lp_real: Vec<Vec<Value>> = vec![];
     let (mut auto_sold, mut auto_full): (Vec<i64>, Vec<i64>) = (vec![], vec![]);
     let mut det: Vec<Value> = vec![]; let mut det_acts: Vec<Value> = vec![]; // SH_DETAIL
+    let mut det_seen: std::collections::BTreeSet<u16> = Default::default(); // SH_DETAIL: the shop's operators this prep
+    let mut det_oseen: std::collections::BTreeSet<u16> = Default::default(); // SH_DETAIL: the offers' operators this prep
     let mut fa_lp: Option<f64> = None;
     let (mut share_fa, mut share_hc): (Option<(f64, f64)>, Option<f64>) = (None, None);
     // the time bonus's (sec, rem) per leader fight, set with its share (env_full's _finishFinal wrapper, W.realTime)
@@ -509,7 +519,13 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     // SH_HC_BRANCH (training): at the Hidden Core round's start the loop's state is kept; the game plays on against its own hidden
     // core, then the state is restored once per other hidden core of the plan and that round played again (its steps after the
     // game's). GameOut keeps the game's own outcome.
-    let br_cfg = if real && cfg.teach.is_none() && replay.is_none() { hc_branch_cfg().as_ref() } else { None };
+    // ECON_STAKE=1 (crate::stake, with ECON_REAL=1): no battle in rounds 1–14 (the theoretical-optimum layout and its predicted
+    // layers, estimated bounty coins), round 15 a fight against a training dummy
+    let stake = real && crate::stake::on() && cfg.teach.is_none() && replay.is_none();
+    let mut stake_tally = crate::stake::Tally::default();
+    let mut stake_out: Option<crate::stake::StakeOut> = None;
+    let mut stake_gain: crate::stake::Gains = None;
+    let br_cfg = if real && !stake && cfg.teach.is_none() && replay.is_none() { hc_branch_cfg().as_ref() } else { None };
     let mut snap: Option<Snap> = None;
     let mut br_todo: Vec<(String, f64)> = vec![];
     let mut br_out: Vec<BranchOut> = vec![];
@@ -604,6 +620,11 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         let mut steps_n = 0; let mut fails = 0; let mut froze = false;
         let mut fielded: Vec<u32> = vec![]; let mut benched: Vec<u32> = vec![]; let mut linked: Vec<u32> = vec![];
         while steps_n < 160 {
+            // SH_DETAIL (2026-12-18): every operator the shop showed in this prep (each shop state the seat decided on)
+            if detail_on() && real {
+                for s in g.shop.slots.iter().flatten() { if s.kind == Kind::Chess { det_seen.insert(s.id); } }
+                for o in g.offers.iter() { for s in o.slots.iter() { if s.kind == Kind::Chess { det_oseen.insert(s.id); } } }
+            }
             // ECON_OFFER_WAIT: an offer with no room for any slot waits while the seat makes room (econ decisions)
             let phase = if !g.offers.is_empty() && !(crate::econ::cands::offer_wait() && g.offer_blocked()) { "offer" } else { "econ" };
             let ctx = g.cctx(&sh.tabs);
@@ -673,7 +694,10 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
                 pick_ms += t0.elapsed().as_secs_f64() * 1000.0;
             }
         }
-        if let (true, Some(gc)) = (real, cfg.gen.as_ref()) {
+        // ECON_STAKE: the battles before the hidden round are skipped; the layout is the theoretical optimum of the predicted layers
+        let stake_skip = stake && Some(r) != d.hidden_round();
+        if stake_skip { stake_gain = crate::stake::optimise(&mut g, &mut stake_tally); }
+        if let (true, false, Some(gc)) = (real, stake_skip, cfg.gen.as_ref()) {
             if gc.all || g.wave.is_none() {
                 // ECON_GEN: the generator server's layout (checked with the game's rules, applied; a failure keeps the built-in one)
                 let t0 = std::time::Instant::now();
@@ -764,6 +788,17 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         if detail_on() && real {
             let mut v = round_detail(&g, r, std::mem::take(&mut det_acts));
             if let (Some(o), Some(off)) = (v.as_object_mut(), offers_pre) { o.insert("offers".into(), off); }
+            // SH_DETAIL (2026-12-18): "seen" = the operators the shop showed this prep; "pool45" = the shared pool's tier 4 / 5
+            // operators still in the match (not banned) with the copies left, [name, tier, left]
+            if let Some(o) = v.as_object_mut() {
+                let d = g.d;
+                let seen: Vec<Value> = std::mem::take(&mut det_seen).into_iter().map(|id| json!(d.ch(id).id.clone())).collect();
+                o.insert("seen".into(), json!(seen));
+                let oseen: Vec<Value> = std::mem::take(&mut det_oseen).into_iter().map(|id| json!(d.ch(id).id.clone())).collect();
+                o.insert("oseen".into(), json!(oseen));
+                let pool: Vec<Value> = g.pool.order.iter().filter_map(|&c| g.pool.entries[c as usize].filter(|e| e.tier >= 4).map(|e| json!([d.ch(c).id.clone(), e.tier, e.left]))).collect();
+                o.insert("pool45".into(), json!(pool));
+            }
             det.push(v);
         }
         if let Some(pre) = lc_pre { crate::layercap::live_push(json!({ "line": "prepEnd", "round": r, "before": pre, "after": crate::layercap::layers_of(&g) })); }
@@ -774,6 +809,21 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             let lay: f64 = g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum();
             last.push(crate::teach::jn(lay));
         } } }
+        if stake_skip {
+            // ---- ECON_STAKE: the skipped battle (normal round or Final Assault)
+            if r == d.boss_round() { fa_lp = Some(g.lp); team_lp = crate::jsmath::max(0.0, g.lp); }
+            crate::stake::skip_battle(&mut g, &sh.gains, stake_gain.take(), &mut stake_tally);
+            if r == d.boss_round() { g.hidden_layer_sum = g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum(); share_fa = Some((1.0, team_lp)); }
+            continue;
+        }
+        if stake && Some(r) == d.hidden_round() {
+            // ---- ECON_STAKE: the hidden round's fight is the dummy's
+            g.phase = Phase::HiddenCore;
+            let so = crate::stake::run_stake(&mut g, sim.as_ref().unwrap());
+            stake_out = Some(so);
+            outcome = Some((true, true, false));
+            break;
+        }
         if r == d.boss_round() || Some(r) == d.hidden_round() {
             // ---- FINAL_ASSAULT / HIDDEN_CORE (ECON_TEACH only)
             let hidden = r != d.boss_round();
@@ -795,7 +845,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
                 if cfg.real_tb && (if hidden { share_hc.is_none() } else { share_fa.is_none() }) {
                     // when the fight ended in seconds of the in-game clock (the field's master clock / combatTimeScale) and the
                     // share of the countdown (levelTime, else the overtime start) left at the kill, 0 without one
-                    let sec = out.ticks as f64 * crate::sim::TICK / out.scale;
+                    let sec = out.elapsed_real;
                     let rem = if out.victory { crate::jsmath::fixed_num(crate::jsmath::max(0.0, 1.0 - sec / out.lt), 4) } else { 0.0 };
                     let v = (crate::jsmath::fixed_num(sec, 2), rem);
                     if hidden { tb_hc = Some(v); } else { tb_fa = Some(v); }
@@ -803,14 +853,14 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
                 if hidden { share_hc.get_or_insert(sh); } else { share_fa.get_or_insert((sh, team_lp)); }
             }
             if let Some((path, lim)) = fastboss_cfg().as_ref() {
-                let sec = out.ticks as f64 * crate::sim::TICK / out.scale;
+                let sec = out.elapsed_real;
                 if sec < *lim { fastboss_note(path, &g, seed, r, hidden, sec, out.victory, &out.tally, out.bseed, &out.spec); }
             }
             let eligible = crate::teach::finish_final(&mut g, sim, hidden, &out, team_lp);
             if detail_on() && real { if let Some(o) = det.last_mut().and_then(|v| v.as_object_mut()) { if o.get("r") == Some(&json!(r)) {
                 let (hp, mx) = out.pool;
                 let share = if mx > 0.0 { crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - hp / mx)) } else { 0.0 };
-                let sec = out.ticks as f64 * crate::sim::TICK / out.scale;
+                let sec = out.elapsed_real;
                 o.insert("fight".into(), json!({ "win": out.victory, "share": crate::teach::jn(crate::jsmath::fixed_num(share, 4)), "sec": crate::teach::jn(crate::jsmath::fixed_num(sec, 2)) }));
                 o.insert("lpAfter".into(), crate::teach::jn(g.lp)); o.insert("layersAfter".into(), crate::teach::jn(active_layers(&g)));
             } } }
@@ -897,6 +947,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             o.insert("bans".into(), json!(g.disabled_bonds.iter().map(|b| g.d.bond(*b).id.clone()).collect::<Vec<_>>()));
         }
         if let Some(c) = core_rec.as_ref() { o.insert("core".into(), c.clone()); }
+        if let Some(so) = stake_out.as_ref() { o.insert("stake".into(), crate::stake::json_of(so, &stake_tally)); }
         if !probes.is_empty() { o.insert("probe".into(), Value::Array(probes)); o.insert("probeMs".into(), json!(probe_ms.round() as i64)); }
         if cfg.real_tb {
             let f = |x: Option<(f64, f64)>, i: usize| x.map(|t| crate::teach::jn(if i == 0 { t.0 } else { t.1 })).unwrap_or(Value::Null);
@@ -967,7 +1018,7 @@ pub(crate) fn decide(g: &mut Game, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::ca
     if diy_obs { g.encode_diy(bring, &mut obs[base + ext + ban..base + ext + ban + crate::diy::DIY_OBS]); }
     // tokens: for the attention net's forward and SH_TOK's output
     let ov = net_override();
-    let attn = ov.or(sh.attn.as_ref());
+    let attn = ov.as_deref().or(sh.attn.as_ref());
     let tok = if attn.is_some() || crate::econ::tokens::on() { Some(g.tokens(&sh.tabs, ctx, st, phase, last.map(|s| (s.total, s.dmg, s.surv, s.pen)), cands)) } else { None };
     let (a, logp, value, logits) = if cands.len() == 1 { (0usize, 0.0f64, 0.0f32, None) } else {
         let tp = crate::tprof::start();
@@ -995,6 +1046,10 @@ pub(crate) fn decide(g: &mut Game, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::ca
         crate::tprof::stop(tp, crate::tprof::FWD);
         let mut rnd = || rs.next();
         let (mut a, logp) = policy::sample(&logits, &mut rnd, cfg.greedy);
+        // ECON_COOP_POOL_EPS: a pool seat (a weaker teammate) takes a uniformly random candidate with that probability; the seat's own
+        // stream draws it, so seats without it (eps 0) play exactly as before. Its steps are frozen (out of every update): logp stays the net's.
+        let eps = rand_eps();
+        if eps > 0.0 && rnd() < eps { a = ((rnd() * cands.len() as f64) as usize).min(cands.len() - 1); }
         if let Some(rp) = replay { if rp.use_actions { if let Some(&ja) = rp.actions.get(*dec_n) { if ja < cands.len() { a = ja; } } } }
         (a, logp, value, Some(logits))
     };

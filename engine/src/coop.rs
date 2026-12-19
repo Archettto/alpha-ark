@@ -96,7 +96,7 @@ struct SeatRun { ec: EncCache, fwd: Fwd, rs: DoubleLcg, steps: Vec<Step>, st: St
     picks: Vec<Value>, trnd: crate::teach::TeachRng }
 
 /// the battle cap of a server-run field (fields.js HARD_CAP_SECONDS)
-fn cap_ticks() -> usize { (3700.0 / crate::sim::TICK).ceil() as usize }
+fn cap_ticks(dt: f64) -> usize { (3700.0 / dt).ceil() as usize }
 
 /// ECON_COOP_BANDS=<band>,<band>,<band>,<band>: the strategy each seat (0–3) asks for at BAND_DRAFT (taken when still free
 /// on its turn); unset or a taken band: a free ported band drawn on the bots stream (bot.js botPickBand's stream)
@@ -105,24 +105,63 @@ fn coop_bands() -> &'static Option<Vec<String>> {
     C.get_or_init(|| std::env::var("ECON_COOP_BANDS").ok().filter(|s| !s.is_empty()).map(|s| s.split(',').map(|x| x.trim().to_string()).collect()))
 }
 
-/// ECON_COOP_NETS=<band>=<net>,…: one attention net per strategy (export prefixes, loaded once per process); a seat whose band
-/// is not listed plays the main net (sh_env's net argument). Unset: every seat plays the main net.
-fn coop_nets() -> &'static Vec<(String, crate::econ::attn::AttnNet)> {
-    static C: std::sync::OnceLock<Vec<(String, crate::econ::attn::AttnNet)>> = std::sync::OnceLock::new();
+/// ECON_COOP_NETS=<band>=<net>,…: one attention net per strategy (export prefixes); a seat whose band is not listed plays the main net
+/// (sh_env's net argument). Unset: every seat plays the main net. Loaded once per process — unless ECON_COOP_NETS_RELOAD=<seconds>
+/// (2026-12-18, the placement generator and the economy trained at once): then at a match's start, at most every that many seconds,
+/// a net whose export file (or its .json) changed since it was loaded is loaded again (matches under way keep theirs: Arc).
+struct NetSlot { band: String, path: String, mtime: Option<std::time::SystemTime>, net: std::sync::Arc<crate::econ::attn::AttnNet> }
+struct Nets { slots: Vec<NetSlot>, checked: std::time::Instant, reloads: usize }
+fn net_mtime(p: &str) -> Option<std::time::SystemTime> {
+    let m = |q: &str| std::fs::metadata(q).and_then(|x| x.modified()).ok();
+    match (m(p), m(&format!("{}.json", p))) { (Some(a), Some(b)) => Some(a.max(b)), (a, b) => a.or(b) }
+}
+fn load_net_checked(b: &str, p: &str) -> crate::econ::attn::AttnNet {
+    if !PORTED_BANDS.contains(&b) { panic!("ECON_COOP_NETS: {} is not a ported band ({})", b, PORTED_BANDS.join(", ")); }
+    if !crate::econ::attn::AttnNet::is_attn(p) { panic!("ECON_COOP_NETS: {} ({}) is not an attention net export", p, b); }
+    let n = crate::econ::attn::AttnNet::load(p);
+    if n.dyn_w != crate::econ::cands::dyn_w() { panic!("ECON_COOP_NETS: {} reads {} dyn features, the candidates carry {} (ECON_MORPHFEAT)", p, n.dyn_w, crate::econ::cands::dyn_w()); }
+    n
+}
+fn coop_nets() -> &'static std::sync::RwLock<Nets> {
+    static C: std::sync::OnceLock<std::sync::RwLock<Nets>> = std::sync::OnceLock::new();
     C.get_or_init(|| {
-        let v = match std::env::var("ECON_COOP_NETS") { Ok(v) if !v.trim().is_empty() => v, _ => return vec![] };
-        v.split(',').filter(|e| !e.trim().is_empty()).map(|e| {
-            let (b, p) = e.split_once('=').unwrap_or_else(|| panic!("ECON_COOP_NETS: {} is not <band>=<net>", e));
-            let (b, p) = (b.trim(), p.trim());
-            if !PORTED_BANDS.contains(&b) { panic!("ECON_COOP_NETS: {} is not a ported band ({})", b, PORTED_BANDS.join(", ")); }
-            if !crate::econ::attn::AttnNet::is_attn(p) { panic!("ECON_COOP_NETS: {} ({}) is not an attention net export", p, b); }
-            let n = crate::econ::attn::AttnNet::load(p);
-            if n.dyn_w != crate::econ::cands::dyn_w() { panic!("ECON_COOP_NETS: {} reads {} dyn features, the candidates carry {} (ECON_MORPHFEAT)", p, n.dyn_w, crate::econ::cands::dyn_w()); }
-            (b.to_string(), n)
-        }).collect()
+        let slots = match std::env::var("ECON_COOP_NETS") {
+            Ok(v) if !v.trim().is_empty() => v.split(',').filter(|e| !e.trim().is_empty()).map(|e| {
+                let (b, p) = e.split_once('=').unwrap_or_else(|| panic!("ECON_COOP_NETS: {} is not <band>=<net>", e));
+                let (b, p) = (b.trim(), p.trim());
+                NetSlot { band: b.to_string(), path: p.to_string(), mtime: net_mtime(p), net: std::sync::Arc::new(load_net_checked(b, p)) }
+            }).collect(),
+            _ => vec![],
+        };
+        std::sync::RwLock::new(Nets { slots, checked: std::time::Instant::now(), reloads: 0 })
     })
 }
-fn coop_net(band: &str) -> Option<&'static crate::econ::attn::AttnNet> { coop_nets().iter().find(|x| x.0 == band).map(|x| &x.1) }
+fn nets_reload_secs() -> f64 {
+    static C: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var("ECON_COOP_NETS_RELOAD").ok().and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0))
+}
+/// ECON_COOP_NETS_RELOAD: reload the nets whose files changed (called at a match's start; a file being replaced is retried next time)
+fn coop_nets_refresh() {
+    let secs = nets_reload_secs();
+    if !(secs > 0.0) { return; }
+    { let r = coop_nets().read().unwrap(); if r.slots.is_empty() || r.checked.elapsed().as_secs_f64() < secs { return; } }
+    let mut w = coop_nets().write().unwrap();
+    if w.checked.elapsed().as_secs_f64() < secs { return; }
+    w.checked = std::time::Instant::now();
+    for k in 0..w.slots.len() {
+        let mt = net_mtime(&w.slots[k].path);
+        if mt.is_some() && mt != w.slots[k].mtime {
+            let (b, p) = (w.slots[k].band.clone(), w.slots[k].path.clone());
+            // a half-written pair (the trainer replaces the file, then its .json) fails the checks: keep the old net, try again later
+            if let Ok(n) = std::panic::catch_unwind(|| load_net_checked(&b, &p)) {
+                w.slots[k].net = std::sync::Arc::new(n); w.slots[k].mtime = mt; w.reloads += 1;
+                eprintln!("ECON_COOP_NETS_RELOAD: {} reloaded from {}", b, p);
+            }
+        }
+    }
+}
+fn coop_net(band: &str) -> Option<std::sync::Arc<crate::econ::attn::AttnNet>> { coop_nets().read().unwrap().slots.iter().find(|x| x.band == band).map(|x| x.net.clone()) }
+fn coop_net_bands() -> Vec<String> { coop_nets().read().unwrap().slots.iter().map(|x| x.band.clone()).collect() }
 
 /// one attention net export, checked as ECON_COOP_NETS checks it (`what` names the switch in the messages)
 fn load_coop_export(what: &str, b: &str, p: &str) -> crate::econ::attn::AttnNet {
@@ -138,17 +177,33 @@ fn load_coop_export(what: &str, b: &str, p: &str) -> crate::econ::attn::AttnNet 
 /// ECON_COOP_POOL_P (default 0.5) — a uniformly drawn net of its band's pool instead of its band's current net (ECON_COOP_NETS);
 /// the draw is a hash of (seed, seat[, dup rotation]) (pool_pick), none of the match streams. Such a seat is recorded as
 /// real.coop.net "pool:<index>" and games[] "frozen": true (the trainer leaves it out of its band's update). Unset / empty: off.
-pub fn coop_pool() -> &'static Vec<(String, Vec<crate::econ::attn::AttnNet>)> {
-    static C: std::sync::OnceLock<Vec<(String, Vec<crate::econ::attn::AttnNet>)>> = std::sync::OnceLock::new();
+pub fn coop_pool() -> &'static Vec<(String, Vec<std::sync::Arc<crate::econ::attn::AttnNet>>)> {
+    static C: std::sync::OnceLock<Vec<(String, Vec<std::sync::Arc<crate::econ::attn::AttnNet>>)>> = std::sync::OnceLock::new();
     C.get_or_init(|| {
         let v = match std::env::var("ECON_COOP_POOL") { Ok(v) if !v.trim().is_empty() => v, _ => return vec![] };
         v.split(',').filter(|e| !e.trim().is_empty()).map(|e| {
             let (b, ps) = e.split_once('=').unwrap_or_else(|| panic!("ECON_COOP_POOL: {} is not <band>=<net>|<net>…", e));
             let b = b.trim();
-            let nets: Vec<_> = ps.split('|').map(|p| p.trim()).filter(|p| !p.is_empty()).map(|p| load_coop_export("ECON_COOP_POOL", b, p)).collect();
+            let nets: Vec<_> = ps.split('|').map(|p| p.trim()).filter(|p| !p.is_empty()).map(|p| std::sync::Arc::new(load_coop_export("ECON_COOP_POOL", b, p))).collect();
             (b.to_string(), nets)
         }).filter(|x| !x.1.is_empty()).collect()
     })
+}
+/// ECON_COOP_POOL_EPS (default 0; 2026-12-18: weaker teammates): a seat on a pool net takes, at every decision, a uniformly
+/// random candidate with this probability instead of its net's (crate::env::decide). The current nets' seats never do.
+pub fn pool_eps() -> f64 {
+    static C: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var("ECON_COOP_POOL_EPS").ok().filter(|s| !s.trim().is_empty()).map(|s| s.trim().parse::<f64>().unwrap_or_else(|_| panic!("ECON_COOP_POOL_EPS={}: not a number", s))).unwrap_or(0.0))
+}
+/// ECON_COOP_BAND_EPS=<band>=<p>,… (2026-12-18: test one strategy among noisy teammates): a seat on its band's current
+/// net (not a pool net) takes a uniformly random candidate with probability p at every decision; bands not listed 0
+pub fn band_eps(band: Option<&str>) -> f64 {
+    static C: std::sync::OnceLock<Vec<(String, f64)>> = std::sync::OnceLock::new();
+    let v = C.get_or_init(|| std::env::var("ECON_COOP_BAND_EPS").ok().map(|s| s.split(',').filter_map(|kv| {
+        let (b, p) = kv.trim().split_once('=')?;
+        Some((b.trim().to_string(), p.trim().parse::<f64>().unwrap_or_else(|_| panic!("ECON_COOP_BAND_EPS {}: not a number", kv))))
+    }).collect()).unwrap_or_default());
+    band.and_then(|b| v.iter().find(|x| x.0 == b)).map(|x| x.1).unwrap_or(0.0)
 }
 fn pool_p() -> f64 {
     static C: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
@@ -184,7 +239,7 @@ pub fn dup_base() -> Vec<String> {
         if v.len() == SEATS && u.len() == SEATS && v.iter().all(|b| PORTED_BANDS.contains(&b.as_str())) { Some(v) } else { None }
     };
     coop_bands().clone().and_then(four)
-        .or_else(|| four(coop_nets().iter().map(|x| x.0.clone()).collect()))
+        .or_else(|| four(coop_net_bands()))
         .unwrap_or_else(|| PORTED_BANDS.iter().map(|s| s.to_string()).collect())
 }
 /// seat i's band in rotation `rot` of a duplicate deal: base[(i + rot) mod 4]
@@ -194,12 +249,13 @@ pub fn dup_bands(rot: usize) -> Vec<String> { let b = dup_base(); (0..SEATS).map
 /// cleared when dropped
 struct Acting;
 impl Acting {
-    fn new(i: usize, nets: &[Option<&'static crate::econ::attn::AttnNet>; SEATS], snaps: &[SeatSnap]) -> Acting {
-        crate::env::set_net_override(nets[i]);
+    fn new(i: usize, nets: &[Option<std::sync::Arc<crate::econ::attn::AttnNet>>; SEATS], snaps: &[SeatSnap], eps: &[f64; SEATS]) -> Acting {
+        crate::env::set_net_override(nets[i].clone());
+        crate::env::set_rand_eps(eps[i]);
         team::set(Some(std::sync::Arc::new(team::assemble(snaps, i))));
         Acting
     }
-    fn clear() { crate::env::set_net_override(None); team::set(None); }
+    fn clear() { crate::env::set_net_override(None); crate::env::set_rand_eps(0.0); team::set(None); }
 }
 impl Drop for Acting { fn drop(&mut self) { Acting::clear(); } }
 
@@ -295,8 +351,10 @@ fn plan_unite(c: &Coop, results: &[Option<Value>]) -> Option<UnitePlan> {
                 .map(|c| json!({ "coins": crate::jsv::to_number(c.get("coin")).trunc() as i64, "ownerPlayerId": pid(i) }));
             let extra = if bounty_id.is_none() { mods.as_ref().map(|m| { let x = crate::jsv::to_number(m.get("bountyCoins")); if x.is_finite() { x.trunc() } else { 0.0 } }).unwrap_or(0.0) } else { 0.0 };
             if bounty.is_none() && extra > 0.0 { bounty = Some(json!({ "coins": extra as i64, "ownerPlayerId": pid(i) })); }
-            leaked.push(json!({ "enemyKey": key, "mods": mods.unwrap_or(Value::Null), "lpr": l.get("lpr").cloned().unwrap_or(json!(1)), "sourcePlayerId": pid(i),
-                "tag": l.get("tag").cloned().unwrap_or(Value::Null), "bounty": bounty.unwrap_or(Value::Null) }));
+            let mut entry = json!({ "enemyKey": key, "mods": mods.unwrap_or(Value::Null), "lpr": l.get("lpr").cloned().unwrap_or(json!(1)), "sourcePlayerId": pid(i),
+                "tag": l.get("tag").cloned().unwrap_or(Value::Null), "bounty": bounty.unwrap_or(Value::Null) });
+            if l.get("isToken").and_then(Value::as_bool) == Some(true) { entry["isToken"] = json!(true); }
+            leaked.push(entry);
         }
     }
     Some(UnitePlan { helpers: sel, leakers, leaked, not_reentered: not_re })
@@ -404,7 +462,7 @@ fn run_normal_seat_s(g: &mut Game, sim: &SimCtx, i: usize, root: Option<u32>) ->
     let seed = derive_seed(root.unwrap_or(g.seed), &format!("n:{}:{}", g.round, i));
     spec["seed"] = json!(seed);
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "n:ai_0");
-    let (cap, mut t) = (cap_ticks(), 0usize);
+    let (cap, mut t) = (cap_ticks(b.dt), 0usize);
     while !b.finished && t < cap { b.step(); t += 1; }
     if !b.finished { b.force_end("timeout"); }
     let pp = b.result.as_ref().and_then(|r| r.get("perPlayer")).and_then(|x| x.get("ai_0")).cloned().filter(|x| !x.is_null()).unwrap_or_else(crate::teach::empty_per_player);
@@ -455,7 +513,7 @@ fn run_unite_s(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<V
         "flags": dp_flags(d, &[("layerGainsEnabled", json!(false))]), "fieldId": "u", "enemyOverrides": limit.overrides, "waveId": template_id,
     });
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "u");
-    let (cap, mut t) = (cap_ticks(), 0usize);
+    let (cap, mut t) = (cap_ticks(b.dt), 0usize);
     while !b.finished && t < cap { b.step(); t += 1; }
     if !b.finished { b.force_end("timeout"); }
     b.result.clone().unwrap_or(Value::Null)
@@ -464,8 +522,15 @@ fn run_unite_s(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<V
 /// uniteSurvivors(plan, result): per leaker, its leaks still standing (not the field's own runtime spawns), the unspawned,
 /// the ones that could not re-enter
 fn unite_survivors(plan: &UnitePlan, res: &Value) -> [f64; SEATS] {
-    let mut out = [0.0; SEATS];
+    let mut out = count_unite_survivors(res);
     for &(i, n) in &plan.not_reentered { out[i] += n; }
+    out
+}
+
+/// Count losses on the original seat, independently of which helper owned the tile.
+/// The caller separately accounts for units rejected before the wave was built.
+pub fn count_unite_survivors(res: &Value) -> [f64; SEATS] {
+    let mut out = [0.0; SEATS];
     if let Some(pp) = res.get("perPlayer").and_then(|x| x.as_object()) {
         for p in pp.values() {
             for l in p.get("leaked").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
@@ -493,7 +558,10 @@ struct BossOut { victory: bool, share: f64,
     /// each seat's damage to the shared leader pool (perPlayer bossDamage) ÷ the pool's HP (0: a seat not in the fight)
     dmg: [f64; SEATS],
     /// the leader pool's HP (dmg × pool = the damage in HP)
-    pool: f64 }
+    pool: f64,
+    /// the kill: seconds of the in-game boss countdown when the pool emptied (ticks × field dt / combatTimeScale, as the solo time bonus)
+    /// and the share of the countdown (levelTime[round], else overtimeAfterReal) still left then, 0 past it; None without a kill
+    kill: Option<(f64, f64)> }
 
 /// startFinalAssault(hidden) → the round's boss fields (one per pair, the pairs drawn at the round's start) on one shared leader
 /// pool and the team LP (enemyLeak / lpLoss, the overtime drain from bossOvertimeAfterReal — a team with AI seats), stepped
@@ -504,9 +572,13 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
     let kind = if hidden { "hidden" } else { "boss" };
     let bid = if hidden { c.seats[0].setup.hidden_boss_id.clone() } else { c.seats[0].boss_id.clone() }.unwrap_or_default();
     let br = sim.data.raw["game"]["bossRules"].clone();
-    let n_alive = c.alive().len().clamp(1, 4);
+    // the remake scales the shared pool by the seats still alive (poolHpN[n − 1]); SH_COOP_BOSS4=1 (training, 2026-12-16)
+    // keeps the four-player pool whoever is left, so a seat that dies costs the team a harder fight
+    let n_alive = if boss4_on() { 4 } else { c.alive().len().clamp(1, 4) };
     let max_hp = br.get("poolHpN").and_then(|m| m.get(&bid)).and_then(|a| a.get(n_alive - 1)).and_then(|x| x.as_f64())
         .unwrap_or_else(|| panic!("联合模拟: bossRules.poolHpN[{}] missing — run with SH_BOSSRULES=data/bossrules_{}.json", bid, d.mode_id));
+    // SH_REAL_FIXES=poolextra: the real start pool, one single pool's 1 % above n × single (2026-12-18)
+    let max_hp = br["poolHp"].get(&bid).and_then(|x| x.as_f64()).and_then(|s| crate::realfix::pool_extra(s, n_alive)).unwrap_or(max_hp);
     let max_hp = crate::jsmath::max(1.0, max_hp);
     let mut fields: Vec<(crate::sim::Battle, Vec<usize>)> = vec![];
     let team = Rc::new(std::cell::Cell::new(*team_lp));
@@ -549,11 +621,15 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
     let mut pool = max_hp;
     let start_real = br["overtimeAfterReal"].as_f64().unwrap();
     let (scale, drain) = (br["timeScale"].as_f64().unwrap(), br["overtimeDrainReal"].as_f64().unwrap());
-    let (cap, mut ticks, mut applied) = (cap_ticks(), 0usize, 0.0f64);
+    let dt = fields.first().map(|(b, _)| b.dt).unwrap_or(crate::sim::TICK);
+    debug_assert!(fields.iter().all(|(b, _)| b.dt == dt));
+    let (cap, mut ticks, mut applied) = (cap_ticks(dt), 0usize, 0.0f64);
+    let mut kill_tick: Option<usize> = None;
     while ticks < cap {
         ticks += 1;
         for (b, _) in fields.iter_mut() { if !b.finished { set_hp(b, pool); b.step(); pool = get_hp(b); } }
-        let over = ticks as f64 * crate::sim::TICK / scale - start_real;
+        if pool <= 0.0 && kill_tick.is_none() { kill_tick = Some(ticks); }
+        let over = ticks as f64 * dt / scale - start_real;
         let due = if over >= 1.0 { over.floor() * drain } else { 0.0 };
         if due > applied { let dd = due - applied; applied = due; loss(dd); }
         if team.get() <= 0.0 && pool > 0.0 { for (b, _) in fields.iter_mut() { if !b.finished { b.force_end("forced"); } } break; }
@@ -573,7 +649,9 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
         }
     }
     sync_team_lp(c, *team_lp, lp_at_final);
-    BossOut { victory, share: crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - pool / max_hp)), dmg, pool: max_hp }
+    let lt = br["levelTime"].get(round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(start_real);
+    let kill = kill_tick.filter(|_| victory).map(|t| { let sec = t as f64 * dt / scale; (crate::jsmath::fixed_num(sec, 2), crate::jsmath::fixed_num(crate::jsmath::max(0.0, 1.0 - sec / lt), 4)) });
+    BossOut { victory, share: crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - pool / max_hp)), dmg, pool: max_hp, kill }
 }
 
 /// _syncTeamLp: the team LP shown per seat in proportion to each seat's LP at the Final Assault (largest remainders, ties by
@@ -601,6 +679,7 @@ fn active_layers(g: &Game) -> f64 { g.bonds.iter().flatten().filter(|s| s.active
 struct PrepSt { steps_n: usize, fails: usize, froze: bool, fielded: Vec<u32>, benched: Vec<u32>, linked: Vec<u32>, done: bool }
 
 /// SH_COOP_PREPSEQ=1: real.coop.prepSeq, per round the seats in the order their prep decisions were made ([round, "0213…"])
+fn boss4_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_BOSS4").map(|v| v == "1").unwrap_or(false)) }
 fn prep_seq_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_PREPSEQ").map(|v| v == "1").unwrap_or(false)) }
 
 /// the interleaved prep (2026-12-16): cycles in which every seat not yet finished makes one decision, the seats' order shuffled
@@ -742,16 +821,19 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
     // the seats' nets (ECON_COOP_NETS: each band its own; the main net otherwise; ECON_COOP_POOL: a seat may play an earlier net of
     // its band instead) and the teammate snapshots (crate::econ::team): the match start, then every round's start and end
     Acting::clear();
-    if !coop_nets().is_empty() && sh.attn.is_none() { panic!("ECON_COOP_NETS needs an attention net as the main net"); }
+    coop_nets_refresh();
+    if !coop_net_bands().is_empty() && sh.attn.is_none() { panic!("ECON_COOP_NETS needs an attention net as the main net"); }
     if !coop_pool().is_empty() && sh.attn.is_none() { panic!("ECON_COOP_POOL needs an attention net as the main net"); }
     let pool_ix: [Option<usize>; SEATS] = std::array::from_fn(|i| {
         let pool = c.seats[i].band_id.as_deref().and_then(|b| coop_pool().iter().find(|x| x.0 == b)).map(|x| x.1.len()).unwrap_or(0);
         pool_pick(seed, i, dup, pool, pool_p())
     });
-    let nets: [Option<&'static crate::econ::attn::AttnNet>; SEATS] = std::array::from_fn(|i| match pool_ix[i] {
-        Some(k) => c.seats[i].band_id.as_deref().and_then(|b| coop_pool().iter().find(|x| x.0 == b)).map(|x| &x.1[k]),
+    let nets: [Option<std::sync::Arc<crate::econ::attn::AttnNet>>; SEATS] = std::array::from_fn(|i| match pool_ix[i] {
+        Some(k) => c.seats[i].band_id.as_deref().and_then(|b| coop_pool().iter().find(|x| x.0 == b)).map(|x| x.1[k].clone()),
         None => c.seats[i].band_id.as_deref().and_then(coop_net),
     });
+    // each seat's random-action probability: a pool seat ECON_COOP_POOL_EPS, a current-net seat its band's ECON_COOP_BAND_EPS
+    let eps: [f64; SEATS] = std::array::from_fn(|i| if pool_ix[i].is_some() && nets[i].is_some() { pool_eps() } else { band_eps(c.seats[i].band_id.as_deref()) });
     let snap_all = |c: &Coop| -> Vec<SeatSnap> { c.seats.iter().map(|g| team::snap(g, &sh.tabs)).collect() };
     let mut snaps = snap_all(&c);
     c.set_all(|g| g.phase = Phase::CustomCheck);
@@ -760,7 +842,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
         let tab = sh.diy.expect("ECON_DIY=1 without the 自选 table");
         for i in 0..SEATS {
             c.take(i);
-            let _act = Acting::new(i, &nets, &snaps);
+            let _act = Acting::new(i, &nets, &snaps, &eps);
             let g = &mut c.seats[i]; let sr = &mut runs[i];
             let mut bst = crate::diy::BringSt { tier: 5, picks: vec![], used_owned: vec![], off: g.diy_off(), tab };
             let mut nsteps: Vec<usize> = vec![];
@@ -826,7 +908,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
                 let mut taken: Vec<usize> = vec![];
                 for &i in &order {
                     c.take(i);
-                    let _act = Acting::new(i, &nets, &snaps);
+                    let _act = Acting::new(i, &nets, &snaps, &eps);
                     let g = &mut c.seats[i]; let sr = &mut runs[i];
                     let available: Vec<usize> = cards.iter().filter(|cd| !taken.contains(&(cd["idx"].as_u64().unwrap() as usize)))
                         .filter(|cd| cd.get("kind").and_then(|x| x.as_str()) != Some("item") || cd.get("id").and_then(|x| x.as_str()).and_then(|s| d.iid(s)).map(|it| g.item_can_gain(it)).unwrap_or(false))
@@ -863,7 +945,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
         let mut pst: Vec<PrepSt> = (0..SEATS).map(|_| PrepSt::default()).collect();
         let seq = interleave_prep(&alive, seed, r, |i| {
             c.take(i);
-            let _act = Acting::new(i, &nets, &snaps);
+            let _act = Acting::new(i, &nets, &snaps, &eps);
             prep_step(&mut c.seats[i], sh, cfg, &mut runs[i], &mut pst[i], bans_on, diy_obs, obs_dim);
             pst[i].done
         });
@@ -964,12 +1046,19 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
                 "hcDmg": jn(crate::jsmath::fixed_num(hc.as_ref().map(|x| x.dmg[i]).unwrap_or(0.0), 6)), "faDmg": jn(crate::jsmath::fixed_num(fa.as_ref().map(|x| x.dmg[i]).unwrap_or(0.0), 6)),
                 // the monitor's fields (training/econ/full/attn/coop_watch.py): the Hidden Core damage in HP and that pool's HP, the match's
                 // 联防 fields, the LP 联防 saved this seat
+                // the kills' speed (seconds of the boss countdown, the share of it left), null without a kill
+                "faSec": fa.as_ref().and_then(|x| x.kill).map(|k| jn(k.0)).unwrap_or(Value::Null), "faRem": fa.as_ref().and_then(|x| x.kill).map(|k| jn(k.1)).unwrap_or(Value::Null),
+                "hcSec": hc.as_ref().and_then(|x| x.kill).map(|k| jn(k.0)).unwrap_or(Value::Null), "hcRem": hc.as_ref().and_then(|x| x.kill).map(|k| jn(k.1)).unwrap_or(Value::Null),
                 "hcHp": jn(hc.as_ref().map(|x| (x.dmg[i] * x.pool).round()).unwrap_or(0.0)), "hcPool": hc.as_ref().map(|x| jn(x.pool)).unwrap_or(Value::Null),
                 "uniteN": unite_n, "lpSaved": jn(lp_saved[i]) } });
         let o = v.as_object_mut().unwrap();
         if !sr.auto_sold.is_empty() { o.insert("autoSell".into(), json!(sr.auto_sold)); }
         if !sr.hand_full.is_empty() { o.insert("handFull".into(), json!(sr.hand_full)); }
         if !sr.picks.is_empty() { o.insert("picks".into(), Value::Array(sr.picks)); }
+        // the seat's active 盟约 at the match's end (its last lineup; a dead seat's as it fell): [bond id, tier, layers] (2026-12-18:
+        // whether the strategies' nets differ in what they build — coop_stats per band, traintop)
+        o.insert("bonds".into(), Value::Array(g.bonds.iter().enumerate().filter_map(|(k, b)| b.as_ref().filter(|s| s.active)
+            .map(|s| json!([d.bonds[k].id.as_str(), s.tier, jn(if s.layers.is_finite() { s.layers.round() } else { 0.0 })]))).collect()));
         if prep_seq_on() { o["coop"].as_object_mut().unwrap().insert("prepSeq".into(), prep_seq.clone()); }
         {
             // every seat's leader damage in seat order (the reward's relative part, real_reward.py), then the league / duplicate records

@@ -121,7 +121,7 @@ impl Battle {
     }
     /// every(seconds, fn, { owner, immediate })
     pub fn every(&mut self, seconds: f64, f: SchedFn, owner: Owner, immediate: bool) -> SchedRef {
-        let iv = crate::jsmath::max(super::TICK, if seconds.is_nan() || seconds == 0.0 { super::TICK } else { seconds });
+        let iv = crate::jsmath::max(self.dt, if seconds.is_nan() || seconds == 0.0 { self.dt } else { seconds });
         self.sched_seq += 1;
         let st = Rc::new(RefCell::new(SchedState { due: self.time + if immediate { 0.0 } else { iv }, cancelled: false, count: 0 }));
         self.sched.push(Sched { f, owner, interval: iv, seq: self.sched_seq, holds_battle: false, st: st.clone() });

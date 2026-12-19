@@ -277,7 +277,13 @@ pub fn resolve_profile(b: &mut Battle, u: UId, kit_trait: Option<&super::content
             p.all_in_range = true;
             p.install = Some(Rc::new(|b: &mut Battle, u: UId| {
                 let d = b.units[u].profile.as_ref().and_then(|p| p.dodge).unwrap_or(0.5);
-                let mut bs = BuffSpec::new("trait:stalker"); bs.mods = Some(vec![("dodgePhys".into(), d), ("dodgeArts".into(), d), ("taunt".into(), -1.0)]); bs.persist = true; bs.allow_dead = true;
+                // The V3_1_1 stalker keyframes already carry tauntLevel -1.
+                // Keep the fallback for older definitions without that base stat.
+                let mut mods = vec![("dodgePhys".into(), d), ("dodgeArts".into(), d)];
+                if !crate::realfix::on(crate::realfix::STALKERTAUNT) || b.units[u].base.taunt_level != -1.0 {
+                    mods.push(("taunt".into(), -1.0));
+                }
+                let mut bs = BuffSpec::new("trait:stalker"); bs.mods = Some(mods); bs.persist = true; bs.allow_dead = true;
                 b.add_buff(u, bs);
             }));
             p.dodge = Some(num(tb.get("prob"), 0.5));

@@ -71,7 +71,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 dev = torch.device(args.dev)
 model, ck = O.load_gen(args.ckpt, dev)
-scorer = scorer_ref.load_scorer(args.scorer, dev)
+scorer = scorer_ref.load_scorer(args.scorer, dev) if args.mode == 'a' or args.rate_b else None   # mode b without the rating needs no scorer
 amp = (lambda: torch.autocast(device_type='cuda', dtype=torch.bfloat16)) if (args.bf16 and dev.type == 'cuda') else (lambda: torch.autocast(device_type='cpu', enabled=False))
 TB = {'n': -1, 'tb': None}
 NEG = -1e9
@@ -113,7 +113,8 @@ def decode_mixed(Bt, tb, greedy, U):
         td_s = inv_cdf(lpl[ar, i_s].exp() * legal[ar, i_s], U[:, k, 1])
         i = torch.where(greedy, ig, i_s); td = torch.where(greedy, tdg, td_s)
         slot = torch.where(act, bt['fsl'][ar, i], torch.zeros_like(i))
-        cur_t[ar, slot] = torch.where(act, td // 4, cur_t[ar, slot]); cur_d[ar, slot] = torch.where(act, td % 4, cur_d[ar, slot])
+        nt_, nd_ = PL.td_place(td, bt['tiles'].shape[1])   # the summon phase: the stay action (index NT·4) → −2
+        cur_t[ar, slot] = torch.where(act, nt_, cur_t[ar, slot]); cur_d[ar, slot] = torch.where(act, nd_, cur_d[ar, slot])
     return cur_t, cur_d
 
 
@@ -161,7 +162,7 @@ def process(reqs):
         props = {j: [] for j in live}   # (plan, src)
         for b, (j, q) in enumerate(owner):
             r = reqs[j]
-            plan = O.plan_of(r['state'], r['f']['kind'], Bt.tiles_np[b], ct[b], cd[b])
+            plan = O.plan_of(r['state'], r['f']['kind'], Bt.tiles_np[b], ct[b], cd[b], rows=r['f'].get('rows'))
             src = 'greedy' if q == 0 else 'sample'
             if plan is None: props[j].append((None, src, 'unplaced')); continue
             why = O.plan_legal(r['state'], plan)
@@ -283,6 +284,6 @@ class H(BaseHTTPRequestHandler):
 
 
 print(f'generator {args.ckpt} ({ck["cfg"]["d"]}d L{ck["cfg"]["L"]}, {ck.get("stage", "?")} epoch {ck.get("epoch", "?")}) mode {args.mode} K {args.K} gate {args.gate} '
-      f'scorer {os.path.basename(args.scorer)} dev {dev} threads {args.threads} max-batch {args.max_batch}', flush=True)
+      f'scorer {os.path.basename(args.scorer) if scorer is not None else None} dev {dev} threads {args.threads} max-batch {args.max_batch}', flush=True)
 print(f'serving on 127.0.0.1:{args.port}', flush=True)
 ThreadingHTTPServer(('127.0.0.1', args.port), H).serve_forever()

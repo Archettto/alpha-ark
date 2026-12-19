@@ -219,3 +219,31 @@ pub fn clemnt(b: &mut Battle, u: UId) -> Kit {
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{cannot_carry, Battle, Rc};
+    use crate::sim::defs::SimData;
+    use serde_json::json;
+
+    #[test]
+    fn carry_checks_teleport_immunity_outside_the_status_catalogue() {
+        let data = Rc::new(SimData::load(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json"
+        )));
+        let route = json!({"motion":"WALK","start":[9,5],"end":[9,2]});
+        let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
+            "waveTemplate":{"routes":[route]},"routes":[route]});
+        let mut b = Battle::new(data, &spec, 1, "probe");
+        for key in ["enemy_9036_acweb", "enemy_9038_achest", "enemy_1000_gopro_2"] {
+            b.queue_spawn(&json!({"time":0, "enemyKey":key,
+                "route":route,"routeIndex":0}), true);
+            b.process_spawns();
+            let e = b.enemies.iter().copied().find(|&i| b.units[i].def_id == key).unwrap();
+            let immune = key != "enemy_1000_gopro_2";
+            assert_eq!(b.units[e].def.immune_has("teleport"), immune);
+            assert_eq!(cannot_carry(&mut b, e), immune);
+        }
+        assert_eq!(b.error_count, 0, "{:?}", b.errors);
+    }
+}

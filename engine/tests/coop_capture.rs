@@ -12,11 +12,12 @@ fn setup() -> Option<String> {
     let r = root();
     let p = |x: &str| r.join(x).to_string_lossy().replace('\\', "/");
     let net = p("models/econ-v0.3.0");
-    for f in [net.clone(), p("data/simdata_v3_1_1_diy_p1.json"), p("third_party/Stronghold-Protocol")] {
+    let sp = std::env::var("SP_REPO").unwrap_or_else(|_| p("third_party/Stronghold-Protocol"));
+    for f in [net.clone(), p("data/simdata_v3_1_1_diy_p1.json"), sp.clone()] {
         if !std::path::Path::new(&f).exists() { eprintln!("skip: no {}", f); return None; }
     }
     let set = |k: &str, v: &str| std::env::set_var(k, v);
-    set("SP_REPO", &p("third_party/Stronghold-Protocol")); set("ECON_VERSION", "act3autochess@V3_1_1");
+    set("SP_REPO", &sp); set("ECON_VERSION", "act3autochess@V3_1_1");
     for (k, v) in [("ECON_REAL", "1"), ("ECON_REAL_PICK", "all"), ("ECON_PHI", "0"), ("ECON_SALT", "0"), ("ECON_NOHUNT", "1"), ("ECON_PICK_METRIC", "mean"),
         ("ECON_REAL_RW", "1"), ("ECON_COMP", "0"), ("ECON_REAL_TB_MODE", "linear"), ("ECON_REAL_TB_FA", "0.5"), ("ECON_REAL_TB_HC", "0.5"), ("ECON_DIY", "1"),
         ("ECON_MORPHFEAT", "1"), ("ECON_LINEUP14", "1"), ("ECON_POTENTIAL", "1"), ("ECON_CULTIVATE", "6=3,*=0"), ("ECON_GEN_MODE", "b"), ("ECON_MODE", "mode_multi_abyss"),

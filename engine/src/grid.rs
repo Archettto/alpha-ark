@@ -227,7 +227,7 @@ impl Grid {
         for &a in stack.iter().rev() {
             let b = f.next[a as usize];
             let (ar, ac, br, bc) = (a / COLS, a % COLS, b / COLS, b % COLS);
-            len[a as usize] = len[b as usize] + crate::detmath::hypot((br - ar) as f64, (bc - ac) as f64);
+            len[a as usize] = len[b as usize] + crate::sim::fixed::length((br - ar) as f64, (bc - ac) as f64);
         }
         len[k as usize]
     }

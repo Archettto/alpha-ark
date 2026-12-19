@@ -168,7 +168,7 @@ pub fn utage(b: &mut Battle, u: UId) -> Kit {
                 }), 0.0, Owner::Unit(unit), false);
             }
             if let Some((dr, below)) = protect {
-                let keep: Rc<dyn Fn(&mut Battle)> = Rc::new(move |b2: &mut Battle| { if up(b2, unit) && b2.units[unit].hp_ratio() < below { hold_protect(b2, unit, dr, 1.5 * crate::sim::TICK, Some(unit)); } });
+                let keep: Rc<dyn Fn(&mut Battle)> = Rc::new(move |b2: &mut Battle| { if up(b2, unit) && b2.units[unit].hp_ratio() < below { hold_protect(b2, unit, dr, 1.5 * b2.dt, Some(unit)); } });
                 let k1 = keep.clone();
                 bt.on("tick", Rc::new(move |b2: &mut Battle, _c: &mut Ctx| k1(b2)), 0.0, Owner::Unit(unit), false);
                 on_hit_on(bt, unit, Rc::new(move |b2: &mut Battle, _c: &mut Ctx| keep(b2)));

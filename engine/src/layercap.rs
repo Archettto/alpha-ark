@@ -21,7 +21,7 @@
 //! - 阿米娅's extra (act3autochess_gar_effect_ex_bond_cnt on the unit that gains): extra × the gain events the unit can have,
 //!   uncapped. Events per bond ≤ triggers, and ≤ ceil(cap / n).
 //!
-//! T is the fight's own length (ticks / 30). The bound is therefore an ex-post one: given how long this fight lasted.
+//! T is the fight's own length (ticks / steps per second). The bound is therefore an ex-post one: given how long this fight lasted.
 //! Layer writes from other reasons (bond effects, kits, items) are listed as other sources without a bound.
 //!
 //! **Runner.** `sh_env layercap <out.jsonl> <games> <seed0> <net> [threads=8] [seeds=1]` plays games as
@@ -168,7 +168,7 @@ fn casts_bound(b: &mut Battle, u: usize, log: &Log) -> (Option<f64>, Value) {
 
 /// the analysis of a finished fight: units, garrison instances with bounds and actual gains, totals per bond, checks
 pub fn analyze(b: &mut Battle, l: &Rc<dyn std::any::Any>, ticks: usize, pid: &str) -> Value {
-    let t = ticks as f64 / 30.0;
+    let t = ticks as f64 / b.dt.recip();
     let log = log_of(l).unwrap().borrow();
     let mine: Vec<usize> = b.ally_units.iter().copied().filter(|&u| b.units[u].owner_id.as_deref() == Some(pid) && b.units[u].kind == crate::sim::Kind::Op).collect();
     // units
@@ -319,7 +319,7 @@ pub fn boss_fight_with(g: &mut Game, sim: &teach::SimCtx, wave: &WaveJs, plan: &
     let br = sim.data.raw["game"]["bossRules"].clone();
     let lt = br["levelTime"].get(g.round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan());
     let after = lt.unwrap_or(br["overtimeAfterReal"].as_f64().unwrap());
-    let (ts, drain) = (br["timeScale"].as_f64().unwrap(), br["overtimeDrainReal"].as_f64().unwrap());
+    let (ts, drain) = (teach::boss_time_scale(&br, g.d.is_solo()), br["overtimeDrainReal"].as_f64().unwrap());
     let due = |gt: f64| { let over = gt / ts - after; if over >= 1.0 { over.floor() * drain } else { 0.0 } };
     let lp0 = crate::jsmath::max(1.0, g.lp);
     let mut spec = teach::boss_candidate_opts(g, sim, wave, plan, hidden);
@@ -333,14 +333,13 @@ pub fn boss_fight_with(g: &mut Game, sim: &teach::SimCtx, wave: &WaveJs, plan: &
     let lost = Rc::new(std::cell::Cell::new(0.0f64));
     { let lo = lost.clone(); b.on("enemyLeak", Rc::new(move |bt: &mut Battle, c: &mut crate::sim::hooks::Ctx| { if let Some(e) = c.enemy { let r = bt.units[e].lpr; lo.set(lo.get() + if r.is_finite() && r >= 0.0 { r } else { 1.0 }); } }), -1000.0, crate::sim::hooks::Owner::Tag("pdata".into()), false); }
     { let lo = lost.clone(); b.on("lpLoss", Rc::new(move |_bt: &mut Battle, c: &mut crate::sim::hooks::Ctx| { if c.amount > 0.0 { lo.set(lo.get() + c.amount); } }), -1000.0, crate::sim::hooks::Owner::Tag("pdata".into()), false); }
-    let mut t = 0usize;
     let hp = |b: &Battle| b.shared_boss.as_ref().map(|p| p.hp()).unwrap_or(0.0);
-    while t < 27000 && !b.finished && hp(&b) > 0.0 { b.step(); t += 1; if t % 15 == 0 && lp0 - lost.get() - due(t as f64 / 30.0) <= 0.0 { break; } }
+    let t = teach::step_leader_candidate(&mut b, |sec| lp0 - lost.get() - due(sec));
     let result = match &b.result { Some(r) => r.clone(), None => b.build_result() };
     let pp = result.get("perPlayer").and_then(|x| x.get("ai_0")).cloned().unwrap_or(Value::Null);
     let (h, m) = (hp(&b), b.shared_boss.as_ref().map(|p| p.max_hp()).unwrap_or(1.0));
     let sum = |v: Option<&Value>| v.and_then(|x| x.as_object()).map(|o| o.values().filter_map(|x| x.as_f64()).sum::<f64>()).unwrap_or(0.0);
-    let row = json!([jn(crate::jsmath::min(1.0, 1.0 - h / m)), if h <= 0.0 { 1 } else { 0 }, crate::jsmath::round(t as f64 / 30.0), jn(sum(pp.get("layerGains"))), jn(sum(pp.get("tempLayerGains")))]);
+    let row = json!([jn(crate::jsmath::min(1.0, 1.0 - h / m)), if h <= 0.0 { 1 } else { 0 }, crate::jsmath::round(t as f64 / b.dt.recip()), jn(sum(pp.get("layerGains"))), jn(sum(pp.get("tempLayerGains")))]);
     let mut a = analyze(&mut b, &l, t, "ai_0");
     a["res"] = row; a["layerGains"] = pp.get("layerGains").cloned().unwrap_or(Value::Null);
     (a, pp)

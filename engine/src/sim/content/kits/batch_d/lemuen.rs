@@ -121,8 +121,10 @@ fn blast(b: &mut Battle, p: &Shell, x: f64, y: f64) {
         let d = crate::sim::body::body_dist(&b.units[e], x, y);
         b.deal_damage(Some(p.unit), e, DmgOpts { amount: p.atk * if d <= p.d1 + 1e-9 { p.s1 } else { p.s2 }, typ: "phys".into(), is_skill: true, is_splash: true, tags: vec!["skill".into(), "bombard".into()], ..Default::default() });
     }
-    // allyTargetsInRadius: none registered (setAllyTarget is 白铁's 铁钳号 only)
-    if (b.mem_bits & 1 != 0) { todo!("lemuen S3 shell on ally targets (setAllyTarget)"); }
+    // (the 铁钳号 too, like an enemy — its kit cancels the hit)
+    for a in b.ally_targets_in_radius(x, y, p.d2, p.unit) {
+        b.deal_damage(Some(p.unit), a, DmgOpts { amount: p.atk * p.s2, typ: "phys".into(), is_skill: true, is_splash: true, tags: vec!["skill".into(), "bombard".into()], ..Default::default() });
+    }
 }
 /// fire(i): one shell on lock i, then the next one LEMUEN_SHELL_INTERVAL s later
 fn fire(b: &mut Battle, p: Rc<Shell>, i: usize) {
@@ -176,7 +178,8 @@ pub fn lemuen(b: &mut Battle, u: UId) -> Kit {
             let keys = bt.units[unit].range_keys.clone();
             let rule = bt.units[unit].profile.as_ref().map(|p| p.rule());
             let mut cands = bt.enemies_in_keys(&keys, Some(unit), rule);
-            if cands.is_empty() && (bt.mem_bits & 1 != 0) { todo!("lemuen S3 lock on ally targets (setAllyTarget)"); }
+            // 白铁's 铁钳号·原型机 (a registered ally target) is locked like an enemy when no enemy is in her range
+            if cands.is_empty() { cands = bt.ally_targets_in_keys(&keys, unit); }
             if cands.is_empty() { a2.set(aim); return; } // nothing to lock: wait, the next lock ready the moment an enemy comes
             bt.sort_enemy_targets(unit, &mut cands, Some("lowDef"));
             let best = { let lb = l2.borrow(); let v = lb.as_ref().unwrap(); let cnt = |e: UId| v.iter().filter(|l| l.e == e).count();

@@ -223,6 +223,24 @@ impl<'d> Game<'d> {
             if let Err(p) = self.return_token(p, None, true) { self.board.set(k, p); }
         }
     }
+    /// 2026-12-18 (a layout that fields the summons itself, teach::realize_plan): every summon on the board whose summoner
+    /// stands there too goes back to its stack in the 整备区 — a full one: the overflow queue, as _liftOutOfRange — so the
+    /// operators can be laid out on free tiles first. A summon without a summoner on the board stays. → how many were lifted
+    pub fn lift_summons(&mut self) -> usize {
+        let owners: Vec<u32> = self.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.uid).collect();
+        let keys: Vec<Key> = self.board.v.iter().filter(|x| x.1.kind == Kind::Token && x.1.owner_uid.map(|o| owners.contains(&o)).unwrap_or(false)).map(|x| x.0).collect();
+        let mut n = 0;
+        for k in keys {
+            let p = self.board.delete(k).unwrap();
+            match self.return_token(p, None, true) { Ok(()) => n += 1, Err(p) => self.board.set(k, p) }
+        }
+        if n > 0 { self.recompute(); }
+        n
+    }
+    /// the 整备区 / overflow stack of `owner`'s summon `tid` (hand first, as _returnToken looks for it)
+    pub fn summon_stack(&self, owner: u32, tid: u16) -> Option<u32> {
+        self.hand.iter().chain(self.temp.iter()).flatten().find(|p| p.kind == Kind::Token && p.owner_uid == Some(owner) && p.id == tid).map(|p| p.uid)
+    }
     fn token_count_of(&self, owner: u32, tid: u16) -> i64 {
         let mine = |p: &Piece| p.kind == Kind::Token && p.owner_uid == Some(owner) && p.id == tid;
         let mut n = 0;

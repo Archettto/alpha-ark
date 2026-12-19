@@ -260,7 +260,7 @@ pub struct Unit {
     pub block_weight: f64, pub hit_area: Option<super::body::HitArea>, pub lpr: f64, pub mods: Value, pub tag: Option<String>, pub bounty: Value,
     pub source_player_id: Option<String>, pub spawn_x: f64, pub spawn_y: f64, pub pause_until: f64, pub atk_stand_until: f64,
     pub unbalance_until: f64, pub atk_stand_cut_at: f64, pub swing: bool, pub swing_targets: Option<Vec<UId>>, pub eprofile: EnemyProfile, pub route: super::ai::RouteState,
-    pub counted: bool, pub unite_runtime: bool,
+    pub counted: bool, pub unite_runtime: bool, pub unite_token: bool,
     /// unit.trait.funnelTarget / funnelScale (驭械术师 drone ramp)
     pub funnel_target: Option<u32>, pub funnel_scale: Option<f64>, /// trait.reinforcement (战术家 援军)
     pub reinforcement: Option<UId>,
@@ -296,7 +296,7 @@ impl Unit {
             kit: None, profile: None, skill: None, block_weight: 1.0, hit_area: None, lpr: 1.0, mods: Value::Null, tag: None, bounty: Value::Null,
             source_player_id: None, spawn_x: x, spawn_y: y, pause_until: f64::NEG_INFINITY, atk_stand_until: f64::NEG_INFINITY,
             unbalance_until: f64::NEG_INFINITY, atk_stand_cut_at: f64::NEG_INFINITY, swing: false, swing_targets: None, eprofile: EnemyProfile::default(),
-            route: super::ai::RouteState::default(), counted: false, unite_runtime: false, funnel_target: None, funnel_scale: None, reinforcement: None, boomerangs_out: 0.0, trait_ammo: None, trait_reload_acc: 0.0, fear_move: None, trait_stored: 0.0, leth: None, funnel_map: None,
+            route: super::ai::RouteState::default(), counted: false, unite_runtime: false, unite_token: false, funnel_target: None, funnel_scale: None, reinforcement: None, boomerangs_out: 0.0, trait_ammo: None, trait_reload_acc: 0.0, fear_move: None, trait_stored: 0.0, leth: None, funnel_map: None,
         }
     }
     pub fn mark_dirty(&mut self) { self.dirty = true; }
@@ -321,16 +321,19 @@ impl Unit {
         let aspd = clamp(fin((b.aspd + a("aspd")) * m("aspdMul"), 100.0), ASPD_MIN, ASPD_MAX);
         let b_bat = if fin(b.bat, 1.0) > 0.0 { fin(b.bat, 1.0) } else { 1.0 };
         let bat = fin(b_bat * crate::jsmath::max(0.1, 1.0 + a("batPct")), b_bat);
-        let msf = self.mem.get("moveSpeedFloor").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let speed = fin((b.move_speed + a("moveFlat")) * m("moveMul"), fin(b.move_speed, 0.0));
+        let msf = self.mem.get("moveSpeedFloor").and_then(|x| x.as_f64()).unwrap_or_else(|| {
+            if self.side == Side::Enemy && speed > 0.0 && crate::realfix::on(crate::realfix::SPEEDFLOOR) { 0.1 } else { 0.0 }
+        });
         let mut flags = ag.flags;
         let taunt = (if b.taunt_level.is_finite() { b.taunt_level } else { 0.0 }) + a("taunt") + if flags.has("taunt") { 1.0 } else { 0.0 };
         let stun = flags.has("stun") || flags.has("freeze") || flags.has("sleep") || flags.has("levitate");
         flags.set("stun", stun);
         self.stats_ver += 1;
         let s = Stats {
-            max_hp, atk, def, res, aspd, bat, interval: (bat * 100.0) / aspd,
+            max_hp, atk, def, res, aspd, bat, interval: if crate::realfix::on(crate::realfix::FPINTERVAL) { super::fixed::interval(bat, aspd).unwrap_or_else(|| (bat * 100.0) / aspd) } else { (bat * 100.0) / aspd },
             block_cnt: crate::jsmath::max(0.0, fin(jsround(b.block_cnt + a("blockCnt")), 0.0)),
-            move_speed: crate::jsmath::max(msf, fin((b.move_speed + a("moveFlat")) * m("moveMul"), fin(b.move_speed, 0.0))),
+            move_speed: crate::jsmath::max(msf, speed),
             range_extend: crate::jsmath::max(0.0, jsround(a("rangeExtend"))),
             block_radius_scale: crate::jsmath::max(0.0, fin(a("blockRadiusScale"), 0.0)),
             base_range_extend: crate::jsmath::max(0.0, fin(jsround(ag.perm_range_extend), 0.0)),

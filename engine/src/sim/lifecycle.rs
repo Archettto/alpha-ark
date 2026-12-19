@@ -94,6 +94,7 @@ impl Battle {
         if self.phase_ok() { self.check_redeploys(); }
         if self.phase_ok() { self.boss_sync(); }
         if self.has_hook("tick") && self.phase_ok() { let mut c = Ctx { dt, ..Default::default() }; self.emit("tick", &mut c); }
+        if let Some(pool) = self.shared_boss.as_mut() { pool.close_frame(); }
         self.compact_enemies();
         if !self.to_release.is_empty() { self.release_removed(); }
         if self.end_req.is_none() && !self.finished {

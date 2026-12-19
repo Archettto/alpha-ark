@@ -76,7 +76,7 @@ fn run_boss(data: Rc<SimData>, rec: &Value, trace: Option<(u64, u64)>, dump: Opt
         }), -100000.0, Owner::Tag("trace".into()), false);
     }
     let (scale, after_real, drain) = (rec["timeScale"].as_f64().unwrap(), rec["overtimeStartReal"].as_f64().unwrap(), rec["drainReal"].as_f64().unwrap());
-    let cap = (rec["hardCap"].as_f64().unwrap() / stronghold_rs::sim::TICK).ceil() as usize;
+    let cap = (rec["hardCap"].as_f64().unwrap() / b.dt).ceil() as usize;
     let full = &rec["full"];
     let (mut ticks, mut steps, mut applied) = (0usize, 0usize, 0.0f64);
     let mut first: Option<usize> = None; let mut detail = vec![]; let mut pending: Option<usize> = None;
@@ -100,7 +100,7 @@ fn run_boss(data: Rc<SimData>, rec: &Value, trace: Option<(u64, u64)>, dump: Opt
             }
         }
         // Match._bossTick: the overtime drain on the runner clock, then the team-LP force end
-        let over = ticks as f64 * stronghold_rs::sim::TICK / scale - after_real;
+        let over = ticks as f64 * b.dt / scale - after_real;
         let due = if over >= 1.0 { over.floor() * drain } else { 0.0 };
         if due > applied { let d = due - applied; applied = due; loss(d); }
         if team.get() <= 0.0 && b.shared_boss.as_ref().map(|p| p.hp() > 0.0).unwrap_or(false) { b.force_end("forced"); break; }

@@ -8,6 +8,7 @@ pub mod mem;
 pub mod status;
 pub mod deploy;
 pub mod spawns;
+pub(crate) mod enemy_stats;
 pub mod lifecycle;
 pub mod ai;
 pub mod fear;
@@ -19,6 +20,8 @@ pub mod queries;
 pub mod projectiles;
 pub mod summons;
 pub mod boss;
+pub mod ledger;
+pub(crate) mod fixed;
 pub mod body;
 pub mod displacement;
 
@@ -31,6 +34,28 @@ use std::rc::Rc;
 pub use unit::*;
 
 pub const TICK: f64 = 1.0 / 30.0;
+pub const BOSS_TICK: f64 = 1.0 / 20.0;
+
+/// Frame durations from the checked V3_1_1 build. Both are exactly
+/// representable in f64 once expressed as whole Q32.32 units. Other
+/// quantities in the simulation still use floating-point math.
+pub const FP_SCALE: f64 = 4_294_967_296.0;
+pub const NORMAL_DT: f64 = 0.03333330154418945_f32 as f64;
+pub const LEADER_DT: f64 = (BOSS_TICK * FP_SCALE) as u64 as f64 / FP_SCALE;
+
+pub(crate) fn normal_tick() -> f64 {
+    if crate::realfix::on(crate::realfix::FIXEDSTEP) { NORMAL_DT } else { TICK }
+}
+
+/// Training uses non-tutorial leader battles. Playback speed only affects the countdown.
+fn battle_tick(kind: &str, step_mode: bool) -> f64 {
+    if step_mode && matches!(kind, "boss" | "hidden") {
+        if crate::realfix::on(crate::realfix::FIXEDSTEP) { LEADER_DT } else { BOSS_TICK }
+    } else {
+        normal_tick()
+    }
+}
+
 pub const ROWS: i32 = 19;
 pub const COLS: i32 = 21;
 pub const MOVE_SCALE: f64 = 0.5;
@@ -147,8 +172,12 @@ pub struct Battle {
     pub def_route: Option<Option<ai::RouteSpec>>,
     /// state content modules keep on the battle (JS fields set by installs: b._foo)
     pub mem: mem::Mem,
-    /// hot `mem` keys as bits (a JSON-map lookup hashes the key): 1 = `_allyTargets` (never set yet), 2 = `_lethaniaPursuers`
+    /// hot `mem` keys as bits (a JSON-map lookup hashes the key): 1 = `_allyTargets` holds a unit (queries.rs set_ally_target),
+    /// 2 = `_lethaniaPursuers`
     pub mem_bits: u32,
+    /// queries.js `_allyTargets` (a Set, insertion order): the ally units an ally's attack selects like an enemy — 白铁's
+    /// 铁钳号·原型机 (set_ally_target)
+    pub ally_targets: Vec<UId>,
     /// a layercap log is attached (crate::layercap::attach): hooks::emit counts the trigger events (kills, statuses, …)
     pub lc_on: bool,
     /// per-battle state of content modules (the JS WeakMap<battle, state> pattern)
@@ -187,6 +216,7 @@ impl Battle {
         });
         let gstage = serde_json::json!({ "rows": stage.rows, "legend": stage.legend });
         let grid = Grid::new(&gstage, (rect.r0, rect.r1, rect.c0, rect.c1));
+        let dt = battle_tick(&kind, crate::realfix::on(crate::realfix::BOSSSTEP));
         let boss_like = kind == "boss" || kind == "hidden";
         let tl = opts.get("timeLimit").and_then(|x| x.as_f64());
         let time_limit = match tl { Some(t) if t > 0.0 => t, _ => if boss_like { f64::INFINITY } else { 60.0 } };
@@ -202,12 +232,12 @@ impl Battle {
             data, seed, rng: Rng::new(seed), kind, mode_id: opts.get("modeId").and_then(|x| x.as_str()).map(|s| s.into()),
             round: opts.get("round").and_then(|x| x.as_i64()).unwrap_or(0), field_id: Some(field_id.to_string()), stage, stage_id,
             rect, grid, time_limit, flags, routes, enemy_overrides: opts.get("enemyOverrides").cloned().unwrap_or(Value::Object(Map::new())),
-            dt: TICK, time: 0.0, tick_count: 0, finished: false, reason: None, started: false, start_deploying: false,
+            dt, time: 0.0, tick_count: 0, finished: false, reason: None, started: false, start_deploying: false,
             units: vec![], enemies: vec![], ally_units: vec![], hooks: Default::default(), emit_depth: 0, to_release: vec![], path_tiles: None, path_routes_used: Default::default(), sched: vec![],
             evq_len: 0, occ: vec![None; (ROWS * COLS) as usize], id_seq: 0, attack_seq: 0, deploy_seq: 0, spawn_seq: 0, buff_seq: 0,
             hook_seq: 0, sched_seq: 0, enemies_dirty: false, killed: 0.0, total: 0.0, leaked_count: 0.0, killed_in_total: 0.0, leaked_in_total: 0.0,
             error_count: 0, errors: vec![], err_keys: Default::default(), result: None, players: vec![], per_player: vec![], pending: vec![], content_mode: "full".into(),
-            stepping: false, end_req: None, unspawned: vec![], attack_commit: None, def_route: None, mem: mem::Mem::new(), mem_bits: 0, lc_on: false, opts,
+            stepping: false, end_req: None, unspawned: vec![], attack_commit: None, def_route: None, mem: mem::Mem::new(), mem_bits: 0, ally_targets: vec![], lc_on: false, opts,
             ext: Default::default(), buff_scratch: vec![], eb_used: vec![], eb: vec![vec![]; (ROWS * COLS) as usize], et: vec![vec![]; (ROWS * COLS) as usize], projectiles: vec![], proj_seq: 0, shared_boss, leader_tally: vec![],
         };
         for p in b.opts.get("players").and_then(|x| x.as_array()).cloned().unwrap_or_default() { if p.is_object() { b.add_player(&p); } }

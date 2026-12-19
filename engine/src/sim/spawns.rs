@@ -76,9 +76,10 @@ impl Battle {
             d.max_hp = crate::jsmath::max(1.0, fin(st.get("maxHp").or(st.get("hp")), d.max_hp)); d.atk = crate::jsmath::max(0.0, fin(st.get("atk"), d.atk));
             d.def = crate::jsmath::max(0.0, fin(st.get("def"), d.def)); d.res = crate::jsmath::max(0.0, fin(st.get("res"), d.res));
             d.move_speed = crate::jsmath::max(0.0, fin(st.get("moveSpeed"), d.move_speed)); d.bat = crate::jsmath::max(0.1, fin(st.get("bat"), d.bat));
-            d.aspd = { let a = fin(st.get("aspd"), d.aspd); if a == 0.0 || a.is_nan() { d.aspd } else { a } };
+            let preserve_zero = crate::realfix::on(crate::realfix::ZEROSTATS);
+            d.aspd = { let a = fin(st.get("aspd"), d.aspd); if (!preserve_zero && a == 0.0) || a.is_nan() { d.aspd } else { a } };
             d.range_radius = crate::jsmath::max(0.0, fin(st.get("rangeRadius"), d.range_radius)); d.mass_level = fin(st.get("massLevel"), d.mass_level);
-            d.lpr = fin(st.get("lpr"), d.lpr); d.block_cnt = crate::jsmath::max(1.0, fin(st.get("blockCnt"), d.block_cnt));
+            d.lpr = fin(st.get("lpr"), d.lpr); d.block_cnt = crate::jsmath::max(if preserve_zero { 0.0 } else { 1.0 }, fin(st.get("blockCnt"), d.block_cnt));
             std::rc::Rc::new(d)
         } else { def };
         let route = self.route_for(p.route_index, &p.route);
@@ -99,7 +100,13 @@ impl Battle {
         let (hp_mul, atk_mul, def_mul, res_mul, speed_mul) = (mm(round.get("hpMul"), true), mm(round.get("atkMul"), false), mm(m0.get("defMul"), false), mm(m0.get("resMul"), false), mm(round.get("speedMul"), false));
         let aspd_add = fin(round.get("aspdAdd"), 0.0);
         self.id_seq += 1;
-        let base = Base { max_hp: def.max_hp * hp_mul, atk: def.atk * atk_mul, def: def.def * def_mul, res: def.res * res_mul, aspd: def.aspd + aspd_add, bat: def.bat, block_cnt: 0.0,
+        let mut stats = (def.max_hp * hp_mul, def.atk * atk_mul);
+        if crate::realfix::on(crate::realfix::BUFFROUND) && !excluded && (hp_mul != 1.0 || atk_mul != 1.0) {
+            if let (Some(ids), Some(effects)) = (crate::teach::real_effect_list(self.round), self.data.raw.get("game").and_then(|g| g.get("effects"))) {
+                stats = super::enemy_stats::write_back(effects, ids, key, (def.max_hp, def.atk), (hp_mul, atk_mul));
+            }
+        }
+        let base = Base { max_hp: stats.0, atk: stats.1, def: def.def * def_mul, res: def.res * res_mul, aspd: def.aspd + aspd_add, bat: def.bat, block_cnt: 0.0,
             move_speed: def.move_speed * speed_mul, sp_recovery: 0.0, taunt_level: def.taunt_level, mass_level: def.mass_level, hp_recovery_per_sec: def.hp_recovery_per_sec, cost: 0.0, respawn_time: 0.0, range_radius: def.range_radius };
         let mut e = Unit::new(self.id_seq, Side::Enemy, Kind::Enemy, Def::Enemy(def.clone()), def.key.clone(), def.name.clone(), start.1, start.0, base);
         e.motion = def.motion.clone();
@@ -115,6 +122,10 @@ impl Battle {
         if e.route.legs.is_empty() { todo!("enemy without route legs"); }
         e.counted = p.count_in_total.unwrap_or(!def.not_count_in_total && e.tag.as_deref() != Some("boss") && e.tag.as_deref() != Some("part"));
         if self.kind == "unite" && !scheduled { e.unite_runtime = true; }
+        // The original wave can contain the same enemy definition. Only a
+        // runtime child from the player's own field uses the token action.
+        e.unite_token = !scheduled && inline.is_none() && self.kind == "normal"
+            && self.mode_id.as_deref() == Some("mode_multi_abyss") && crate::realfix::on(crate::realfix::CHILDSLOT);
         e.in_total = p.in_total && e.counted && scheduled;
         // (opts.inTotal === true only for content spawns; a queued spawn passes its `inTotal` through `{ ...p }`)
         if e.in_total && !p.precounted { todo!("inTotal without precount"); }

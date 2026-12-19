@@ -5,8 +5,15 @@ per-step KL to a reference model, per-step entropy).
 A step picks a piece i among the selectable ones (not placed, at least one legal (tile, facing); constrained summon
 owners first) and then (tile, facing) among its legal ones: log π = log p(i) + log p(tile, dir | i). The per-step KL and
 entropy are those of the joint step distribution: KL = KL(p_i ‖ q_i) + Σ_i p_i KL(p(·|i) ‖ q(·|i)), same for H.
+
+The summon phase (2026-12-18; a batch with bt['late'], online.feats): a summon slot is selectable only once no operator is, and
+its step has one more action — index NT·4 = stay in the 整备区 (the only one when no tile is legal for it): log p(td | i) =
+log σ(g_i) + log p(tile, dir | i) for a tile, log σ(−g_i) for staying (g: model.forward's gate). The second distribution is
+returned one column wider (NT·4 + 1), so the sampling, the entropy, the KL and the replay below are the same code; a slot that
+stayed has cur_t = −2.
 """
 import torch
+import torch.nn.functional as F
 
 from model import geometry, masked_logsoftmax
 
@@ -15,6 +22,8 @@ NEG = -1e9
 
 def step_dists(model, bt, cur_t, cur_d, geo, xmask, prio):
     """→ lpp [B,P] (log p(i), selectable only), lpl [B,P,NT*4] (log p(td|i)), sel [B,P], legal [B,P,NT*4], remaining [B,P]"""
+    late = bt.get('late')
+    if late is not None: return _step_dists_sm(model, bt, cur_t, cur_d, geo, xmask, prio, late)
     plog, llog, legal, remaining = model(bt, cur_t, cur_d, geo)
     B, P, NT, _ = llog.shape
     legal = (legal & xmask).reshape(B, P, NT * 4)
@@ -24,6 +33,34 @@ def step_dists(model, bt, cur_t, cur_d, geo, xmask, prio):
     lpp = masked_logsoftmax(plog.float(), sel, 1)
     lpl = masked_logsoftmax(llog.float().reshape(B, P, NT * 4), legal | ~sel[:, :, None], 2)
     return lpp, lpl, sel, legal, remaining
+
+
+def _step_dists_sm(model, bt, cur_t, cur_d, geo, xmask, prio, late):
+    """step_dists with the summon phase: lpl / legal are [B,P,NT*4+1] (the last column: the summon stays in the 整备区)"""
+    plog, llog, legal, remaining, glog = model(bt, cur_t, cur_d, geo, ret_gate=True)
+    B, P, NT, _ = llog.shape
+    legal = (legal & xmask).reshape(B, P, NT * 4)
+    has = legal.any(2)
+    sel = remaining & (has | late)                       # a summon with no legal tile is still decided (it stays)
+    pr = sel & prio
+    sel = torch.where(pr.any(1, keepdim=True), pr, sel)
+    ops = sel & ~late
+    sel = torch.where(ops.any(1, keepdim=True), ops, sel)   # the operators first
+    lpp = masked_logsoftmax(plog.float(), sel, 1)
+    lpl = masked_logsoftmax(llog.float().reshape(B, P, NT * 4), legal | ~sel[:, :, None], 2)
+    g = glog.float()
+    zero = torch.zeros_like(g); neg = torch.full_like(g, NEG)
+    lgf = torch.where(late, torch.where(has, F.logsigmoid(g), neg), zero)
+    lgs = torch.where(late, torch.where(has, F.logsigmoid(-g), zero), neg)
+    lplx = torch.cat([lpl + lgf[..., None], lgs[..., None]], 2)
+    legalx = torch.cat([legal, (late & remaining)[..., None]], 2)
+    return lpp, lplx, sel, legalx, remaining
+
+
+def td_place(td, NT):
+    """a step's second action → (deploy-tile index, facing); the stay action NT*4 → (−2, 0)"""
+    stay = td >= NT * 4
+    return torch.where(stay, torch.full_like(td, -2), td // 4), torch.where(stay, torch.zeros_like(td), td % 4)
 
 
 def joint_entropy(lpp, lpl, sel, legal):
@@ -48,6 +85,7 @@ def decode(model, B_, tb, mode='sample', temp=1.0, gen=None, amp=None):
     geo = geometry(tb, bt['frg'], bt['tiles'], bt['route'])
     cur_t, cur_d = B_.init_cur()
     B, P = bt['fsl'].shape
+    NT = bt['tiles'].shape[1]
     dev = cur_t.device
     ar = torch.arange(B, device=dev)
     act_i = torch.full((B, P), -1, dtype=torch.long, device=dev); act_td = torch.full((B, P), -1, dtype=torch.long, device=dev)
@@ -74,9 +112,10 @@ def decode(model, B_, tb, mode='sample', temp=1.0, gen=None, amp=None):
         lps[:, k] = torch.where(act, lp, torch.zeros_like(lp))
         act_i[:, k] = torch.where(act, i, torch.full_like(i, -1)); act_td[:, k] = torch.where(act, td, torch.full_like(td, -1))
         slot = torch.where(act, bt['fsl'][ar, i], torch.zeros_like(i))
-        cur_t[ar, slot] = torch.where(act, td // 4, cur_t[ar, slot]); cur_d[ar, slot] = torch.where(act, td % 4, cur_d[ar, slot])
+        nt, nd = td_place(td, NT)
+        cur_t[ar, slot] = torch.where(act, nt, cur_t[ar, slot]); cur_d[ar, slot] = torch.where(act, nd, cur_d[ar, slot])
     fpos = torch.gather(torch.cat([cur_t, torch.full((B, 1), -1, dtype=cur_t.dtype, device=dev)], 1), 1, bt['fsl'])
-    ok = ((fpos >= 0) | ~bt['fval']).all(1)
+    ok = ((fpos >= 0) | ~bt['fval']).all(1) if 'late' not in bt else ((fpos >= 0) | ~bt['fval'] | (bt['late'] & (fpos == -2))).all(1)
     return cur_t, cur_d, lps.sum(1), act_i, act_td, lps, ent, ok
 
 
@@ -89,7 +128,7 @@ def replay(model, ref, B_, tb, act_i, act_td, lp_old, adv, beta=0.05, ent_coef=0
     B, P = act_i.shape
     dev = act_i.device
     n_seq = n_seq or B
-    T = bt['tok_t'].shape[1]
+    T = bt['tok_t'].shape[1]; NT = bt['tiles'].shape[1]
     init_t, init_d = B_.init_cur()
     # final placement and the step at which each slot was placed
     fin_t, fin_d = init_t.clone(), init_d.clone()
@@ -99,7 +138,8 @@ def replay(model, ref, B_, tb, act_i, act_td, lp_old, adv, beta=0.05, ent_coef=0
         a = act_i[:, k] >= 0
         if not a.any(): continue
         slot = bt['fsl'][ar[a], act_i[a, k]]
-        fin_t[ar[a], slot] = act_td[a, k] // 4; fin_d[ar[a], slot] = act_td[a, k] % 4; step_of[ar[a], slot] = k
+        nt, nd = td_place(act_td[a, k], NT)
+        fin_t[ar[a], slot] = nt; fin_d[ar[a], slot] = nd; step_of[ar[a], slot] = k
     step_of = step_of[:, :T]
     rn, rk = torch.nonzero(act_i >= 0, as_tuple=True)
     out = dict(pg=0.0, kl=0.0, ent=0.0, bc=0.0, ratio_dev=0.0, clipfrac=0.0, n_rows=int(len(rn)))

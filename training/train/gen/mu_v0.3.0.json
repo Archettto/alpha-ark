@@ -64,8 +64,8 @@
   "ECON_VERSION": "act3autochess@V3_1_1",
   "ECON_MODE": "mode_single_20",
   "SH_MAP_FEAT": "1",
-  "SH_ENEMY_BUFFS": "/home/xinyu/alpha-ark/training/econ/full/enemy_buffs_single20.json",
-  "ECON_GEN_RS": "/home/xinyu/alpha-ark/models/placement-v0.1.0.genrs",
+  "SH_ENEMY_BUFFS": "training/econ/full/enemy_buffs_single20.json",
+  "ECON_GEN_RS": "models/placement-v0.1.0.genrs",
   "ECON_DIY": "1"
  }
 }

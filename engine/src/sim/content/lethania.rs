@@ -379,3 +379,40 @@ fn nearest_walk_tile(b: &Battle, fr: i32, fc: i32) -> Option<(i32, i32)> {
     best
 }
 fn pid_of(members: &[UId], b: &Battle) -> String { members.first().and_then(|&m| b.units[m].owner_id.clone()).unwrap_or_default() }
+
+#[cfg(test)]
+mod tests {
+    use super::spawn_note;
+    use crate::sim::{ai::HitInfo, defs::SimData, hooks::Ctx, Battle, Kind, Side};
+    use serde_json::json;
+    use std::rc::Rc;
+
+    #[test]
+    fn chorus_is_an_ally_and_doubles_the_attack_after_three_valid_attacks() {
+        let data = Rc::new(SimData::load(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json"
+        )));
+        let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
+            "players":[{"playerId":"probe","coords":"field","units":[]}]});
+        let mut b = Battle::new(data, &spec, 1, "probe");
+        b.start();
+        b.queue_spawn(&json!({"time":0,"enemyKey":"enemy_1000_gopro_2",
+            "route":{"motion":"WALK","start":[10,5],"end":[10,0]}}),true);
+        b.process_spawns();
+        let e = b.enemies[0];
+        let u = spawn_note(&mut b, "probe", "enemy_9026_acltm", 10, 3).unwrap();
+        assert!(b.units[u].kind == Kind::Token && b.units[u].side == Side::Ally);
+        let hits = b.units[u].profile.as_ref().unwrap().hits_fn.clone().unwrap();
+        b.emit("beforeAttack", &mut Ctx { attacker: Some(u), ..Default::default() });
+        for expected in [1., 1., 1., 2., 1.] {
+            b.emit("beforeAttack", &mut Ctx {
+                attacker: Some(u), targets: vec![e], ..Default::default()
+            });
+            b.attack_seq += 1;
+            let info = HitInfo { attack_id: b.attack_seq, is_skill: false, index: 0,
+                fortress_melee: false, energy: 0. };
+            assert_eq!(hits(&mut b, u, &info), expected);
+        }
+        assert_eq!(b.error_count, 0, "{:?}", b.errors);
+    }
+}

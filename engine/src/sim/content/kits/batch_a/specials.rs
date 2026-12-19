@@ -367,36 +367,209 @@ pub fn weedy(b: &mut Battle, u: UId) -> Kit {
 
 // ---------------------------------------------------------------- 白铁 ironmn
 const DEVICES: [&str; 3] = ["token_10027_ironmn_pile1", "token_10027_ironmn_pile2", "token_10027_ironmn_pile3"];
-/// deviceState(unit): (stock, cap) — the devices are the board token pieces (todo)
-type DevState = Rc<Cell<(f64, f64)>>;
-fn recharge(st: &DevState, n: f64) { let (s, c) = st.get(); st.set((crate::jsmath::min(c, s + crate::jsmath::max(0.0, n)), c)); }
+const CRAB: &str = "token_10027_ironmn_pile3";
+/// 铁钳号·原型机's skill: PRTS 备注 "伤害半径1.1"; projectile_chr_ironmn_pile3 `_speed` 10
+const CRAB_SPLASH: f64 = 1.1;
+const CRAB_SPEED: f64 = 10.0;
+/// the statuses 铁钳号·原型机 is immune to
+const CRAB_IMMUNE: [&str; 7] = ["stun", "cold", "freeze", "levitate", "bind", "silence", "sleep"];
+/// seconds between two tries of a device waiting to come back (timer, stock, DP, tile)
+const DEVICE_RETRY: f64 = 0.25;
+/// deviceState(unit): a 工匠's <支援装置> for the battle — (stock 持有, cap 持有上限) and its device pieces (insertion order)
+struct DevSt { stock: Cell<(f64, f64)>, devices: RefCell<Vec<UId>> }
+type DevState = Rc<DevSt>;
+fn recharge(st: &DevState, n: f64) { let (s, c) = st.stock.get(); st.stock.set((crate::jsmath::min(c, s + crate::jsmath::max(0.0, n)), c)); }
+/// devicesUp(unit)
+fn devices_up(b: &Battle, st: &DevState) -> Vec<UId> { st.devices.borrow().iter().copied().filter(|&d| up(b, d)).collect() }
+/// tokBb(def, key): the blackboard of the first talent of a token def holding `key`
+fn tok_bb_num(b: &Battle, dev: UId, key: &str) -> f64 {
+    b.units[dev].def.op().talents.iter().find(|t| t.bb.get(key).map(|v| !v.is_null()).unwrap_or(false)).map(|t| num(t.bb.get(key), 0.0)).unwrap_or(0.0)
+}
+/// opsOn(battle, dev, keys, { ignoreSelect: true }): the operators of our side standing on `keys`
+fn ops_on(b: &Battle, keys: &[i32]) -> Vec<UId> {
+    b.ally_units.iter().copied().filter(|&a| { let x = &b.units[a]; up(b, a) && !x.hidden && x.kind == Kind::Op && x.side == Side::Ally && keys.contains(&(x.tile_r * COLS + x.tile_c)) }).collect()
+}
+/// the device's tile and the one behind it
+fn crab_b1(b: &Battle, dev: UId) -> Vec<i32> {
+    let x = &b.units[dev];
+    let (a, c) = x.dir.vec();
+    vec![x.tile_r * COLS + x.tile_c, (x.tile_r - a) * COLS + (x.tile_c - c)]
+}
+/// deviceAura(battle, dev, { key, select, mods }): buff `key` (one per device) on every operator `select` returns, exactly
+/// while it does; removed from everyone when the device leaves
+fn device_aura(b: &mut Battle, dev: UId, key: String, select: Rc<dyn Fn(&Battle) -> Vec<UId>>, mods: Mods) {
+    let held: Rc<RefCell<Vec<UId>>> = Default::default();
+    let drop_a = { let (held, key) = (held.clone(), key.clone()); Rc::new(move |bt: &mut Battle, a: UId| {
+        if let Some(bf) = bt.units[a].find_buff(&key) { bt.remove_buff(a, &bf); }
+        held.borrow_mut().retain(|&x| x != a);
+    }) };
+    { let (held, drop_a, key) = (held.clone(), drop_a.clone(), key.clone());
+      b.on("tick", Rc::new(move |bt: &mut Battle, _c: &mut Ctx| {
+        if !up(bt, dev) { for a in { let h = held.borrow().clone(); h } { drop_a(bt, a); } return; }
+        let want = select(bt);
+        for a in { let h = held.borrow().clone(); h } { if !want.contains(&a) || !up(bt, a) { drop_a(bt, a); } }
+        for a in want {
+            if !up(bt, a) { continue; }
+            if held.borrow().contains(&a) && bt.units[a].find_buff(&key).is_some() { continue; }
+            if mods.is_empty() { drop_a(bt, a); continue; }
+            let mut bs = BuffSpec::new(&key); bs.mods = Some(mods.clone()); bs.source = Some(dev); bs.tags = vec!["talent".into(), "device".into()];
+            bt.add_buff(a, bs);
+            if !held.borrow().contains(&a) { held.borrow_mut().push(a); }
+        }
+      }), 0.0, Owner::Unit(dev), false); }
+    b.on("death", Rc::new(move |bt: &mut Battle, c: &mut Ctx| { if c.unit == Some(dev) { for a in { let h = held.borrow().clone(); h } { drop_a(bt, a); } } }), 10.0, Owner::Unit(dev), false);
+}
+/// deviceKit(dev, owner) of 铁钳号·原型机 (S3), an enemy-camp summon: our attacks select it like an enemy, after every real one
+/// (Battle::set_ally_target), enemies never; every damage it takes is cancelled and gives it 1 SP, +hp_ratio of its max HP
+/// when the source is a 工匠 operator; 团结的力量 on the operator on its tile / behind it; its skill: a 流失 of its HP and a
+/// projectile at the first enemy of its range — 白铁's ATK (at the cast) × atk_scale physical to it, × atk_scale_2 to the
+/// other enemies within 1.1 of it
+fn crab_kit(b: &Battle, dev: UId, owner: UId) -> Kit {
+    let def = b.units[dev].def.op_rc();
+    let tb = def.skill.as_ref().map(|s| s.bb.clone()).unwrap_or_default();
+    let aspd = tok_bb_num(b, dev, "attack_speed");
+    let grid: Vec<(f64, f64)> = { let g = b.units[dev].range_grid.clone(); if g.is_empty() { grid_lit(&[(0, 0), (0, 1)]) } else { g } };
+    let dr = tok_bb_num(b, dev, "damage_resistance");
+    let heal_ratio = num(def.trait_bb.get("hp_ratio"), 0.01);
+    let (atk_scale, atk_scale2, loss) = (num(tb.get("atk_scale"), 1.0), num(tb.get("atk_scale_2"), 0.0), num(tb.get("hp_ratio"), 0.0));
+    let skill_grid: Vec<(f64, f64)> = def.skill.as_ref().and_then(|s| s.range_grid.clone()).unwrap_or(grid);
+    let skill = SkillSpec { kind: Some("instant".into()),
+        on_start: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
+            let unit = c.unit;
+            let atk = if up(bt, owner) { bt.units[owner].s().atk } else { 0.0 };
+            let keys = { let x = &bt.units[unit]; absolute_range_keys(&skill_grid, x.tile_r, x.tile_c, x.dir, 0.0) };
+            let mut list = bt.enemies_in_keys(&keys, Some(unit), Some(any()));
+            bt.sort_enemy_targets(unit, &mut list, None);
+            let target = list.first().copied();
+            // 技能开启时自身流失2.5%的生命 (a 流失 its trait does not cancel)
+            if loss > 0.0 { let mh = bt.units[unit].s().max_hp; bt.deal_hp_lose(unit, mh * loss, Some(unit), vec!["device".into()], false); }
+            let target = match target { Some(t) if atk > 0.0 => t, _ => return };
+            bt.add_projectile(crate::sim::projectiles::ProjSpec { from: unit, from_xy: None, target, speed: CRAB_SPEED, source: Some(unit), hit_dead: true, visual: "bomb",
+                on_hit: Rc::new(move |b2: &mut Battle, t: Option<UId>, x: f64, y: f64| {
+                    if let Some(t) = t { if b2.units[t].alive { b2.deal_damage(Some(unit), t, DmgOpts { amount: atk * atk_scale, typ: "phys".into(), is_skill: true, tags: vec!["summon".into(), "skill".into()], ..Default::default() }); } }
+                    let (cx, cy) = match t { Some(t) => (b2.units[t].x, b2.units[t].y), None => (x, y) };
+                    if atk_scale2 > 0.0 {
+                        for e in b2.foes_in_radius(cx, cy, CRAB_SPLASH, true) {
+                            if e == target || !b2.units[e].alive { continue; }
+                            b2.deal_damage(Some(unit), e, DmgOpts { amount: atk * atk_scale2, typ: "phys".into(), is_skill: true, tags: vec!["summon".into(), "skill".into()], ..Default::default() });
+                        }
+                    }
+                }) });
+        })), ..Default::default() };
+    let install = Rc::new(move |b: &mut Battle, dev: UId| {
+        // common(battle)
+        let mut bs = BuffSpec::new("ironmn:device"); bs.flags = Some(Flags::of(&["untargetable", "noHeal", "isolated", "noDisplace"])); bs.persist = true; bs.allow_dead = true;
+        b.add_buff(dev, bs);
+        // CRA-Y: the operators the device's talent reaches ASPD +attack_speed
+        if aspd != 0.0 && !aspd.is_nan() { device_aura(b, dev, format!("ironmn:aspd:{}", b.units[dev].id), Rc::new(move |bt: &Battle| ops_on(bt, &crab_b1(bt, dev))), vec![("aspd".into(), aspd)]); }
+        b.on("deploy", Rc::new(move |bt: &mut Battle, c: &mut Ctx| { if c.unit == Some(dev) { bt.set_ally_target(dev, true); } }), 0.0, Owner::Unit(dev), false);
+        b.on("death", Rc::new(move |bt: &mut Battle, c: &mut Ctx| { if c.unit == Some(dev) { bt.set_ally_target(dev, false); } }), 5.0, Owner::Unit(dev), false);
+        // trait: every damage cancelled; 受击回复 +1 SP; a 工匠 operator's damage heals it hp_ratio of its max HP
+        b.on("hit", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
+            if c.target != Some(dev) || !up(bt, dev) { return; }
+            if let Some(i) = &c.info { i.borrow_mut().cancel = true; }
+            if bt.units[dev].skill.as_ref().map(|s| !s.active).unwrap_or(false) { bt.skill_gain_sp(dev, 1.0, "hurt", false, false); }
+            let src = c.source.or(c.credit);
+            if let Some(s) = src {
+                let craftsman = { let x = &bt.units[s]; x.kind == Kind::Op && x.def.op().profession == "SUPPORT" && x.profile.as_ref().and_then(|p| p.sub.clone()).as_deref() == Some("craftsman") };
+                if craftsman && heal_ratio > 0.0 { let mh = bt.units[dev].s().max_hp; bt.heal(dev, dev, mh * heal_ratio, crate::sim::attack::HealOpts { self_: true, ignore_heal_free: true, ..Default::default() }); }
+            }
+        }), 100.0, Owner::Unit(dev), false);
+        b.on("elementHit", Rc::new(move |_bt: &mut Battle, c: &mut Ctx| { if c.target == Some(dev) { if let Some(i) = &c.info { i.borrow_mut().cancel = true; } } }), 0.0, Owner::Unit(dev), false);   // 元素免疫
+        b.on("beforeStatus", Rc::new(move |_bt: &mut Battle, c: &mut Ctx| { if c.target == Some(dev) && c.status.as_ref().map(|s| CRAB_IMMUNE.contains(&s.as_str())).unwrap_or(false) { c.cancel = true; } }), 0.0, Owner::Unit(dev), false);
+        // 团结的力量: the operator on its tile / the one behind it — physical damage taken ×(1 − damage_resistance), per device
+        if dr > 0.0 { device_aura(b, dev, format!("ironmn:crab:{}", b.units[dev].id), Rc::new(move |bt: &Battle| ops_on(bt, &crab_b1(bt, dev))), vec![("physTakenMul".into(), 1.0 - dr)]); }
+    });
+    Kit { skill: Some(Rc::new(skill)), trait_: Some(ProfileOv { no_attack: Some(true), can_hit_fly: Some(true), ..Default::default() }), talents: vec![], install: Some(install), ..Default::default() }
+}
+/// deviceReturn(battle, dev, owner, { onLeave }): once it left the field a device piece comes back on its own tile after its
+/// redeploy time, paying its cost and spending one of the owner's stock, while the owner stands
+fn device_return(b: &mut Battle, dev: UId, owner: UId, st: DevState, on_leave: Rc<dyn Fn(&mut Battle, UId)>) {
+    b.on("death", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
+        if c.unit != Some(dev) || bt.finished { return; }
+        if !crate::jsv::truthy(bt.units[dev].mem.get("withOwner")) { on_leave(bt, dev); }
+        bt.units[dev].mem.insert("withOwner".into(), serde_json::json!(false));
+        bt.units[dev].removed = false;   // the piece stays its tile's: back there later
+        let at = bt.time + crate::jsmath::max(0.0, { let r = bt.units[dev].base.respawn_time; if r.is_nan() { 0.0 } else { r } });
+        let seq = bt.units[dev].mem.get("returnSeq").and_then(|x| x.as_f64()).unwrap_or(0.0) + 1.0;
+        bt.units[dev].mem.insert("returnSeq".into(), serde_json::json!(seq));
+        device_try_back(bt, dev, owner, st.clone(), at, seq, crate::jsmath::max(0.0, at - bt.time));
+    }), -10.0, Owner::Unit(dev), false);
+}
+/// deviceReturn's tryBack, scheduled `delay` s from now
+fn device_try_back(b: &mut Battle, dev: UId, owner: UId, st: DevState, at: f64, seq: f64, delay: f64) {
+    b.after(delay, Rc::new(move |bt: &mut Battle, _s: &SchedRef| {
+        if bt.finished || bt.units[dev].alive || bt.units[dev].removed || bt.units[dev].mem.get("returnSeq").and_then(|x| x.as_f64()) != Some(seq) { return; }
+        if bt.time + 1e-9 >= at && up(bt, owner) && st.stock.get().0 > 0.0 {
+            let cost = crate::jsmath::max(0.0, { let c = bt.units[dev].base.cost; if c.is_nan() { 0.0 } else { c } });
+            let oid = bt.units[dev].owner_id.clone();
+            if let Some(pi) = bt.player_index(oid.as_deref()) {
+                if bt.players[pi].dp + 1e-9 >= cost && bt.redeploy(dev, true, None, false) {
+                    bt.players[pi].dp = crate::jsmath::max(0.0, bt.players[pi].dp - cost);
+                    let (s, c) = st.stock.get(); st.stock.set((s - 1.0, c));
+                    return;
+                }
+            }
+        }
+        let d = crate::jsmath::max(DEVICE_RETRY, at - bt.time);
+        device_try_back(bt, dev, owner, st.clone(), at, seq, d);
+    }), Owner::Unit(dev), false);
+}
 pub fn ironmn(b: &mut Battle, u: UId) -> Kit {
     const S3: &str = "skchr_ironmn_3";
     let chess = b.units[u].def.op().raw.clone();
-    let t0 = talent_bb(&chess, 0);
-    let _grid1 = talent_grid(&chess, 1).unwrap_or_else(|| grid_lit(&X4));
+    let (t0, t1) = (talent_bb(&chess, 0), talent_bb(&chess, 1));
+    let grid1 = talent_grid(&chess, 1).unwrap_or_else(|| grid_lit(&X4));
     let extra = num(trait_bb(&chess).get("cnt"), 0.0);
     let cnt = num(t0.get("cnt"), 3.0) + extra;
     let b3 = bb_of(&chess, S3);
     let sid = selected_skill_id(b, u);
     if sid.as_deref() != Some(S3) { todo!("ironmn skill {:?}", sid); }
-    let st: DevState = Rc::new(Cell::new((0.0, 0.0)));
+    let st: DevState = Rc::new(DevSt { stock: Cell::new((0.0, 0.0)), devices: RefCell::new(vec![]) });
     let s3 = SkillSpec { kind: Some("duration".into()), mods: Some(vec![("atkPct".into(), num(b3.get("atk"), 0.0)), ("aspd".into(), num(b3.get("attack_speed"), 0.0))]),
         on_start: Some({ let st = st.clone(); Rc::new(move |_bt: &mut Battle, _c: &mut SkillCtx| recharge(&st, 1.0)) }), ..Default::default() };
     let skill = select_spec(b, u, None, vec![(S3, s3)]);
-    let engineer = { let st = st.clone(); Rc::new(move |b: &mut Battle, unit: UId| {
-        st.set((st.get().0, cnt));
+    let (prob, gain) = (num(t1.get("prob"), 0.0), num(t1.get("cnt"), 1.0));
+    let engineer = { let (st, grid1) = (st.clone(), grid1.clone()); Rc::new(move |b: &mut Battle, unit: UId| {
+        // 战地工程师: his device pieces run the device kits (set up here, before the battle starts); the stock refilled on each of
+        // his deployments; his devices leave with him
+        st.stock.set((st.stock.get().0, cnt));
+        // 节约经费: a device of his leaving his x-4 ⇒ prob ⇒ +cnt
+        let on_leave: Rc<dyn Fn(&mut Battle, UId)> = { let (st, grid1) = (st.clone(), grid1.clone()); Rc::new(move |bt: &mut Battle, dev: UId| {
+            let keys = { let x = &bt.units[unit]; absolute_range_keys(&grid1, x.tile_r, x.tile_c, x.dir, 0.0) };
+            if !up(bt, unit) || !keys.contains(&(bt.units[dev].tile_r * COLS + bt.units[dev].tile_c)) { return; }
+            if !(prob > 0.0) || !bt.rng.chance(prob) { return; }
+            recharge(&st, gain);
+        }) };
         for t in b.ally_units.clone() {
-            let x = &b.units[t];
-            if x.kind != Kind::Token || !DEVICES.contains(&x.def_id.as_str()) || x.owner_unit != Some(unit) || x.alive || x.deployed { continue; }
-            todo!("ironmn device kit (board token piece)");
+            { let x = &b.units[t]; if x.kind != Kind::Token || !DEVICES.contains(&x.def_id.as_str()) || x.owner_unit != Some(unit) || x.alive || x.deployed { continue; } }
+            if b.units[t].def_id != CRAB { todo!("ironmn device kit of {} (白铁™多功能平台: S1 / S2)", b.units[t].def_id); }
+            if b.units[t].kit.is_some() { b.off_owner(&Owner::Unit(t)); }
+            let kit = crab_kit(b, t, unit);
+            b.setup_unit_with(t, Some(kit));
+            device_return(b, t, unit, st.clone(), on_leave.clone());
+            st.devices.borrow_mut().push(t);
         }
         { let st = st.clone(); b.on("deploy", Rc::new(move |_bt: &mut Battle, c: &mut Ctx| { if c.unit == Some(unit) { recharge(&st, cnt); } }), 0.0, Owner::Unit(unit), false); }
-        // devicesLeaveWithOwner: his devices on the field leave with him (none: no device pieces)
-        b.on("death", Rc::new(|_bt: &mut Battle, _c: &mut Ctx| {}), 0.0, Owner::Unit(unit), false);
+        // devicesLeaveWithOwner: his devices on the field leave with him
+        { let st = st.clone(); b.on("death", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
+            if c.unit != Some(unit) { return; }
+            for d in devices_up(bt, &st) { bt.units[d].mem.insert("withOwner".into(), serde_json::json!(true)); bt.retreat(d, "expired", false, false); }
+        }), 0.0, Owner::Unit(unit), false); }
     }) };
-    // 节约经费 / CRA-X SP: read from his device pieces (none)
-    let saver = Rc::new(|_b: &mut Battle, _u: UId| {});
+    // 节约经费 (the roll is the device lifecycle's, above); CRA-X stage 2+: SP +0.2/s while a device of his stands on his x-4
+    let saver = { let st = st.clone(); Rc::new(move |b: &mut Battle, unit: UId| {
+        let sp_def = st.devices.borrow().iter().map(|&d| tok_bb_num(b, d, "sp_recovery_per_sec")).find(|v| *v > 0.0).unwrap_or(0.0);
+        if !(sp_def > 0.0) { return; }
+        let (st, grid1) = (st.clone(), grid1.clone());
+        b.on("tick", Rc::new(move |bt: &mut Battle, _c: &mut Ctx| {
+            let area = { let x = &bt.units[unit]; absolute_range_keys(&grid1, x.tile_r, x.tile_c, x.dir, 0.0) };
+            let want = up(bt, unit) && devices_up(bt, &st).iter().any(|&d| area.contains(&(bt.units[d].tile_r * COLS + bt.units[d].tile_c)));
+            let has = bt.units[unit].find_buff("talent:ironmn:spRecover");
+            if want && has.is_none() { let mut bs = BuffSpec::new("talent:ironmn:spRecover"); bs.mods = Some(vec![("spRecoveryFlat".into(), sp_def)]); bs.tags = vec!["talent".into()]; bt.add_buff(unit, bs); }
+            else if !want { if let Some(bf) = has { bt.remove_buff(unit, &bf); } }
+        }), 0.0, Owner::Unit(unit), false);
+    }) };
     Kit { skill, talents: vec![engineer, saver], ..Default::default() }
 }
 

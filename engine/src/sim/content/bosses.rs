@@ -63,6 +63,7 @@ fn on_spawn(b: &mut Battle, e: UId) {
     let tpl = template_of(b);
     let ab = ab_of(b, e);
     let list: Vec<Ability> = match kit.as_str() {
+        "kitLucien" | "lucienCore" => super::encounters::lucien(b, e, &ab.borrow(), kit == "kitLucien"),
         "kitPipe" => kit_pipe(b, e, &ab, &tpl),
         "kitString" => kit_string(b, e, &ab, &tpl),
         "kitEcho" => kit_echo(&ab),
@@ -207,7 +208,7 @@ fn branch_spawn(b: &mut Battle, tpl: &Tpl, name: &str, phase_idx: usize, mods: &
 }
 
 /// summonMods(b, hpRatio): the round's enemy effects for a leader's mid-fight summon
-fn summon_mods(b: &Battle, hp_ratio: Option<f64>, key: &str) -> Value {
+pub(super) fn summon_mods(b: &Battle, hp_ratio: Option<f64>, key: &str) -> Value {
     let s = b.flags.raw.get("enemyScale").filter(|x| x.is_object());
     let s = match s { Some(s) => s, None => return match hp_ratio { Some(h) if h != 0.0 && !h.is_nan() => json!({ "hpMul": h }), _ => Value::Null } };
     // SH_REAL_FIXES=summonexcl: under SH_ENEMY_BUFFS the round's scale carries `byKey`, the real buffs with each excluded key's own

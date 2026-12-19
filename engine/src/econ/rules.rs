@@ -92,8 +92,8 @@ impl<'d> Game<'d> {
             self.econ_bounty += c;
         }
     }
-    fn econ_acc_get(&self, b: &str) -> f64 { let bi = self.d.bid(b); self.econ_acc.iter().find(|x| Some(x.0) == bi).map(|x| x.1).unwrap_or(0.0) }
-    fn econ_acc_set(&mut self, b: &str, v: f64) {
+    pub(crate) fn econ_acc_get(&self, b: &str) -> f64 { let bi = self.d.bid(b); self.econ_acc.iter().find(|x| Some(x.0) == bi).map(|x| x.1).unwrap_or(0.0) }
+    pub(crate) fn econ_acc_set(&mut self, b: &str, v: f64) {
         let bi = match self.d.bid(b) { Some(x) => x, None => return };
         if let Some(x) = self.econ_acc.iter_mut().find(|x| x.0 == bi) { x.1 = v; } else { self.econ_acc.push((bi, v)); }
     }

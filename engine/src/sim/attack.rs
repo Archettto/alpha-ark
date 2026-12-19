@@ -48,6 +48,9 @@ pub fn elem_idx(el: &str) -> Option<usize> { ELEMENTS.iter().position(|x| *x == 
 fn clamp01(v: f64) -> f64 { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
 /// mitigate(amount, type, stats, ign)
 pub fn mitigate(amount: f64, typ: &str, s: &Stats, dif: f64, dip: f64, rif: f64, rip: f64, elemental_res: f64) -> f64 {
+    if crate::realfix::on(crate::realfix::FPDAMAGE) {
+        if let Some(hit) = super::fixed::mitigate(amount, typ, s, dif, dip, rif, rip, elemental_res) { return hit; }
+    }
     match typ {
         "phys" => { let eff = crate::jsmath::max(0.0, s.def - dif) * (1.0 - clamp01(dip)); crate::jsmath::max(amount - eff, MIN_DAMAGE_RATIO * amount) }
         "arts" => { let eff = crate::jsmath::max(0.0, s.res - rif) * (1.0 - clamp01(rip)); crate::jsmath::max(amount * (1.0 - crate::jsmath::min(100.0, eff) / 100.0), MIN_DAMAGE_RATIO * amount) }
@@ -460,7 +463,15 @@ impl Battle {
             let f = self.units[target].s().flags;
             if f.has("hitCount") || f.has("hitCountArts") { let t = dmg.borrow().typ.clone(); hp_amount = if f.has("hitCount") || t == "arts" || t == "true" { 1.0 } else { 0.0 }; }
         }
-        let dealt = if self.units[target].boss_pool { self.pool_hp_decrease(credit, target, hp_amount) } else {
+        let dealt = if self.units[target].boss_pool {
+            // Check the final damage as well as the pre-injury estimate. Explicit HP loss
+            // (including noHitLimit) remains a separate path.
+            if is_damage && crate::realfix::on(crate::realfix::HITROUND) {
+                hp_amount = super::boss::integer_hit(hp_amount);
+                if hp_amount >= super::boss::BOSS_HIT_LIMIT { return 0.0; }
+            }
+            self.pool_hp_decrease(credit, target, hp_amount)
+        } else {
             let before = self.units[target].hp;
             self.units[target].hp -= hp_amount;
             if self.units[target].hp <= 0.0 {
