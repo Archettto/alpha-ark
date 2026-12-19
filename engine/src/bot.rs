@@ -317,6 +317,7 @@ impl<'d> Game<'d> {
             for _ in 0..n {
                 let p = match self.piece(su) { Some(p) if p.kind == Kind::Token => p.clone(), _ => break };
                 if matches!(self.find(su), Some(Loc::Board(_)) | None) { break; }
+                if crate::teach::summon_no_sim(d, p.id) { break; }   // 2026-12-18: no battle kit for it as a board piece yet (teach::SUMMON_NO_SIM)
                 let owner = p.owner_uid.and_then(|o| self.piece(o)).map(|o| o.id);
                 let rg = summon_range(d, p.id, owner);
                 let cls = d.econ().token_place_class(p.id);
@@ -441,7 +442,11 @@ fn range_grid_len(d: &Data, c: CId) -> usize { d.econ().chess_range_rec(c).as_re
 
 impl<'d> Game<'d> {
     /// bountyKillChance(m, ps, card): the own board's exposure model against one enemy of the card
-    pub fn bounty_kill_chance(&mut self, card: &Value) -> f64 {
+    pub fn bounty_kill_chance(&mut self, card: &Value) -> f64 { self.kill_chance_impl(card, false) }
+    /// ECON_STAKE (2026-12-18): bounty_kill_chance with tokens on the board left out (the battle-skip settle runs after the
+    /// layout, when placed summons may stand there)
+    pub fn bounty_kill_chance_lax(&mut self, card: &Value) -> f64 { self.kill_chance_impl(card, true) }
+    fn kill_chance_impl(&mut self, card: &Value, _lax: bool) -> f64 {
         let d = self.d;
         let key = match card.get("enemyKey").and_then(|x| x.as_str()) { Some(k) => k.to_string(), None => return 0.5 };
         let e = match d.rec("enemies", &key) { Some(e) => e, None => return 0.5 };
@@ -461,7 +466,9 @@ impl<'d> Game<'d> {
         let tile_time = crate::jsmath::max(0.4, crate::jsmath::min(6.0, 1.0 / (speed * 0.5)));
         let mut units: Vec<(Unit, f64)> = vec![];
         for (k, p) in &self.board.v {
-            if p.kind != Kind::Chess { panic!("bountyKillChance: a token on the board is not modelled"); }
+            // 2026-12-18: a summon standing on the board (SH_SUMMON_PLACE / a layout that fielded it — neither exists in the JS
+            // reference, which never has one here) adds nothing to the estimate, lax or not; before, the strict path stopped the game
+            if p.kind != Kind::Chess { continue; }
             let u = unit_of(d, p.id, *k, p.dir.unwrap_or(Dir::Right), &model);
             let vs = dps_vs(d, p.id, def, res) * airflow_mul(&model, *k, p.dir.unwrap_or(Dir::Right));
             units.push((u, vs));
@@ -475,6 +482,36 @@ impl<'d> Game<'d> {
             exp += t * dps;
         }
         1.0 - crate::jsmath::exp(-exp / (2.0 * hp))
+    }
+}
+
+impl<'d> Game<'d> {
+    /// ECON_STAKE (2026-12-18): the training dummy's tile — the free ground tile (board key) that the most operator damage
+    /// covers (the field model's cover sets, each operator's dps against the dummy's DEF / RES), the leader route's first such tile along the
+    /// route on ties, with that damage (the model's dps sum); None without a ground route
+    pub fn stake_tile(&mut self, def: f64, res: f64) -> Option<(Key, f64)> {
+        let d = self.d;
+        let model = self.field_model();
+        let ground: Vec<&Route> = model.routes.iter().filter(|r| !r.fly && !r.tiles.is_empty()).collect();
+        let route = ground.iter().find(|r| r.dwell == BOSS_DWELL).copied().or_else(|| ground.iter().copied().max_by(|a, b| a.n.partial_cmp(&b.n).unwrap_or(std::cmp::Ordering::Equal)))?;
+        let mut units: Vec<(Unit, f64)> = vec![];
+        for (k, p) in &self.board.v {
+            if p.kind != Kind::Chess { continue; }
+            let u = unit_of(d, p.id, *k, p.dir.unwrap_or(Dir::Right), &model);
+            let vs = dps_vs(d, p.id, def, res) * airflow_mul(&model, *k, p.dir.unwrap_or(Dir::Right));
+            units.push((u, vs));
+        }
+        let score = |k: Key| -> f64 { units.iter().filter(|(u, _)| u.ground && u.cover.contains(&k)).map(|(_, v)| *v).sum() };
+        // the candidates: every ground route's tiles and every tile an operator covers, without the tiles a piece stands on and
+        // the ranged (high-ground) deploy tiles; the best one, ties to the leader route's first such tile
+        let ranged: Vec<Key> = self.deploy_map_now().iter().filter(|x| !x.1).map(|x| x.0).collect();
+        let free = |k: &Key| in_rect(k.0, k.1) && !self.board.v.iter().any(|x| x.0 == *k) && !ranged.contains(k);
+        let mut cands: Vec<Key> = route.tiles.clone();
+        for r in &ground { cands.extend(r.tiles.iter().copied()); }
+        let mut cov: Vec<Key> = units.iter().flat_map(|(u, _)| u.cover.iter().copied()).collect(); cov.sort(); cov.dedup(); cands.extend(cov);
+        let mut best = (route.tiles[0], -1.0f64);
+        for k in cands { if !free(&k) { continue; } let s = score(k); if s > best.1 + 1e-9 { best = (k, s); } }
+        Some(best)
     }
 }
 

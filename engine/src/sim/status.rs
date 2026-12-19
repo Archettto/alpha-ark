@@ -19,6 +19,7 @@ pub struct StatusTpl { pub flags: Option<Flags>, pub mods: Option<fn(Option<f64>
 fn clamp01(v: f64) -> f64 { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
 fn m1(k: &str, v: f64) -> Option<Mods> { Some(vec![(k.to_string(), v)]) }
 pub fn status_tpl(key: &str) -> Option<StatusTpl> {
+    let extra = |name| crate::realfix::on(crate::realfix::STATUSIMMUNE).then_some(name);
     let t = |flags: &[&str], immune: Option<&'static str>| StatusTpl { flags: if flags.is_empty() { None } else { Some(Flags::of(flags)) }, mods: None, fixed_mods: None, valued: None, immune, enemy_only_mods: false, palsy: false, attract: false };
     Some(match key {
         "stun" => t(&["stun", "noBlock"], Some("stun")),
@@ -35,13 +36,13 @@ pub fn status_tpl(key: &str) -> Option<StatusTpl> {
         "silence" => t(&["silence"], Some("silence")),
         "fear" => t(&["fear", "unblockable"], Some("feared")),
         "tremble" => t(&["tremble"], Some("feared")),
-        "disarm" => t(&["disarm"], None),
+        "disarm" => t(&["disarm"], extra("disarmedcombat")),
         "stealth" => t(&["stealth"], None),
         "camou" => t(&["camou"], None),
         "reveal" => t(&["reveal"], None),
         "invulnerable" => t(&["invulnerable"], None),
         "levitate" => t(&["levitate", "stun", "unblockable", "noDisplace"], Some("levitate")),
-        "groundbind" => StatusTpl { fixed_mods: m1("moveMul", 0.0), ..t(&["groundbind", "noMove"], None) },
+        "groundbind" => StatusTpl { fixed_mods: m1("moveMul", 0.0), ..t(&["groundbind", "noMove"], extra("groundbound")) },
         "palsy" => StatusTpl { palsy: true, ..t(&[], Some("palsy")) },
         "taunt" => StatusTpl { mods: Some(|v| m1("taunt", v.unwrap_or(1.0))), ..t(&[], None) },
         "weaken" => StatusTpl { mods: Some(|v| m1("atkMul", 1.0 - clamp01(v.unwrap_or(0.3)))), valued: Some(0.3), ..t(&[], None) },
@@ -49,7 +50,7 @@ pub fn status_tpl(key: &str) -> Option<StatusTpl> {
         "defDown" => StatusTpl { mods: Some(|v| m1("defMul", 1.0 - clamp01(v.unwrap_or(0.3)))), valued: Some(0.3), ..t(&[], None) },
         "resDown" => StatusTpl { mods: Some(|v| m1("resFlat", -v.unwrap_or(20.0))), valued: Some(20.0), ..t(&[], None) },
         "unblockable" => t(&["unblockable"], None),
-        "attract" => StatusTpl { attract: true, ..t(&["attract", "unblockable"], None) },
+        "attract" => StatusTpl { attract: true, ..t(&["attract", "unblockable"], extra("attract")) },
         // 抵抗: valued (strongest wins), no mods; the buff loses one 麻痹 stack every RESIST_PALSY_DECAY s (valued_buff)
         "resist" => StatusTpl { mods: Some(|_v| None), valued: Some(RESIST_DEFAULT), ..t(&[], None) },
         "burnBurst" | "neuralBurst" | "necrosisBurst" | "apoptosisBurst" | "erosionBurst" | "rampageBurst" => t(&["burstLock"], None),
@@ -200,6 +201,9 @@ impl Battle {
         let mut value = opts.value;
         if !(duration > 0.0) { return false; }
         if !opts.force { if let Some(im) = tpl.immune { if self.units[target].def.immune_has(im) { return false; } } }
+        if !opts.force && self.units[target].side == Side::Enemy
+            && matches!(key, "stun" | "freeze" | "levitate" | "fear" | "sleep")
+            && self.units[target].find_buff(super::content::DIGEST).is_some() { return false; }
         if key == "levitate" { let fl = self.units[target].s().flags; if (self.units[target].motion == "FLY" && !fl.has("groundbind")) || fl.has("levitate") { return false; } }
         if self.has_hook("beforeStatus") {
             let mut c = Ctx { source: opts.source, target: Some(target), status: Some(key.into()), duration, value: value.map(|v| v.into()).unwrap_or(Value::Null), ..Default::default() };

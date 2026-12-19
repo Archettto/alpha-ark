@@ -6,6 +6,11 @@
 //!   mode a: the "plans" list (the battle search's candidates: built-in + greedy + K samples, legal, deduplicated) against
 //!           ref's `a` — the same list, and the same set
 //! The environment of the run that recorded the requests (ECON_VERSION) must be set: the bundle is checked against it.
+//!
+//! sh_gen <bundle> <requests.jsonl> --debug <out.jsonl> [--step k] [--lpz 1] [--n N]: per request the generator inputs and the
+//! raw logits of one decoding step — the first k fielded operators on their built-in tiles first (export_gen_rs.py ref
+//! --feats --step k; export_gen_rs.py cmp compares the two) — and with the layer-potential input lpv / lpk and the step's lp
+//! features (lp_test.py steps); --lpz 1 adds the lp linears' contributions.
 use serde_json::{json, Value};
 use std::io::Write;
 
@@ -25,7 +30,9 @@ fn main() {
         // one JSON line per request of <requests.jsonl>: inputs and first-step logits (export_gen_rs.py ref --feats)
         let mut f = std::io::BufWriter::new(std::fs::File::create(p).unwrap());
         let n: usize = opt("--n").and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
-        for l in std::fs::read_to_string(pos[1]).unwrap().lines().take(n) { let r: Value = serde_json::from_str(l).unwrap(); writeln!(f, "{}", g.debug_step0(&r["state"])).unwrap(); }
+        let k: usize = opt("--step").and_then(|s| s.parse().ok()).unwrap_or(0);
+        let lpz = opt("--lpz").map(|s| s == "1").unwrap_or(false);
+        for l in std::fs::read_to_string(pos[1]).unwrap().lines().filter(|l| !l.trim().is_empty()).take(n) { let r: Value = serde_json::from_str(l).unwrap(); writeln!(f, "{}", g.debug_step(&r["state"], k, lpz)).unwrap(); }
         return;
     }
     let mut reqs: Vec<Value> = std::fs::read_to_string(pos[1]).unwrap().lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -34,7 +41,7 @@ fn main() {
     let modes = opt("--modes").unwrap_or_else(|| "b".into());
     let k: usize = opt("--K").and_then(|s| s.parse().ok()).unwrap_or(16);
     let threads: usize = opt("--threads").and_then(|s| s.parse().ok()).unwrap_or(1);
-    eprintln!("sh_gen: {} ({}), {} requests, modes {}, K {}, {} threads, isa {}, terrain input {}", g.path, g.version, reqs.len(), modes, k, threads, g.isa_name(), g.has_terrain());
+    eprintln!("sh_gen: {} ({}), {} requests, modes {}, K {}, {} threads, isa {}, terrain input {}, layer-potential input {}", g.path, g.version, reqs.len(), modes, k, threads, g.isa_name(), g.has_terrain(), g.has_lp());
     let n = reqs.len();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let out: Vec<std::sync::Mutex<Option<(Value, f64, Value, f64)>>> = (0..n).map(|_| std::sync::Mutex::new(None)).collect();

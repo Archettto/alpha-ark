@@ -4,6 +4,8 @@ pub mod devices;
 pub mod salt_cannon;
 pub mod enemies;
 pub mod ekits;
+mod encounters;
+pub(crate) use encounters::DIGEST;
 pub mod tokens;
 pub mod bonds;
 pub mod misc;

@@ -262,13 +262,13 @@ impl Battle {
             "CUSTOM_RANGE" => {
                 if sk(self, u).trigger_grid.is_none() { return self.skill_default_condition(u, None); }
                 let keys = self.skill_trigger_keys(u);
-                !self.enemies_in_keys(&keys, Some(u), Some(super::queries::TargetRule { can_hit_fly: true, ..Default::default() })).is_empty()
+                !self.enemies_in_keys(&keys, Some(u), Some(super::queries::TargetRule { can_hit_fly: true, ..Default::default() })).is_empty() || self.skill_ally_target_in(u, &keys)
             }
             "SKILL_RANGE" => {
                 if sk(self, u).trigger_allies { return self.skill_ally_trigger_satisfied(u); }
                 if sk(self, u).trigger_grid.is_none() { return self.skill_default_condition(u, None); }
                 let keys = self.skill_trigger_keys(u);
-                self.any_enemy_in_keys(&keys, u)
+                self.any_enemy_in_keys(&keys, u) || self.skill_ally_target_in(u, &keys)
             }
             "GDGLOW_SKILL_2" => {
                 if sk(self, u).heal_skill {
@@ -278,9 +278,30 @@ impl Battle {
                 }
                 let es = self.enemies.clone();
                 es.into_iter().any(|e| self.can_target_enemy(Some(u), e, Some(super::queries::TargetRule { can_hit_fly: true, ..Default::default() })))
+                    || (self.mem_bits & 1 != 0 && { let all: Vec<i32> = (0..(super::ROWS * COLS)).collect(); self.skill_ally_target_in(u, &all) })
             }
             o => todo!("tick trigger rule {}", o),
         }
+    }
+    /// skills.js allyTargetsOk: does this skill act on a registered ally target, so that one may start it? Never a heal skill.
+    /// SkillSpec `ally_targets` answers for a kit; without it: a skill that acts through the unit's own attacks — a timed one
+    /// that keeps attacking or a cast that is the next attack — on a unit that attacks
+    fn skill_ally_targets_ok(&mut self, u: UId) -> bool {
+        let no_attack = self.units[u].profile.as_ref().map(|p| p.no_attack).unwrap_or(false);
+        let s = sk(self, u);
+        if s.heal_skill || s.no_skill || s.kind == "passive" { return false; }
+        let spec = s.spec.clone();
+        if let Some(v) = spec.as_ref().and_then(|x| x.ally_targets) { return v; }
+        if no_attack { return false; }
+        let at = spec.as_ref().and_then(|x| x.attack.as_ref());
+        if at.and_then(|a| a.no_attack).unwrap_or(false) { return false; }
+        s.is_timed() || at.is_some()
+    }
+    /// skills.js _allyTargetIn(keys): a registered ally target (白铁's 铁钳号·原型机) on `keys` counts like an enemy for the
+    /// automatic start of a skill that acts on it
+    fn skill_ally_target_in(&mut self, u: UId, keys: &[i32]) -> bool {
+        if self.mem_bits & 1 == 0 || !self.skill_ally_targets_ok(u) { return false; }
+        !self.ally_targets_in_keys(keys, u).is_empty()
     }
     /// _defaultCondition(range)
     fn skill_default_condition(&mut self, u: UId, range: Option<Vec<i32>>) -> bool {
@@ -298,6 +319,7 @@ impl Battle {
         let skip = prof.skip_enemy.clone();
         let el = self.enemies_in_keys(&keys, Some(u), Some(prof.rule()));
         if el.into_iter().any(|e| !skip.as_ref().map(|f| f(self, e)).unwrap_or(false)) { return true; }
+        if self.skill_ally_target_in(u, &keys) { return true; }
         if prof.fortress { todo!("fortress default condition"); }
         if !self.units[u].blocking.is_empty() && self.blocked_targets(u, Some(prof.rule())).into_iter().any(|e| !skip.as_ref().map(|f| f(self, e)).unwrap_or(false)) { return true; }
         !sk(self, u).trigger_ranges.is_empty() && self.skill_extra_trigger_satisfied(u, true)
@@ -328,7 +350,7 @@ impl Battle {
                 if keys.is_empty() { continue; }
                 if !self.enemies_in_keys(&keys, Some(u), Some(prof)).is_empty() { return true; }
                 // _allyTargetIn(keys): a registered ally target (Battle.setAllyTarget) on those tiles
-                if (self.mem_bits & 1 != 0) { todo!("_allyTargetIn (setAllyTarget)"); }
+                if self.skill_ally_target_in(u, &keys) { return true; }
             }
         }
         false

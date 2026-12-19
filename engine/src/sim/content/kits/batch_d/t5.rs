@@ -380,8 +380,6 @@ fn straight_run(b: &mut Battle, r: i32, c: i32) -> f64 {
     };
     m.get(&(r * COLS + c)).copied().unwrap_or(0.0)
 }
-/// battle.allyTargetsInKeys / allyTargetsInRadius: the registered ally targets (白铁's 铁钳号) — none are ever registered here
-fn no_ally_targets(b: &Battle) { if (b.mem_bits & 1 != 0) { todo!("ally targets (setAllyTarget)"); } }
 
 #[derive(Clone)]
 struct Zone { x: f64, y: f64, vx: f64, vy: f64, t: f64, acc: f64, dur: f64, key: String }
@@ -411,11 +409,11 @@ pub fn thorn2(b: &mut Battle, u: UId) -> Kit {
             let rule = bt.units[unit].profile.as_ref().map(|p| p.rule());
             let mut list = bt.enemies_in_keys(&keys, Some(unit), rule);
             bt.sort_enemy_targets(unit, &mut list, None);
-            let pick = list.iter().copied().find(|&e| !bt.units[e].is_flying()).or(list.first().copied());
+            // (白铁's 铁钳号·原型机, a registered ally target, when no enemy is in her range)
+            let pick = list.iter().copied().find(|&e| !bt.units[e].is_flying()).or(list.first().copied()).or_else(|| bt.ally_targets_in_keys(&keys, unit).first().copied());
             let (tx, ty) = match pick {
                 Some(e) => (bt.units[e].x, bt.units[e].y),
                 None => {
-                    no_ally_targets(bt);
                     let mut best: Option<(i32, f64, f64)> = None;
                     for &k in keys.iter() {
                         let (r, cc) = ((k as f64 / COLS as f64).floor() as i32, k % COLS);
@@ -489,7 +487,11 @@ pub fn thorn2(b: &mut Battle, u: UId) -> Kit {
                             let atk = b2.units[unit].s().atk;
                             b2.deal_damage(Some(unit), e, DmgOpts { amount: atk * atk_scale, typ: "arts".into(), is_skill: true, tags: vec!["skill".into(), "alchemy".into()], ..Default::default() });
                         }
-                        no_ally_targets(b2);
+                        // (白铁's 铁钳号 too, like a ground enemy — its kit cancels the hit)
+                        for a in b2.ally_targets_in_radius(z.x, z.y, r, unit) {
+                            let atk = b2.units[unit].s().atk;
+                            b2.deal_damage(Some(unit), a, DmgOpts { amount: atk * atk_scale, typ: "arts".into(), is_skill: true, tags: vec!["skill".into(), "alchemy".into()], ..Default::default() });
+                        }
                         let regen = b2.units[unit].s().atk * regen_ratio;
                         if regen > 0.0 {
                             for a in b2.allies_in_radius(z.x, z.y, r, None, false) {

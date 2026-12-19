@@ -2,6 +2,7 @@
 //! and enemy AI (routes: compileRoute / planLeg / advanceRoute / remainingDistance; updateEnemy; enemyAttack) +
 //! simdata.js normalizeRoute.
 use super::attack::DmgOpts;
+use super::fixed;
 use super::hooks::Ctx;
 use super::professions::Profile;
 use super::unit::*;
@@ -115,7 +116,7 @@ fn plan_leg(b: &mut Battle, e: UId, leg: &Leg) {
         pts = p;
     }
     let mut suf = vec![0.0; pts.len()];
-    for i in (0..pts.len().saturating_sub(1)).rev() { suf[i] = suf[i + 1] + hypot(pts[i + 1].0 - pts[i].0, pts[i + 1].1 - pts[i].1); }
+    for i in (0..pts.len().saturating_sub(1)).rev() { suf[i] = suf[i + 1] + fixed::length(pts[i + 1].0 - pts[i].0, pts[i + 1].1 - pts[i].1); }
     let ver = b.grid.version as i64;
     let rs = &mut b.units[e].route;
     rs.pts = Some(pts); rs.pt_idx = 0; rs.version = ver; rs.suffix = suf;
@@ -134,7 +135,7 @@ fn tail_length(b: &mut Battle, e: UId, idx: usize) -> f64 {
             let mut len = 0.0;
             if l.t == "move" {
                 let (sr, sc) = starts[i];
-                len = hypot(l.r - sr, l.c - sc);
+                len = fixed::length(l.r - sr, l.c - sc);
                 if !fly && crate::grid::Grid::in_bounds(sr as i32, sc as i32) {
                     let k = sr as i32 * COLS + sc as i32;
                     let fl = match leg_field(b, l.r, l.c, k) { Some(f) => b.grid.field_length(&f, k), None => f64::INFINITY };
@@ -154,8 +155,8 @@ pub fn remaining_distance(b: &mut Battle, e: UId) -> f64 {
     let u = &b.units[e];
     if let Some(leg) = u.route.legs.get(li) {
         if leg.t == "move" {
-            match &u.route.pts { Some(p) if u.route.pt_idx < p.len() => { let q = p[u.route.pt_idx]; d += hypot(q.0 - u.x, q.1 - u.y) + u.route.suffix[u.route.pt_idx]; }
-                _ => { d += hypot(leg.c - u.x, leg.r - u.y); } }
+            match &u.route.pts { Some(p) if u.route.pt_idx < p.len() => { let q = p[u.route.pt_idx]; d += fixed::length(q.0 - u.x, q.1 - u.y) + u.route.suffix[u.route.pt_idx]; }
+                _ => { d += fixed::length(leg.c - u.x, leg.r - u.y); } }
         }
     }
     d
@@ -304,7 +305,18 @@ pub fn acquire_targets(b: &mut Battle, u: UId, prof: &Profile) -> Vec<UId> {
     }
     // canTargetEnemy(u, e, prof): the profile's own exclusion skipEnemy(e) (矩 / 嵯峨 kit trait) on every candidate
     if let Some(f) = prof.skip_enemy.clone() { cands = cands.into_iter().filter(|&e| !f(b, e)).collect(); }
-    if (b.mem_bits & 1 != 0) { todo!("ally targets (setAllyTarget)"); }
+    // an ally target (Battle.setAllyTarget: 白铁's 铁钳号·原型机, an enemy-camp summon with 嘲讽等级 −2) after every enemy
+    if b.mem_bits & 1 != 0 {
+        let extra = { let k = b.units[u].range_keys.clone(); b.ally_targets_in_keys(&k, u) };
+        if !extra.is_empty() {
+            if prof.all_in_range { cands.extend(extra); return cands; }
+            b.sort_enemy_targets(u, &mut cands, prof.priority.as_deref());
+            cands.extend(extra);
+            let n = target_count(b, u, prof);
+            if n < cands.len() { cands.truncate(n); }
+            return cands;
+        }
+    }
     if cands.is_empty() { return cands; }
     if prof.all_in_range { return cands; }
     let n = target_count(b, u, prof);
@@ -347,7 +359,7 @@ pub fn perform_attack(b: &mut Battle, u: UId, prof: &Profile, mut targets: Vec<U
         let info = HitInfo { is_skill, index: i, attack_id, fortress_melee: prof.fortress_melee, energy: if i == 0 { energy } else { 0.0 } };
         // foe = t.side === 'enemy' || b.isAllyTarget(t); an ally that is no registered ally target (暴躁铁皮 S1's swing) is hit
         // at once (resolveHit), never by a projectile
-        let foe = b.units[t].side == Side::Enemy || ((b.mem_bits & 1 != 0) && todo!("isAllyTarget"));
+        let foe = b.units[t].side == Side::Enemy || b.is_ally_target(t);
         if ranged && foe && prof.projectile == "boomerang" { throw_boomerang(b, u, std::rc::Rc::new(prof.clone()), t, info); }
         else if ranged && foe {
             let speed = super::projectiles::speed_of(&prof.projectile);
@@ -594,7 +606,7 @@ fn advance_route(b: &mut Battle, e: UId, dt: f64, mut standing: bool) {
         if b.units[e].route.pts.is_none() || b.units[e].route.version != ver { plan_leg(b, e, &leg); }
         let speed = b.units[e].s().move_speed * MOVE_SCALE;
         if speed <= 0.0 { b.units[e].moving = false; return; }
-        let mut dist = speed * budget;
+        let mut dist = fixed::distance(speed, budget);
         b.units[e].moving = true;
         let mut steps = 64;
         while dist > 1e-9 && steps > 0 {
@@ -606,12 +618,12 @@ fn advance_route(b: &mut Battle, e: UId, dt: f64, mut standing: bool) {
             let p = b.units[e].route.pts.as_ref().unwrap()[pi];
             let (ex, ey) = (b.units[e].x, b.units[e].y);
             let (dx, dy) = (p.0 - ex, p.1 - ey);
-            let d = hypot(dx, dy);
+            let d = fixed::length(dx, dy);
             if d <= dist { b.units[e].x = p.0; b.units[e].y = p.1; dist -= d; b.units[e].route.pt_idx += 1; }
-            else { b.units[e].x = ex + (dx / d) * dist; b.units[e].y = ey + (dy / d) * dist; dist = 0.0; }
+            else { b.units[e].x = fixed::offset(ex, dx, d, dist); b.units[e].y = fixed::offset(ey, dy, d, dist); dist = 0.0; }
             if b.check_block(e) { return; }
         }
-        budget = dist / speed;
+        budget = fixed::time_left(dist, speed);
         let done = b.units[e].route.pts.as_ref().map(|p| b.units[e].route.pt_idx >= p.len()).unwrap_or(false);
         if done {
             if leg.fin { if !portal_pickup(b, e) { b.leak(e); return; } }
@@ -799,12 +811,12 @@ fn move_attracted(b: &mut Battle, e: UId, dt: f64) {
     }
     let pts: Vec<(f64, f64)> = a["pts"].as_array().unwrap().iter().map(|p| (p[0].as_f64().unwrap(), p[1].as_f64().unwrap())).collect();
     let mut i = a["i"].as_u64().unwrap_or(0) as usize;
-    let mut dist = b.units[e].s().move_speed * MOVE_SCALE * dt;
+    let mut dist = fixed::distance(b.units[e].s().move_speed * MOVE_SCALE, dt);
     let mut moved = false;
     while dist > 1e-9 && i < pts.len() {
         let p = pts[i];
-        let (dx, dy) = (p.0 - b.units[e].x, p.1 - b.units[e].y); let d = hypot(dx, dy);
-        if d <= dist { b.units[e].x = p.0; b.units[e].y = p.1; dist -= d; i += 1; } else { b.units[e].x += (dx / d) * dist; b.units[e].y += (dy / d) * dist; dist = 0.0; }
+        let (dx, dy) = (p.0 - b.units[e].x, p.1 - b.units[e].y); let d = fixed::length(dx, dy);
+        if d <= dist { b.units[e].x = p.0; b.units[e].y = p.1; dist -= d; i += 1; } else { b.units[e].x = fixed::offset(b.units[e].x, dx, d, dist); b.units[e].y = fixed::offset(b.units[e].y, dy, d, dist); dist = 0.0; }
         moved = true;
     }
     a["i"] = serde_json::json!(i); a["px"] = serde_json::json!(b.units[e].x); a["py"] = serde_json::json!(b.units[e].y);

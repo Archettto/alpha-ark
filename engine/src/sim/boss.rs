@@ -4,14 +4,23 @@
 //! leaderHitCancelled (限伤) and the pool branch of applyHpDecrease, attack/helpers.js hasHp.
 use super::{Battle, UId};
 use crate::jsmath;
+use super::ledger::{BossLedger, LedgerError};
 
 /// shared/constants.js BOSS_HIT_LIMIT (限伤: a single hit of ≥ this much on a leader is cancelled)
 pub const BOSS_HIT_LIMIT: f64 = 300000.0;
 /// sim/constants.js BOSS_POOL_MIN_HP (a hit that would leave less takes the rest)
 pub const BOSS_POOL_MIN_HP: f64 = 1.0;
 
+/// Only positive finite hits are eligible for the offline leader ledger.
+/// The conversion to f32 precedes the ceiling, including at the hit limit.
+pub(super) fn integer_hit(amount: f64) -> f64 {
+    if !amount.is_finite() || amount <= 0.0 { return 0.0; }
+    (amount as f32).ceil() as f64
+}
+
 #[derive(Clone, Debug)]
 pub enum BossPool {
+    Sequenced { ledger: Box<BossLedger>, offline: bool },
     /// CreditPool { acked, cum } over SharedBossPool { maxHp, hp } — one field, so the shared hp is this battle's own
     Credit { max_hp: f64, hp: f64, acked: f64, cum: f64 },
     /// LocalBossPool { maxHp, serverHp, cum, acked }
@@ -22,7 +31,20 @@ pub enum BossPool {
 
 impl BossPool {
     /// `new CreditPool(new SharedBossPool(maxHp))` with the pool at `hp` (a pool another field already hit)
-    pub fn credit(max_hp: f64, hp: f64) -> BossPool { BossPool::Credit { max_hp: jsmath::max(1.0, max_hp), hp, acked: 0.0, cum: 0.0 } }
+    pub fn credit(max_hp: f64, hp: f64) -> BossPool {
+        let max_hp = jsmath::max(1.0, max_hp);
+        if crate::realfix::on(crate::realfix::BOSSACK) && max_hp.is_finite() && (0.0..=max_hp).contains(&hp) {
+            return BossPool::Sequenced { ledger: Box::new(BossLedger::new(max_hp, hp)), offline: true };
+        }
+        BossPool::Credit { max_hp, hp, acked: 0.0, cum: 0.0 }
+    }
+    /// External replay. Only the host may advance the sequence and acknowledge hits.
+    pub fn sequenced(max_hp: f64, hp: f64) -> Self {
+        Self::Sequenced { ledger: Box::new(BossLedger::new(max_hp, hp)), offline: false }
+    }
+    pub(super) fn close_frame(&mut self) {
+        if let Self::Sequenced { ledger, offline: true } = self { ledger.close_offline_group(); }
+    }
     /// `new LocalBossPool(maxHp, hp)`
     pub fn local(max_hp: f64, hp: Option<f64>) -> BossPool {
         let m = if max_hp.is_finite() && max_hp != 0.0 { jsmath::max(1.0, max_hp) } else { 1.0 };
@@ -31,9 +53,14 @@ impl BossPool {
     }
     /// `new SharedBossPool(maxHp)`
     pub fn shared(max_hp: f64) -> BossPool { let m = jsmath::max(1.0, max_hp); BossPool::Shared { max_hp: m, hp: m } }
-    pub fn max_hp(&self) -> f64 { match self { BossPool::Credit { max_hp, .. } | BossPool::Local { max_hp, .. } | BossPool::Shared { max_hp, .. } => *max_hp } }
+    pub fn max_hp(&self) -> f64 { match self { BossPool::Sequenced { ledger, .. } => ledger.max_hp(), BossPool::Credit { max_hp, .. } | BossPool::Local { max_hp, .. } | BossPool::Shared { max_hp, .. } => *max_hp } }
     pub fn hp(&self) -> f64 {
         match self {
+            BossPool::Sequenced { ledger, offline } => {
+                // Keep an externally driven leader alive until a confirmed kill.
+                if !offline && ledger.confirmed_hp() > 0. { ledger.projected_hp().max(BOSS_POOL_MIN_HP) }
+                else { ledger.projected_hp() }
+            }
             BossPool::Credit { hp, .. } | BossPool::Shared { hp, .. } => *hp,
             BossPool::Local { server_hp, cum, acked, .. } => { let h = server_hp - jsmath::max(0.0, cum - acked); if h < BOSS_POOL_MIN_HP { 0.0 } else { h } }
         }
@@ -42,6 +69,12 @@ impl BossPool {
     pub fn damage(&mut self, amount: f64) -> f64 {
         if !amount.is_finite() || amount <= 0.0 { return 0.0; }
         match self {
+            BossPool::Sequenced { ledger, offline } => {
+                let before = ledger.projected_hp();
+                if ledger.record(amount).is_err() { return 0.; }
+                let floor = if !*offline && ledger.confirmed_hp() > 0. { BOSS_POOL_MIN_HP } else { 0. };
+                before.max(floor) - ledger.projected_hp().max(floor)
+            }
             BossPool::Credit { hp, acked, cum, .. } => {
                 let before = *cum;
                 *cum += amount;
@@ -71,6 +104,15 @@ impl BossPool {
 }
 
 impl Battle {
+    /// Pass an empty ID list and no snapshot to advance without a reply.
+    pub fn update_boss_seq(&mut self, seq: u64, ids: &[u64], snapshot: Option<f64>) -> Result<f64, LedgerError> {
+        let Some(BossPool::Sequenced { ledger, offline: false }) = &mut self.shared_boss else {
+            return Err(LedgerError::WrongPool);
+        };
+        let hp = ledger.confirm(seq, ids, snapshot)?;
+        self.boss_sync();
+        Ok(hp)
+    }
     fn pool_hp(&self) -> f64 { self.shared_boss.as_ref().map(|p| p.hp()).unwrap_or(0.0) }
     /// helpers.js hasHp(u)
     pub fn has_hp(&self, u: UId) -> bool { let x = &self.units[u]; x.alive && if x.boss_pool { self.pool_hp() > 0.0 } else { x.hp > 0.0 } }
@@ -98,7 +140,8 @@ impl Battle {
     /// health.js leaderHitCancelled(battle, target, amount) (the 'hitCap' fx is display only)
     pub fn leader_hit_cancelled(&self, target: UId, amount: f64) -> bool {
         if !(BOSS_HIT_LIMIT > 0.0) || !self.units[target].is_boss || (self.kind != "boss" && self.kind != "hidden") { return false; }
-        amount.ceil() >= BOSS_HIT_LIMIT
+        let hit = if crate::realfix::on(crate::realfix::HITROUND) { integer_hit(amount) } else { amount.ceil() };
+        hit >= BOSS_HIT_LIMIT
     }
     /// the pool branch of applyHpDecrease: the pool's real drop (`dealt`), credited to the hitting player's bossDamage
     pub fn pool_hp_decrease(&mut self, credit: Option<UId>, target: UId, hp_amount: f64) -> f64 {

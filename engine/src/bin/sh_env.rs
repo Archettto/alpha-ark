@@ -117,6 +117,11 @@ struct Row { json: String, ok: bool, r: f64, dmg: f64, surv: f64, real: Option<s
 fn diy_json(v: &serde_json::Value) -> String { v.to_string() }
 
 /// env_full's games[] entry (key order and number formatting of JSON.stringify)
+/// 联合模拟 with ECON_COOP_POOL: whether this seat played a pool net (real.coop.net "pool:<i>"), as game_json's "frozen"
+fn seat_frozen(o: &GameOut) -> bool {
+    o.real.as_deref().and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
+        .and_then(|v| v.get("coop").and_then(|c| c.get("net")).and_then(|x| x.as_str()).map(|s| s.starts_with("pool:"))).unwrap_or(false)
+}
 fn game_json(o: &GameOut, start: usize, kstart: usize, n: usize, k: usize) -> Row {
     let scores = &o.scores;
     let late_pen = scores.iter().filter(|s| s.0 >= 8 && s.0 <= 13).fold(0.0, |a, s| a + s.4);
@@ -159,6 +164,24 @@ fn main() {
         let threads = args.get(1).and_then(|v| v.parse().ok()).or_else(|| envn("SH_SERVE_THREADS")).unwrap_or(1.max(cpus.saturating_sub(4)));
         let cap = args.get(2).and_then(|v| v.parse().ok()).or_else(|| envn("SH_SERVE_CAP")).unwrap_or(4000);
         stronghold_rs::serve::serve(threads, cap);
+        return;
+    }
+    // sh_env theory <states.jsonl> <out.jsonl> [cap=60]: the engine's theoretical optimum (src/theory.rs, ECON_STAKE_TAB) on
+    // {"state": …} lines, for the parity test against training/train/gen/stake_tab.py ref
+    if args.first().map(|s| s == "theory").unwrap_or(false) {
+        if args.len() < 3 { eprintln!("usage: sh_env theory <states.jsonl> <out.jsonl> [cap=60] (ECON_STAKE_TAB=<stake_tab.py export>)"); std::process::exit(2); }
+        let tab = stronghold_rs::theory::tab().unwrap_or_else(|| { eprintln!("sh_env theory: set ECON_STAKE_TAB"); std::process::exit(2) });
+        let cap: f64 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(60.0);
+        use std::io::{BufRead, Write};
+        let fi = std::io::BufReader::new(std::fs::File::open(&args[1]).expect("states"));
+        let mut fo = std::io::BufWriter::new(std::fs::File::create(&args[2]).expect("out"));
+        let t0 = std::time::Instant::now(); let mut n = 0;
+        for line in fi.lines() {
+            let v: serde_json::Value = serde_json::from_str(&line.expect("line")).expect("json");
+            let o = match stronghold_rs::theory::opt_state(tab, &v["state"], cap) { Ok(o) => o.json(), Err(e) => serde_json::json!({ "err": e }) };
+            writeln!(fo, "{}", o).unwrap(); n += 1;
+        }
+        eprintln!("{} states in {:.2} s", n, t0.elapsed().as_secs_f64());
         return;
     }
     // sh_env fachain <out.jsonl> <games> <seed0> <net> [threads] [K] [S] [HS] [greedy]: the Final Assault layout → layers →
@@ -308,12 +331,16 @@ fn main() {
     let mut fds: Vec<std::io::BufWriter<std::fs::File>> = FILES.iter().map(|f| std::io::BufWriter::new(std::fs::File::create(format!("{}/{}", out, f)).unwrap())).collect();
     let tok = stronghold_rs::econ::tokens::on() && !teach;
     let lite = std::env::var("SH_LITE").map(|v| v == "1").unwrap_or(false);
+    // SH_NO_OBS=1: obs.f16 (the flat observation, the largest file after cd.f16) stays empty — the attention trainer reads the tokens
+    // (SH_TOK) instead; an 800-match co-op rollout then fits a RAM disk (~10 GB instead of ~14 GB)
+    let no_obs = std::env::var("SH_NO_OBS").map(|v| v == "1").unwrap_or(false);
     let mut tfds: Vec<std::io::BufWriter<std::fs::File>> = if tok { TOK_FILES.iter().map(|f| std::io::BufWriter::new(std::fs::File::create(format!("{}/{}", out, f)).unwrap())).collect() } else { vec![] };
     let team_out = tok && coop;
     // SH_POOL_FEAT=1 with SH_TOK=1: tp.f16, the pool-copies input per token (crate::econ::tokens pool_feat)
     let pool_out = tok && stronghold_rs::econ::tokens::pool_feat();
     let mut pfd: Option<std::io::BufWriter<std::fs::File>> = if pool_out { Some(std::io::BufWriter::new(std::fs::File::create(format!("{}/tp.f16", out)).unwrap())) } else { None };
     let mut mfds: Vec<std::io::BufWriter<std::fs::File>> = if team_out { TEAM_FILES.iter().map(|f| std::io::BufWriter::new(std::fs::File::create(format!("{}/{}", out, f)).unwrap())).collect() } else { vec![] };
+    let skip_frozen = std::env::var("ECON_COOP_SKIP_FROZEN").map(|v| v == "1").unwrap_or(false);
     let mut t_tot = 0usize;
     let (mut n_tot, mut k_tot, mut d_dim) = (0usize, 0usize, 0usize);
     let mut rows: Vec<Row> = vec![];
@@ -333,14 +360,17 @@ fn main() {
                         for p in &o.pdata { pdata_lines.push(p.to_string()); }
                     }
                     // TEACH: the trajectory drives the decisions but is not written (env_full.mjs `traj.length && !TEACH`)
-                    let (n, k) = if teach { (0, 0) } else { (o.steps.len(), o.steps.iter().map(|s| s.cands.len()).sum()) };
+                    // ECON_COOP_SKIP_FROZEN=1: a seat on a pool net (games[] "frozen", in no band's update) writes no steps (n 0): ~half the
+                    // co-op rollout's size with ECON_COOP_POOL_P 0.5. Its games[] row (reward, real) stays.
+                    let skip = skip_frozen && seat_frozen(&o);
+                    let (n, k) = if teach || skip { (0, 0) } else { (o.steps.len(), o.steps.iter().map(|s| s.cands.len()).sum()) };
                     if n > 0 {
                         d_dim = o.obs_dim;
                         let mut bufs: [Vec<u8>; 13] = Default::default();
                         arrays(&o, &mut bufs);
                         // SH_LITE=1 (evaluations that read games.json and the small arrays only, e.g. the formal test): obs.f16 and
                         // cd.f16, the two big files, stay empty
-                        for ((f, b), name) in fds.iter_mut().zip(bufs.iter()).zip(FILES.iter()) { if lite && (*name == "obs.f16" || *name == "cd.f16") { continue; } f.write_all(b).unwrap(); }
+                        for ((f, b), name) in fds.iter_mut().zip(bufs.iter()).zip(FILES.iter()) { if (lite && (*name == "obs.f16" || *name == "cd.f16")) || (no_obs && *name == "obs.f16") { continue; } f.write_all(b).unwrap(); }
                         if tok {
                             let mut tb: [Vec<u8>; 5] = Default::default();
                             tok_arrays(&o, &mut tb);

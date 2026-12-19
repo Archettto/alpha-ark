@@ -223,6 +223,7 @@ impl Battle {
             if is_boss { entry.insert("boss".into(), json!(true)); }
             entry.insert("spawned".into(), json!(true));
             if un.unite_runtime { entry.insert("uniteRuntime".into(), json!(true)); }
+            if un.unite_token { entry.insert("isToken".into(), json!(true)); }
             self.per_player[pi].leaked.push(entry);
             if counted || is_boss { self.per_player[pi].perfect = false; }
         }

@@ -1,7 +1,7 @@
 //! 自选 近卫 / 重装 kits: op-helage.js (赫拉格 S2), op-demetr.js (贝洛内 S2), op-judge.js (斥罪 S2), op-headb2.js (怒潮凛冬 S2 / S3),
 //! op-irene.js (艾丽妮 S3) — with their talents, traits and modules. The other skills are todo.
 use super::super::{allies_for, enemies_in_grid, give_sp, num, on_hit_by, on_hit_on, rec_bb, select_spec, selected_skill_id, skill_rec, stat_buff, talent_bb, toggle_buff, trait_bb, up};
-use super::{any, bb_of, deal_sourceless, ground, grid_lit, grid_val, hold_protect, no_ally_targets, once, sk_on, talent_at, PROTECT_TICK_HOLD};
+use super::{any, bb_of, deal_sourceless, ground, grid_lit, grid_val, hold_protect, once, sk_on, talent_at};
 use crate::sim::attack::{DamageInfo, DmgOpts, ObserveEvent};
 use crate::sim::content::{Kit, ProfileOv};
 use crate::sim::hooks::{Ctx, Owner, SchedRef};
@@ -54,7 +54,7 @@ pub fn helage(b: &mut Battle, u: UId) -> Kit {
     let install = Rc::new(move |b: &mut Battle, unit: UId| {
         let (dr, below) = (num(t0.get("damage_resistance"), 0.0), num(t0.get("hp_ratio"), 0.0));
         if dr > 0.0 && below > 0.0 {
-            let keep = Rc::new(move |bt: &mut Battle| { if up(bt, unit) && bt.units[unit].hp_ratio() < below { hold_protect(bt, unit, dr, PROTECT_TICK_HOLD, Some(unit)); } });
+            let keep = Rc::new(move |bt: &mut Battle| { if up(bt, unit) && bt.units[unit].hp_ratio() < below { hold_protect(bt, unit, dr, 1.5 * bt.dt, Some(unit)); } });
             { let k = keep.clone(); b.on("tick", Rc::new(move |bt: &mut Battle, _c: &mut Ctx| k(bt)), 0.0, Owner::Unit(unit), false); }
             on_hit_on(b, unit, Rc::new(move |bt: &mut Battle, _c: &mut Ctx| keep(bt)));
         }
@@ -574,7 +574,7 @@ pub fn irene(b: &mut Battle, u: UId) -> Kit {
             st.set(Some((0.0, 0.0)));
             let keys = keys_of(bt, unit, &g);
             let mut v = bt.enemies_in_keys(&keys, Some(unit), Some(ground()));
-            v.extend(no_ally_targets(bt));
+            v.extend(bt.ally_targets_in_keys(&keys, unit));
             for e in v {
                 let amount = bt.units[unit].s().atk * atk_scale;
                 bt.deal_damage(Some(unit), e, DmgOpts { amount, typ: "phys".into(), is_skill: true, tags: vec!["skill".into()], ..Default::default() });
@@ -589,13 +589,13 @@ pub fn irene(b: &mut Battle, u: UId) -> Kit {
                 n += 1.0; st.set(Some((t, n)));
                 let keys = keys_of(bt, unit, &g);
                 let foes = bt.enemies_in_keys(&keys, Some(unit), Some(any()));
-                let cands = if !foes.is_empty() { foes } else { no_ally_targets(bt) };
+                let cands = if !foes.is_empty() { foes } else { bt.ally_targets_in_keys(&keys, unit) };   // (the 铁钳号 when no enemy)
                 if cands.is_empty() { continue; }
                 let ci = bt.rng.pick_idx(cands.len()).unwrap();
                 let cu = cands[ci];
                 let (cx, cy) = (bt.units[cu].x, bt.units[cu].y);
                 let mut list = bt.foes_in_radius(cx, cy, 1.1, true);
-                list.extend(no_ally_targets(bt));
+                list.extend(bt.ally_targets_in_radius(cx, cy, 1.1, unit));
                 for e in list {
                     let amount = bt.units[unit].s().atk * matk;
                     bt.deal_damage(Some(unit), e, DmgOpts { amount, typ: "phys".into(), is_skill: true, is_splash: e != cu, tags: vec!["skill".into()], ..Default::default() });

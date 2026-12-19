@@ -430,6 +430,8 @@ pub fn token_kit(b: &mut Battle, u: UId) -> crate::sim::content::Kit {
                 ..Default::default()
             }
         }
+        // wolfPack (伺夜's 狼群 placed as a board piece): content/kits/vigil.rs, next to the 伺夜 kit's own pack
+        "wolfPack" => super::kits::vigil::wolf_piece_kit(b, u),
         o => todo!("token kit {} ({}) (content/tokens.js)", id, o),
     }
 }

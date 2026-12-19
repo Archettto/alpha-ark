@@ -79,12 +79,37 @@ pub fn ab_of(b: &mut Battle, e: UId) -> Rc<RefCell<EnemyAb>> {
     m.borrow_mut().insert(e, ab.clone());
     ab
 }
+// The remaining time is clamped to zero; the timer is ready once it is below
+// 1 / 100000 s, 42950 raw Q32.32 units.
+pub const TIMER_EPSILON_RAW: i64 = 42_950;
+fn exact_clock() -> bool {
+    crate::realfix::on(crate::realfix::SKILLCLOCK) && crate::realfix::on(crate::realfix::FIXEDSTEP)
+}
+// Only incoming durations pass through FP.op_Implicit(float). Repeating
+// this conversion on the remaining time would accumulate f32 error.
+fn duration(t: f64) -> f64 {
+    if exact_clock() && t.abs() < 2_147_483_648.0 {
+        let scale = super::super::FP_SCALE;
+        (t as f32 as f64 * scale).trunc() / scale
+    } else { t } // preserve one-shot sentinel durations
+}
+fn advance(left: f64, dt: f64) -> f64 {
+    if !exact_clock() { return left - dt; }
+    if left >= 2_147_483_648.0 { return left; }
+    let scale = super::super::FP_SCALE;
+    let raw = (left * scale) as i64;
+    raw.saturating_sub((dt * scale) as i64).max(0) as f64 / scale
+}
+pub(super) fn ready_now(left: f64) -> bool {
+    if exact_clock() { left * super::super::FP_SCALE < TIMER_EPSILON_RAW as f64 } else { left <= 1e-9 }
+}
+
 /// attach(b, e, list)
 pub fn attach(b: &mut Battle, e: UId, list: Vec<Ability>) {
     let ab = ab_of(b, e);
     for a in list {
         let mut a = a;
-        if a.cd.is_some() { let left = a.st.borrow().get("left").and_then(|x| x.as_f64()).unwrap_or(a.icd); a.set("left", left.into()); }
+        if a.cd.is_some() { let left = a.st.borrow().get("left").and_then(|x| x.as_f64()).unwrap_or(a.icd); a.set("left", duration(left).into()); }
         if a.atk && a.own { ab.borrow_mut().own_turn = true; }
         let a = Rc::new(std::mem::take(&mut a));
         ab.borrow_mut().list.push(a.clone());
@@ -200,7 +225,7 @@ pub fn install(b: &mut Battle) {
 fn on_spawn(b: &mut Battle, e: UId) {
     let d = b.units[e].def.enemy_rc();
     let has_kit = d.v.get("hasKit").and_then(|x| x.as_bool()).unwrap_or(false);
-    if !has_kit && !super::ekits::dev_has_kit(&b.units[e].def_id) { return; }
+    if !has_kit && !super::ekits::dev_has_kit(&b.units[e].def_id) && !super::ekits::real_has_kit(&b.units[e].def_id) { return; }
     let key = d.raw.get("effectRef").and_then(|x| x.as_str()).map(|s| s.to_string()).unwrap_or(b.units[e].def_id.clone());
     let ab = ab_of(b, e);
     let list = super::ekits::kit_for(b, e, &key, &ab);
@@ -225,8 +250,8 @@ fn on_tick(b: &mut Battle, dt: f64) {
                 }
             }
             if a.fire.is_some() && a.cd.is_some() {
-                let left = a.getn("left") - dt; a.set("left", left.into());
-                if !a.atk && left <= 1e-9 && super::ekits::can_cast(b, e, a.sil) && match a.cond.clone() { None => true, Some(f) => f(b, e, a) } { cast_now(b, e, a); }
+                let left = advance(a.getn("left"), dt); a.set("left", left.into());
+                if !a.atk && ready_now(left) && super::ekits::can_cast(b, e, a.sil) && match a.cond.clone() { None => true, Some(f) => f(b, e, a) } { cast_now(b, e, a); }
             }
         }
         let own = ab.borrow().own_turn;
@@ -244,9 +269,14 @@ pub use super::ekits::kit_for;
 /// enemies.js castNow(b, e, a): the cooldown restarts (from the end of its clip), then it fires
 fn cast_now(b: &mut Battle, e: UId, a: &Rc<Ability>) {
     let cd = a.cd.unwrap_or(0.0);
-    a.set("left", crate::jsmath::max(crate::sim::TICK, cd + if a.clip > 0.0 { a.clip } else { 0.0 }).into());
+    a.set("left", crate::jsmath::max(b.dt, duration(cd) + if a.clip > 0.0 { duration(a.clip) } else { 0.0 }).into());
     let n = a.getn("casts") + 1.0; a.set("casts", n.into());
     let f = a.fire.clone().unwrap();
+    if b.has_hook("enemyCast") {
+        let slot = ab_of_opt(b, e).and_then(|ab| ab.borrow().list.iter().position(|x| Rc::ptr_eq(x, a)));
+        let mut c = Ctx { enemy: Some(e), amount: n, value: slot.into(), is_skill: true, ..Default::default() };
+        b.emit("enemyCast", &mut c);
+    }
     b.safe("enemies:cast", |bt| f(bt, e, a));
 }
 /// enemies.js attackTurnSkill(b, e, ownOnly): cast the ready attack-class skill of the highest priority (ties at random)
@@ -255,7 +285,7 @@ pub fn attack_turn_skill(b: &mut Battle, e: UId, own_only: bool) -> Option<Rc<Ab
     let list = ab.borrow().list.clone();
     let mut ready: Vec<Rc<Ability>> = vec![]; let mut top = f64::NEG_INFINITY;
     for a in list {
-        if !a.atk || a.fire.is_none() || a.cd.is_none() || a.getn("left") > 1e-9 || (own_only && !a.own) { continue; }
+        if !a.atk || a.fire.is_none() || a.cd.is_none() || !ready_now(a.getn("left")) || (own_only && !a.own) { continue; }
         if !super::ekits::can_cast(b, e, a.sil) { continue; }
         if let Some(f) = a.cond.clone() { if !f(b, e, &a) { continue; } }
         if a.pr > top { top = a.pr; ready = vec![a]; } else if a.pr == top { ready.push(a); }
