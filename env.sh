@@ -11,7 +11,7 @@ export ECON_REAL_RW=1 ECON_COMP=0 ECON_REAL_TB_MODE=linear ECON_REAL_TB_FA=0.5 E
 export ECON_DIY=1 ECON_DIY_POOL=$SH_ROOT/data/pool/diy_pool.json SH_DIY=$SH_ROOT/engine/diy_v3_1_1.json ECON_MORPHFEAT=1 ECON_LINEUP14=1
 export SH_TABLES=$SH_ROOT/engine/tables_v3_1_1.json SH_LOADOUT=$SH_ROOT/data/loadout_v3_1_1.json
 export ECON_POTENTIAL=1 ECON_CULTIVATE="6=3,*=0" SH_SIMDATA=$SH_ROOT/data/simdata_v3_1_1_diy_p1.json
-export ECON_GEN_RS=${GENRS:-$SH_ROOT/models/placement-v0.1.0.genrs} ECON_GEN_MODE=b; unset ECON_GEN
+export ECON_GEN_RS=${GENRS:-$SH_ROOT/models/placement-v0.2.0.genrs} ECON_GEN_MODE=b; unset ECON_GEN
 # the mode: ECON_MODE=mode_single_20 (default, 规程 20 solo) or mode_multi_abyss (联合模拟 终极模拟: four seats played by the net,
 # engine/src/coop.rs) — the co-op mode takes its boss rules (SH_BOSSRULES) and the official 终极模拟 enemy buffs
 export ECON_MODE=${ECON_MODE:-mode_single_20}
@@ -19,7 +19,7 @@ if [ "$ECON_MODE" = mode_multi_abyss ]; then export SH_BOSSRULES=${SH_BOSSRULES:
 # the official per-round enemy buffs of the mode (SH_ENEMY_BUFFS= empty: the remake's own table); 选择自编 offers tier 5 only
 # (ECON_DIY_TIERS= empty: tiers 5 and 6)
 export SH_ENEMY_BUFFS=${SH_ENEMY_BUFFS-$SH_ROOT/training/econ/full/enemy_buffs_$BUFFS.json} ECON_DIY_TIERS=${ECON_DIY_TIERS-5}
-# econ-v0.3.0 reads the map inputs: run it with SH_MAP_FEAT=1 (v0.2.0 and older nets without). The rule switches (SH_ITEM_ROW,
+# econ-v0.3.x reads the map inputs: run it with SH_MAP_FEAT=1 (v0.2.0 and older nets without). The rule switches (SH_ITEM_ROW,
 # SH_DEV_FIXES, SH_REAL_FIXES, …) get their defaults in training/econ/full/formal/formal_test.sh.
 SH_BIN=${SH_BIN:-$SH_ROOT/engine/target/release/sh_env}
-NET=${NET:-$SH_ROOT/models/econ-v0.3.0}
+NET=${NET:-$SH_ROOT/models/econ-v0.3.1}

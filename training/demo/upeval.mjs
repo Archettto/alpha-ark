@@ -88,7 +88,7 @@ if (!isMainThread) {
       lp: preps.map((x) => [x.r, x.lp, x.lvl, x.fielded ?? null, x.cap ?? null, x.layers ?? null]),
       picks: preps.filter((x) => x.pick).map((x) => [x.r, ...x.pick]), pickMs: preps.reduce((a, x) => a + (x.pickMs || 0), 0),
       handFull: preps.filter((x) => x.handFull).map((x) => x.r), autoSell: preps.filter((x) => x.autoSell).map((x) => x.r),
-      acts: preps.reduce((a, x) => a + x.acts, 0), fails: preps.reduce((a, x) => a + (x.fails || 0), 0),
+      acts: preps.reduce((a, x) => a + x.acts, 0), fails: preps.reduce((a, x) => a + (x.fails || 0), 0), cmds: preps.reduce((a, x) => a + (x.cmds || 0), 0),
       cards: S.rounds.filter((x) => x.t === 'card').map((x) => [x.r, x.a]),
       l14: r14 ? { board: r14.board, bonds: r14.bonds, layers: r14.layers } : null,
       fin: last ? { r: last.r, board: last.board, bonds: last.bonds, layers: last.layers } : null,

@@ -84,6 +84,10 @@ export async function makeAI({ REPO, data, cfg }) {
   const NO_ITEM_SELL = process.env.ECON_NO_ITEM_SELL === '1';
   const OFFER_WAIT = process.env.ECON_OFFER_WAIT === '1';
   const GEN_PORTS = cfg.genPorts || [];
+  if (!!NET.pool !== (process.env.SH_POOL_FEAT === '1')) throw new Error(`upeval: the net ${NET.pool ? 'reads' : 'has no'} pool_emb — set SH_POOL_FEAT=${NET.pool ? 1 : 0}`);
+  // UPEVAL_DUMP=<file>: 1 % of the decisions' inputs and outputs, one JSON line each (a check of the JS forward against model.py)
+  let dumpN = 0;
+  const DUMP = process.env.UPEVAL_DUMP ? (m, phase, tk, cands, logits, value) => { if (dumpN++ % 100 === 0) fs.appendFileSync(process.env.UPEVAL_DUMP, JSON.stringify({ seed: m.seed, r: m.round, phase, ti: [...tk.ti], tf: [...tk.tf], tp: tk.tp && [...tk.tp], ptr: tk.ptr, c: cands.map((c) => [c.t, c.A || 0, c.B || 0, c.I || 0, c.Y || 0, [...c.dyn]]), logits: [...logits], value }) + '\n'); } : null;
   const tryDo = (f) => { try { return C.okR(f()); } catch { return false; } };
   const enemiesOf = (wave) => (wave?.spawns || []).reduce((s, sp) => s + (sp.count || 1), 0);
   const scoreNow = (m, ps) => scoreLineup(ps.gd || m.gd, ps, { round: m.round, enemies: enemiesOf(m.wave || m.bossGroupOf?.(ps)?.wave), bossId: m.bossId, breakdown: false });
@@ -99,7 +103,8 @@ export async function makeAI({ REPO, data, cfg }) {
     if (cands.length > 1) {
       const ctx = C.context(m, ps);
       const tk = TOK(m, ps, ctx, st || S.st, phase, score === undefined ? S.lastScore : score, cands);
-      const { logits, value } = A.forward(NET, tk.ti, tk.tf, tk.ptr, cands);
+      const { logits, value } = A.forward(NET, tk.ti, tk.tf, tk.ptr, cands, tk.tp);
+      if (DUMP) DUMP(m, phase, tk, cands, logits, value);
       let mx = -Infinity; for (const x of logits) if (x > mx) mx = x;
       let z = 0, bv = -1; const e = new Float64Array(logits.length);
       for (let i = 0; i < logits.length; i++) { e[i] = Math.exp(logits[i] - mx); z += e[i]; if (e[i] > bv) { bv = e[i]; a = i; } }
@@ -119,7 +124,7 @@ export async function makeAI({ REPO, data, cfg }) {
       const cands = DIYM.candidates(m, ps, V, st);
       const ctx = C.context(m, ps);
       const tk = TOK(m, ps, ctx, { refreshes: 0, buys: 0, sells: 0, steps: 0 }, 'diy', null, cands);
-      return A.forward(NET, tk.ti, tk.tf, tk.ptr, cands).value;
+      return A.forward(NET, tk.ti, tk.tf, tk.ptr, cands, tk.tp).value;
     } finally { ps.lp = lp0; }
   }
   function pickBotBondGroup(m, ps) {
@@ -302,6 +307,7 @@ export async function makeAI({ REPO, data, cfg }) {
         if (c.act.kind === 'bench') benchedNow.add(c.act.uid);
         if (c.act.kind === 'link') linkedNow.add(c.act.source);
         if (c.act.kind === 'refresh') S.st.refreshes++;
+        if (c.act.kind === 'command') rec.cmds = (rec.cmds || 0) + 1;
         if (c.act.kind === 'buy') S.st.buys++;
         if (c.act.kind === 'sell') S.st.sells++;
         if (['field', 'bench', 'sell', 'equip', 'buy', 'offer'].includes(c.act.kind)) S.lastScore = (() => { try { return scoreNow(m, ps); } catch { return S.lastScore; } })();

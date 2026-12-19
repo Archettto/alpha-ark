@@ -54,13 +54,25 @@ English summary: [below](#english).
 
 下面这些是上游（dev 分支 8772b8fc）还没有修复的问题，只在引擎里按游戏数据和技能说明修正，每项都有开关（见下一节的表），关掉就和复刻版一致。
 
-**战斗**（`SH_REAL_FIXES`，都在首领战）
+**首领战**（`SH_REAL_FIXES`）
 
 - **鳍（隐藏核心）的雷暴天气**：每 30 秒打我方单位最密集的 3×3 范围（法术伤害 + 神经损伤）。复刻版只打同一格上站着至少两个单位的地方，实际几乎打不到干员。
 - **鳍（隐藏核心）的链式攻击**：每多跳一次，伤害再 ×0.75，和复刻版里其他敌人的链式攻击一样。复刻版每一跳都不衰减。
 - **鳍（隐藏核心）的充能**：只在连续攻击同一个目标时叠层，换目标从 1 层重新开始。复刻版按目标分别记层，从不清零。
 - **矩兽**：【非命】让自身占用的阻挡数增加（最终攻势 2 → 3），复刻版反而把它设成 1；【明力】的减伤只作用于物理和法术伤害，复刻版连真实伤害也减。
 - **刺胄之弹**：爆炸后在 3×3 范围留下持续 10 秒的区域，每秒对区域里的单位造成物理伤害并晕眩。复刻版只对爆炸瞬间站在范围里的单位生效一次。
+
+**普通战和首领战的其他修正**（`SH_REAL_FIXES`，v0.3.1 起；依据游戏数据表和实机对局记录）
+
+- **敌人增益**：敌人召唤或分裂出的单位按自己的排除名单计算增益，不再沿用母体的血量和攻击倍数（`childexcl`）；每个增益相乘后血量和攻击取整（`buffround`）。
+- **首领血池**：开场血池比复刻版多单份的 1%，向下取整（`poolextra`，35 场实机首领战全部一致）。
+- **首领战的时间和结算**：单人首领战倒计时按每秒 1.5 倍战斗时间走，复刻版是 2 倍（`bossclock`，由实机记录推算）；首领战每秒 20 步（`bossstep`）；每次命中转成单精度再向上取整后扣血池（`hitround`），同一步的命中一起结算（`bossack`）。
+- **补上的敌人技能**：残党 / 巫王乐团的圆号手和鼓手（`orchestra`），卢西恩、聆风猎手、破城者、暴走食人花等悬赏敌人（`encounters`）。
+- **敌人属性**：数据里写明为 0 的数值不再被换成默认值（`zerostats`）；斩胄之剑、破胄之锤去掉没有定义的常驻免疫（`statusimmune`）；移动速度下限（`speedfloor`）；潜伏者的嘲讽等级不再重复扣减（`stalkertaunt`）。
+- **数值精度**：时间步长、敌人技能冷却、伤害减免、攻击间隔和移动改用定点数（`fixedstep`、`skillclock`、`fpdamage`、`fpinterval`、`fpmove`）。
+- **联防**（只影响联合模拟）：援助战场里敌人召唤出的单位保留自己的标记，不和波次里的敌人混在一起（`childslot`）。
+
+这些修正让模拟更接近实机，但还不完全一致：同一批实机对局重放，普通回合的漏怪数和首领战胜负仍有一部分对不上。
 
 **经济**（`SH_LIVE_LAYERS`，逐步重放 22 局实机对局的 3074 个休整期操作和 269 次休整期结束时发现）
 
@@ -81,7 +93,7 @@ English summary: [below](#english).
 | `SH_NO_AUTOSELL` | 整备区满时，休整期结束不再自动卖掉最弱的一张（原来的训练环境沿用复刻版机器人的做法），和游戏一致。 |
 | `ECON_DIY_TIERS` | 选择自编只开放 5 阶。 |
 | `SH_COCOON_FIX`、`SH_DEV_FIXES=all` | 跟进上游 dev 分支已经修复的问题：茧的闪避只在血量第一次跌破 75% / 50% / 25% 时各触发一次（上游 #1094；原来跌破 75% 后闪避一直不结束），以及另外 28 项修正（敌人技能、盟约、装备、自选干员、商店冻结等，`engine/src/devfix.rs` 逐项列出上游提交）。移动速度仍按第 3 回合起 ×1.3。 |
-| `SH_REAL_FIXES=all` | 上一节的五项战斗修正；另外，实机敌人强度下首领战中途召唤的单位（刺胄之弹、余音等）按自己的排除名单计算增益，和波次里的敌人一样。 |
+| `SH_REAL_FIXES=all` | 上一节的全部战斗修正，共 25 项；另外，实机敌人强度下首领战中途召唤的单位（刺胄之弹、余音等）按自己的排除名单计算增益，和波次里的敌人一样。可以用 `all,-<名字>` 单独关掉某一项，名字列在 `engine/src/realfix.rs`。恢复 v0.3.0 发布时的规则：`storm,chaindecay,chargereset,beast,shellzone,summonexcl`。 |
 | `SH_LIVE_LAYERS=all` | 上一节的两项经济修正。 |
 
 ### 敌人属性系数（规程 20，单人）
@@ -121,7 +133,7 @@ English summary: [below](#english).
 
 | 开关 | 内容 |
 |---|---|
-| `SH_MAP_FEAT` | **地图输入**：当前地图；下一场战斗场地的可部署格上各种特殊地块（泥沼、活性源石、草丛、加速地板、鼓风机气流等）的数量；每个上场干员脚下的地块，以及气流对它当前朝向的攻击力影响。**v0.3.0 必须打开**（`SH_MAP_FEAT=1`），v0.2.0 及更早的模型必须关掉。`formal_test.sh` 默认不开。 |
+| `SH_MAP_FEAT` | **地图输入**：当前地图；下一场战斗场地的可部署格上各种特殊地块（泥沼、活性源石、草丛、加速地板、鼓风机气流等）的数量；每个上场干员脚下的地块，以及气流对它当前朝向的攻击力影响。**v0.3.0 起的模型必须打开**（`SH_MAP_FEAT=1`），v0.2.0 及更早的模型必须关掉。`formal_test.sh` 默认不开。 |
 | `ECON_OFFER_FEAT`、`ECON_MERGE_FEAT` | 等待领取的奖励里有什么；拟态物质能让哪个干员合成。`formal_test.sh` 默认打开；v0.2.0 训练时还没有这些输入，用它时要关掉（`=0`），或者先用 `training/econ/full/attn/zero_inputs.py` 把这几列的权重清零。 |
 
 **只在训练时用**（评估和正式测试都不用，`ECON_TRAIN_ONLY` 在评估时去掉它们）
@@ -132,32 +144,40 @@ English summary: [below](#english).
 
 **分析用**：`SH_EQUIP_BAN` 禁止把指定的装备装到指定的干员上，用来检查模型的装备习惯；`SH_REAL_TRACE` 记录 `SH_REAL_FIXES` 各项的触发情况。
 
-**站位生成器**：仓库里新增了站位生成器和打分器的地块类型输入（`training/train/terrain.py`）、隐藏核心回合按「打过 + 速度」打分（`SCORER_HC_OBJ=kill`）以及生成器与打分器的循环训练（`training/train/gen/gen_critic.py`、`scorer_data.py`），详见 `training/train/gen/README.md`。v0.3.0 仍然使用 placement-v0.1.0。
+**站位生成器**：placement-v0.2.0 比 v0.1.0 多了三样输入或能力，引擎内置的生成器（`engine/src/gen.rs`、`lpfeat.rs`）和 `serve_gen.py` 都支持：
+
+- **地块类型**（`training/train/terrain.py`）；
+- **叠层潜力**（`lpfeat`）：每个靠站位加层的干员（华法琳、阿米娅、凛御银灰、佩佩、Mon3tr）和其他干员相邻时，预计能多加多少盟约层数；
+- **召唤物**：干员摆完后，逐个决定整备区里的召唤物上不上场、摆在哪里。目前测下来，召唤物上场对平均成绩没有明显影响。
+
+新格式的 `.genrs`（文件头 `SHGENRS4`）需要这一版引擎，旧的 `sh_env` 会拒绝加载；旧的 placement-v0.1.0 在新引擎里照常可用。
 
 ## 结果
 
-模型 v0.3.0（见 Releases）：经济模型（训练到 T5 结束）加站位生成器 placement-v0.1.0。测试条件是单人难度 20（规程 20），实机敌人强度，上面的规则开关全部打开（`formal_test.sh` 的默认）加 `SH_MAP_FEAT=1`，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。标准误约 0.2 个点。
+模型 v0.3.1（见 Releases）：经济模型 econ-v0.3.1（从 v0.3.0 起在新引擎和新站位下续训 30 轮，每轮 5000 局）加站位生成器 placement-v0.2.0。测试条件是单人难度 20（规程 20），实机敌人强度，上面的规则开关全部打开（`formal_test.sh` 的默认）加 `SH_MAP_FEAT=1`，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。两列用的是同一版引擎、同一批种子，标准误 0.1–0.2 个点。
 
-| 指标 | 结果 |
-|---|---|
-| 6 个隐藏核心的平均通过率（全部对局） | 96.6% |
-| 突袭前阵亡 | 1.8% |
-| 突袭通过 | 97.9% |
-| 打到隐藏核心后，6 个全清 | 96.4% |
-| 胄（最难的隐藏核心），打到后 | 98.2% |
+| 指标 | **v0.3.1**（econ-v0.3.1 + placement-v0.2.0） | v0.3.0（econ-v0.3.0 + placement-v0.1.0） |
+|---|---|---|
+| 6 个隐藏核心的平均通过率（全部对局） | **98.5%** | 96.0% |
+| 突袭前阵亡 | 0.5% | 1.9% |
+| 突袭通过 | 99.3% | 97.6% |
+| 打到隐藏核心后，6 个全清 | 97.3% | 95.0% |
+| 胄（最难的隐藏核心），打到后 | 98.7% | 97.8% |
 
-v0.2.0 的成绩（95.2%）是在旧规则下测的（上面这些新开关都还没有），和这里不可比；v0.2.0 在同样条件下的 6 个隐藏核心平均通过率是 95.8%。
+- **提升来自新的站位生成器**。两个经济模型都用 placement-v0.2.0 时，1000 局的成绩没有可测的差别（配对差 −0.2 ± 0.4 个点）。
+- v0.3.0 发布时的成绩是 96.6%，用的是当时的引擎规则；在现在的规则下重测是 96.0%。
 
-**网页复刻版上的成绩**：在未修改的网页复刻版（上游 dev 分支 8772b8fc，按它自己的规则，不含上面引擎里的修正；敌人血量和攻击与实机一致，移动速度不加成）上，同一个模型打 1000 局：突袭前阵亡 0.4%，突袭通过 99.6%，打过本局的隐藏核心 98.6%（95% 置信区间 97.7%–99.2%）。复刻版每局只打本局自己的隐藏核心（上表是 6 个都打）；站位由 placement-v0.1.0 生成 16 个候选，再由站位打分器 placement-scorer-v0.1.0 挑一个。复现方法见[在网页复刻版上复现](#在网页复刻版上复现)。
+**网页复刻版上的成绩**：在未修改的网页复刻版（上游 dev 分支 7c8cb5db，按它自己的规则，不含上面引擎里的修正；敌人血量和攻击与实机一致，移动速度不加成）上，v0.3.1 打 1000 局：突袭前阵亡 0.2%，突袭通过 99.7%，打过本局的隐藏核心 98.8%（95% 置信区间 97.9%–99.3%）。复刻版每局只打本局自己的隐藏核心（上表是 6 个都打）；站位是 placement-v0.2.0 的贪心站位，召唤物不上场。v0.3.0 当时在 8772b8fc 上的成绩是 98.6%，复刻版版本和站位方法都不同。复现方法见[在网页复刻版上复现](#在网页复刻版上复现)。
 
 正式测试的完整规则见 [`training/econ/full/formal/README.md`](training/econ/full/formal/README.md)。
 
 ### 训练范围
 
 - **技能是人工指定的**：每个干员固定一个技能和一个模组（`data/loadout_v3_1_1.json`），模型不选技能。
+- **v0.3.1 起的配装变化**：空弦固定用 1 技能，霍尔海雅换成另一个模组（`uniequip_003_heyak`），其余不变。
 - **策略只训练了「复奏」**：其他策略模型没有见过，直接使用效果没有保证（引擎已移植复奏、小贾斯汀、阿米娅、华法琳，见「联合模拟」）。
 - **选择自编**：自选池只有莫菲丝和赤刃明霄陈，只开放 5 阶。
-- **规则是陆续加进训练的**：上面的规则开关和模型输入是在 T5（共 1399 轮）训练途中依次打开的，例如 `SH_REAL_FIXES` 和地图输入都从第 1336 轮起。
+- **规则是陆续加进训练的**：上面的规则开关和模型输入是在 T5（共 1399 轮）训练途中依次打开的，例如 `SH_REAL_FIXES` 和地图输入都从第 1336 轮起。v0.3.1 续训时已打开 `SH_REAL_FIXES` 的前 20 项，最后 5 项（`bossack`、`fpdamage`、`fpinterval`、`fpmove`、`childslot`）是之后加的。
 
 ## 快速开始
 
@@ -166,14 +186,14 @@ v0.2.0 的成绩（95.2%）是在旧规则下测的（上面这些新开关都�
 ```bash
 scripts/fetch_upstream.sh                  # 上游复刻版 → third_party/，并打上 data/ 里的补丁
 (cd engine && cargo build --release --bin sh_env)
-# 从 Releases 下载 econ-v0.3.0、econ-v0.3.0.json、placement-v0.1.0.genrs 到 models/
-SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.0 v0.3.0 10000   # 结果在 runs/formal/v0.3.0/
+# 从 Releases 下载 econ-v0.3.1、econ-v0.3.1.json、placement-v0.2.0.genrs 到 models/
+SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.1 v0.3.1 10000   # 结果在 runs/formal/v0.3.1/
 ```
 
-旧模型 v0.2.0 要按它发布时的规则复现，把新开关都关掉（不设 `SH_MAP_FEAT`）：
+用旧模型时要指定旧站位（默认已改成 placement-v0.2.0）：`GENRS=$PWD/models/placement-v0.1.0.genrs`。v0.2.0 要按它发布时的规则复现，还要把新开关都关掉（不设 `SH_MAP_FEAT`）：
 
 ```bash
-ECON_OFFER_FEAT=0 ECON_MERGE_FEAT=0 SH_ITEM_ROW=0 SH_NO_AUTOSELL=0 SH_OFFER_LOCK=0 SH_COCOON_FIX=0 SH_DEV_FIXES= SH_LIVE_LAYERS= SH_REAL_FIXES= \
+ECON_OFFER_FEAT=0 ECON_MERGE_FEAT=0 SH_ITEM_ROW=0 SH_NO_AUTOSELL=0 SH_OFFER_LOCK=0 SH_COCOON_FIX=0 SH_DEV_FIXES= SH_LIVE_LAYERS= SH_REAL_FIXES= GENRS=$PWD/models/placement-v0.1.0.genrs \
   RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.2.0 v0.2.0 10000
 ```
 
@@ -181,18 +201,19 @@ JS 参考环境（`training/econ/env.mjs`、`econ/full/env_full.mjs`、`engine/t
 
 ## 在网页复刻版上复现
 
-「网页复刻版上的成绩」由 `training/demo/` 测出：AI 作为一名玩家，直接在未修改的上游复刻版里打单人「规程 20」（`mode_single_20`）对局，不经过 `engine/`。经济模型在 JS 里推理（`training/econ/full/attn/attn.mjs`，与 `sh_env` 逐行对应），站位由本地的 `training/train/gen/serve_gen.py` 服务给出（placement-v0.1.0 生成 16 个候选，placement-scorer-v0.1.0 挑一个；首领回合用生成器的贪心站位）。需要 Node.js 22+ 和 [uv](https://docs.astral.sh/uv/)（`serve_gen.py` 由 uv 自动装好 numpy 和 PyTorch；用已经装好这两个包的 Python 时设 `GEN_PY=python3`）。上游不需要 `npm install`。
+「网页复刻版上的成绩」由 `training/demo/` 测出：AI 作为一名玩家，直接在未修改的上游复刻版里打单人「规程 20」（`mode_single_20`）对局，不经过 `engine/`。经济模型在 JS 里推理（`training/econ/full/attn/attn.mjs`，与 `sh_env` 逐行对应），站位由本地的 `training/train/gen/serve_gen.py` 服务给出（placement-v0.2.0 的贪心站位）。需要 Node.js 22+ 和 [uv](https://docs.astral.sh/uv/)（`serve_gen.py` 由 uv 自动装好 numpy 和 PyTorch；用已经装好这两个包的 Python 时设 `GEN_PY=python3`）。上游不需要 `npm install`。
 
 ```bash
-scripts/fetch_upstream.sh --dev     # 上游 dev 分支 8772b8fc，不打补丁 → third_party/Stronghold-Protocol-dev
-# 从 Releases 下载 econ-v0.3.0、econ-v0.3.0.json、placement-v0.1.0.pt、placement-scorer-v0.1.0.pt 到 models/
-SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.0 v0.3.0 1000 9700000 8
+scripts/fetch_upstream.sh --dev     # 上游 dev 分支 7c8cb5db，不打补丁 → third_party/Stronghold-Protocol-dev
+# 从 Releases 下载 econ-v0.3.1、econ-v0.3.1.json、placement-v0.2.0.pt 到 models/
+SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 1000 9700000 8
 ```
 
 - 参数依次是模型、标签、局数、起始种子、并行数。上面的成绩是种子 9,700,000–9,700,999 这 1000 局；每局只由种子决定，并行数不影响结果。8 个并行在一台 Mac Studio 上约 35 分钟。
-- 结果在 `runs/upeval/v0.3.0/`：`games.jsonl`（每局一行：地图、领袖、隐藏核心、核心组、每回合 LP、突袭和隐藏核心的胜负与击杀用时、阵容）、`meta.json`（设置）、`run.log`，以及统计 `stats.md` / `stats.json`。
+- 结果在 `runs/upeval/v0.3.1/`：`games.jsonl`（每局一行：地图、领袖、隐藏核心、核心组、每回合 LP、突袭和隐藏核心的胜负与击杀用时、阵容）、`meta.json`（设置）、`run.log`，以及统计 `stats.md` / `stats.json`。
 - 站位服务默认用 8881–8883 端口（`GEN_PORTS` 可改），没有在监听时自动启动，`STOP_GEN=1` 在结束时关掉；日志在 `runs/upeval/logs/`。
-- 只重算统计：`SP_REPO=third_party/Stronghold-Protocol-dev python3 training/demo/upeval_stats.py runs/upeval/v0.3.0 --label v0.3.0 --md runs/upeval/v0.3.0/stats.md`。
+- 只重算统计：`SP_REPO=third_party/Stronghold-Protocol-dev python3 training/demo/upeval_stats.py runs/upeval/v0.3.1 --label v0.3.1 --md runs/upeval/v0.3.1/stats.md`。
+- 用 v0.3.0 当时的方法（生成器出 16 个候选，打分器挑一个）：`GEN_MODE=a GEN_CKPT=models/placement-v0.1.0.pt`，另外需要 placement-scorer-v0.1.0.pt；当时的复刻版是 dev 8772b8fc。
 - `placement-scorer-v0.1.0.bin` 是同一个打分器的 `sh_env` 格式：正式测试加上 `ECON_GEN_SCORER=models/placement-scorer-v0.1.0.bin`，引擎里普通回合的站位也由打分器从生成器的候选里挑。
 
 ## 联合模拟（终极模拟）
@@ -258,13 +279,13 @@ by Hypergryph or Yostar; non-commercial use only.**
   environment and the formal test protocol.
 - Rules: every difference from the remake has a switch (off = the remake). The formal test and training turn them all on: real-game
   enemy scaling, the real game's equipment-row / reward-offer / shop-lock / bench rules, upstream's dev-branch fixes (`SH_COCOON_FIX`,
-  `SH_DEV_FIXES`), and fixes for remake bugs upstream has not fixed yet (`SH_REAL_FIXES`: leader-fight kits; `SH_LIVE_LAYERS`: two
+  `SH_DEV_FIXES`), and fixes for remake bugs upstream has not fixed yet (`SH_REAL_FIXES`: 25 combat fixes, from the game's data tables and recorded real matches; `SH_LIVE_LAYERS`: two
   bond-layer traits).
-- Results above: model v0.3.0 (release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules: 96.6% mean hidden-core clear rate over all six cores and all games, 1.8% eliminated before the Final Assault, 97.9% Final Assault wins (v0.2.0 under the same rules: 95.8%). Skills are fixed by hand
+- Results above: v0.3.1 (econ-v0.3.1 + placement-v0.2.0, release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules: 98.5% mean hidden-core clear rate over all six cores and all games, 0.5% eliminated before the Final Assault, 99.3% Final Assault wins. v0.3.0 (econ-v0.3.0 + placement-v0.1.0) on the same engine and seeds: 96.0% (96.6% under the rules of its release). The gain comes from the new placement generator: with placement-v0.2.0 the two economy nets do not differ measurably (1,000 paired games, −0.2 ± 0.4 points). Skills are fixed by hand
   per operator; only the 复奏 strategy was trained.
-- On the unmodified web remake (upstream dev 8772b8fc, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with the same model: 0.4% eliminated before the Final Assault, 99.6% Final Assault wins, 98.6% of games clear their own hidden core (95% CI 97.7–99.2%). Placement: placement-v0.1.0 samples 16 layouts and the placement scorer placement-scorer-v0.1.0 picks one. To reproduce: `scripts/fetch_upstream.sh --dev` (upstream dev 8772b8fc, unmodified), put econ-v0.3.0 (+ .json), placement-v0.1.0.pt and placement-scorer-v0.1.0.pt in `models/`, then
-  `SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.0 v0.3.0 1000 9700000 8` (needs Node.js 22+ and uv; results and `stats.md` in `runs/upeval/v0.3.0/`).
-- v0.3.0 reads map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it.
+- On the unmodified web remake (upstream dev 7c8cb5db, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with v0.3.1: 0.2% eliminated before the Final Assault, 99.7% Final Assault wins, 98.8% of games clear their own hidden core (95% CI 97.9–99.3%), with placement-v0.2.0's greedy layout and no fielded summons. To reproduce: `scripts/fetch_upstream.sh --dev` (upstream dev 7c8cb5db, unmodified), put econ-v0.3.1 (+ .json) and placement-v0.2.0.pt in `models/`, then
+  `SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 1000 9700000 8` (needs Node.js 22+ and uv; results and `stats.md` in `runs/upeval/v0.3.1/`).
+- v0.3.0 and v0.3.1 read map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it.
 - Co-op (联合模拟, 终极模拟 only): `ECON_MODE=mode_multi_abyss` runs a 4-seat match (`engine/src/coop.rs`, ported from
   the remake's 0.4.1 co-op: band draft with one skip, shared pools, 6-card SP draft, 联防, paired boss fields on one pool and the team LP,
   the co-op hidden-core gate), writing one games[] entry per seat. Ported strategies: 复奏, 小贾斯汀 (`ECON_CMD_CAND=1` makes its command a
@@ -276,7 +297,7 @@ by Hypergryph or Yostar; non-commercial use only.**
   (its own damage to the Hidden Core ÷ the core's HP) (`ECON_COOP_RW_SCALE`). Training: `ppo_attn.py --mode multi_abyss --coop-nets
   models/econ-v0.3.0.pt runs/ppo_coop4 150 750 44` trains the four nets at once, each on its own band's seats (per-band checkpoints in
   `<run>/<band>/`).
-- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.3.0 release assets in `models/`, then
-  `SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.0 v0.3.0 10000`.
+- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.3.1 release assets in `models/`, then
+  `SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.1 v0.3.1 10000`. placement-v0.2.0.genrs (`SHGENRS4`) needs this engine version; with older economy nets set `GENRS=$PWD/models/placement-v0.1.0.genrs`.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its
   rights holders and is not covered by either licence.

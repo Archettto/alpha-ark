@@ -17,6 +17,13 @@ added to tile_in's output (the encoder's tile token and the place head's tv(ht) 
 the zero tensor) computes exactly what it did. The type of a tile comes from the state's stage index and the tile's board
 index through terrain.table() (a buffer, not saved).
 
+Layer potential (2026-12-17, `lp` = 1, lpfeat.py): with bt['lpv'] / bt['lpk'] (online.feats with a frozen table) the
+place head adds lpg(g_hold, g_tgt) after gg(gfeat) — the layer value of the operator piece p would reach from (tile, facing)
+and the value of p to the placed holders whose reach covers the tile — and each unit token adds lpp(its best values as
+holder / as target, the values where it stands now) to piece_in's output (lpfeat.lp_step). Both linears are created last and
+start at zero (add_lp gives an old checkpoint the zero tensors), and a batch without 'lpv' skips them: an old generator
+computes exactly what it did.
+
 Training (teacher forcing, any order): a random subset of the target layout is already placed; the loss is
   −log Σ_{i remaining} p(i) p(tile*_i, dir*_i | i)        (the next placement is any remaining piece at its target)
   + β · mean_{i remaining} −log p(tile*_i, dir*_i | i)     (every remaining piece's conditional)
@@ -24,6 +31,8 @@ Training (teacher forcing, any order): a random subset of the target layout is a
 import math
 import numpy as np
 import torch, torch.nn as nn, torch.nn.functional as F
+
+import lpfeat as LF
 
 NR, NC = 19, 21
 G = NR * NC
@@ -109,8 +118,55 @@ def add_terrain(cfg, sd, n=None):
     return cfg, sd
 
 
+def add_lp(cfg, sd):
+    """a checkpoint without the layer-potential input → the same with lpg / lpp at zero (the same outputs). In place."""
+    d, dh = sd['typ.weight'].shape[1], sd['pu.weight'].shape[0]
+    dt = sd['typ.weight'].dtype
+    if 'lpg.weight' not in sd: sd['lpg.weight'] = torch.zeros(dh, 2, dtype=dt)
+    if 'lpp.weight' not in sd: sd['lpp.weight'] = torch.zeros(d, 4, dtype=dt)
+    cfg['lp'] = 1
+    return cfg, sd
+
+
+SUMMON_ROWS = 64    # rows of the summon identity embedding (0 = not a summon; online.SUMIDS maps a token id to its row)
+GATE_BIAS = 3.0     # the initial field / stay logit of a summon: fielded with probability 0.95
+
+
+def add_summon(cfg, sd):
+    """a checkpoint without the summon phase (2026-12-18) → the same with it: the summon identity embedding at zero and the
+    field-or-stay gate at its initial bias (the operators' outputs are unchanged; summons were not placed before). In place."""
+    d = sd['typ.weight'].shape[1]
+    dt = sd['typ.weight'].dtype
+    if 'sumemb.weight' not in sd: sd['sumemb.weight'] = torch.zeros(SUMMON_ROWS, d, dtype=dt)
+    if 'gate.weight' not in sd: sd['gate.weight'] = torch.zeros(1, 2 * d, dtype=dt); sd['gate.bias'] = torch.full((1,), GATE_BIAS, dtype=dt)
+    cfg['summon'] = 1
+    return cfg, sd
+
+
+class TX:
+    """torch backend of lpfeat.lp_step"""
+    gather = staticmethod(torch.gather)
+    where = staticmethod(torch.where)
+    cat = staticmethod(torch.cat)
+    stack = staticmethod(torch.stack)
+    @staticmethod
+    def zeros(shape, like): return torch.zeros(shape, dtype=like.dtype, device=like.device)
+    @staticmethod
+    def full(shape, v, like): return torch.full(shape, v, dtype=like.dtype, device=like.device)
+    @staticmethod
+    def arange(n, like): return torch.arange(n, dtype=like.dtype, device=like.device)
+    @staticmethod
+    def const(v, like): return torch.tensor(v, dtype=like.dtype, device=like.device)
+    @staticmethod
+    def expand(a, shape): return a.expand(shape)
+    @staticmethod
+    def amax(a, dim): return a.amax(dim)
+    @staticmethod
+    def i64(a): return a.long()
+
+
 class Generator(nn.Module):
-    def __init__(s, NB, FS, FG, FE, d=192, L=4, heads=6, dh=96, drop=0.05, beta=1.0, cond_start=0, terrain=0):
+    def __init__(s, NB, FS, FG, FE, d=192, L=4, heads=6, dh=96, drop=0.05, beta=1.0, cond_start=0, terrain=0, lp=0, summon=0):
         super().__init__()
         s.cfg = dict(NB=NB, FS=FS, FG=FG, FE=FE, d=d, L=L, heads=heads, dh=dh, drop=drop, beta=beta, cond_start=cond_start)
         if terrain: s.cfg['terrain'] = int(terrain)   # only then: a checkpoint without terrain keeps its cfg
@@ -138,11 +194,24 @@ class Generator(nn.Module):
             s.teremb = nn.Embedding(s.ter, d, padding_idx=0); nn.init.zeros_(s.teremb.weight)
             s.register_buffer('ter_tab', torch.as_tensor(terrain_table()), persistent=False)
             assert int(s.ter_tab.max()) < s.ter, f'tile-type ids up to {int(s.ter_tab.max())}, the embedding has {s.ter} rows'
+        s.use_lp = bool(lp)
+        if s.use_lp:   # created last (after terrain): the other parameters draw the same initial values as without it
+            s.cfg['lp'] = 1
+            s.lpg = nn.Linear(2, dh, bias=False); s.lpp = nn.Linear(4, d, bias=False)
+            nn.init.zeros_(s.lpg.weight); nn.init.zeros_(s.lpp.weight)
+        s.use_sm = bool(summon)
+        if s.use_sm:   # created last (after lp): the other parameters draw the same initial values as without it
+            # the summon phase (2026-12-18): after the operators, each summon of a fielded summoner is a placeable slot too — its
+            # identity (sumemb), a field-or-stay gate, and the game's range rule as a legality mask (online.feats: bt['late'] …)
+            s.cfg['summon'] = 1
+            s.sumemb = nn.Embedding(SUMMON_ROWS, d, padding_idx=0); nn.init.zeros_(s.sumemb.weight)
+            s.gate = nn.Linear(2 * d, 1); nn.init.zeros_(s.gate.weight); nn.init.constant_(s.gate.bias, GATE_BIAS)
 
-    def forward(s, bt, cur_t, cur_d, geo):
-        """bt: batch dict (see Data.batch); cur_t [B,T] deploy-tile index of every slot standing on the board (−1 not),
-        cur_d [B,T] facing; geo [B,P,NT,4,7] for the fielded slots (bt['fsl']).
-        → piece logits [B,P], place logits [B,P,NT,4] (unmasked), legal mask [B,P,NT,4], remaining [B,P]"""
+    def forward(s, bt, cur_t, cur_d, geo, ret_gate=False):
+        """bt: batch dict (see Data.batch); cur_t [B,T] deploy-tile index of every slot standing on the board (−1 not; −2 a
+        summon the layout decided to leave in the 整备区), cur_d [B,T] facing; geo [B,P,NT,4,7] for the fielded slots (bt['fsl']).
+        → piece logits [B,P], place logits [B,P,NT,4] (unmasked), legal mask [B,P,NT,4], remaining [B,P]
+        (ret_gate: + the field logit of each slot [B,P], zeros without the summon phase)"""
         B, T = cur_t.shape; NT = bt['tiles'].shape[1]; P = bt['fsl'].shape[1]
         dev = cur_t.device
         placed = cur_t >= 0
@@ -166,8 +235,20 @@ class Generator(nn.Module):
             sr = torch.where(sp, sb // NC, torch.full_like(sb, NR)); sc = torch.where(sp, sb % NC, torch.full_like(sb, NC))
             px = torch.cat([px, s.sremb(sr), s.scemb(sc), s.sdemb(torch.where(sp, bt['st_d'], torch.full_like(bt['st_d'], 4)))], -1)
         hp = s.piece_in(px)
-        # tiles: occupancy and the pieces facing into / backing onto them
+        if s.use_sm and 'smid' in bt: hp = hp + s.sumemb(bt['smid']).to(hp.dtype)
         tiles = bt['tiles']; tvalid = tiles >= 0
+        # the slot standing on each deploy tile (T: none), board index -> deploy-tile index (NT: none)
+        slot_at = torch.full((B, NT + 1), T, dtype=torch.long, device=dev)
+        slot_at.scatter_(1, torch.where(placed, cur_t, torch.full_like(cur_t, NT)), torch.arange(T, device=dev).expand(B, T).clone())
+        slot_at[:, NT] = T
+        lut = torch.full((B, G + 1), NT, dtype=torch.long, device=dev)
+        lut.scatter_(1, torch.where(tvalid, tiles, torch.full_like(tiles, G)), torch.arange(NT, device=dev).expand(B, NT).clone())
+        lut[:, G] = NT
+        lf = None
+        if s.use_lp and 'lpv' in bt:   # layer potential (lpfeat.lp_step): unit tokens now, the place head below
+            lf, fs = LF.lp_step(TX, bt['lpv'], bt['lpk'], bt['fsl'], bt['fval'], tiles, cur_t, cur_d, slot_at, lut)
+            hp = hp + s.lpp(fs)
+        # tiles: occupancy and the pieces facing into / backing onto them
         occ = torch.zeros(B, NT + 1, device=dev).scatter_add(1, torch.where(placed, cur_t, torch.full_like(cur_t, NT)), placed.float())[:, :NT]
         tr = torch.where(tvalid, tiles // NC, torch.full_like(tiles, NR)); tc = torch.where(tvalid, tiles % NC, torch.full_like(tiles, NC))
         dv = DVEC.to(dev)[cur_d.clamp(0, 3)]                                    # [B,T,2]
@@ -192,14 +273,7 @@ class Generator(nn.Module):
         h_g, h_p, h_t = h[:, 0], h[:, 1:1 + T], h[:, 1 + T:]
         hf = gslot(h_p, bt['fsl'], 0.0)                                       # [B,P,d] fielded pieces
         plog = s.piece_head(torch.cat([hf, h_g[:, None].expand(-1, P, -1)], -1)).squeeze(-1)
-        # occupant in front of / behind tile j when facing dd: hidden state of the slot standing there
-        slot_at = torch.full((B, NT + 1), T, dtype=torch.long, device=dev)
-        slot_at.scatter_(1, torch.where(placed, cur_t, torch.full_like(cur_t, NT)), torch.arange(T, device=dev).expand(B, T).clone())
-        slot_at[:, NT] = T
-        # board index -> deploy-tile index lookup per state
-        lut = torch.full((B, G + 1), NT, dtype=torch.long, device=dev)
-        lut.scatter_(1, torch.where(tvalid, tiles, torch.full_like(tiles, G)), torch.arange(NT, device=dev).expand(B, NT).clone())
-        lut[:, G] = NT
+        # occupant in front of / behind tile j when facing dd: hidden state of the slot standing there (slot_at, lut above)
         trr = tr[:, :, None]; tcc = tc[:, :, None]
         D4 = DVEC.to(dev)
         def nb(sign):
@@ -213,16 +287,33 @@ class Generator(nn.Module):
             return hh, (si < T).float()
         hfr, ofr = nb(1); hbh, obh = nb(-1)
         gfeat = torch.cat([geo, ofr[:, None, :, :, None].expand(B, P, NT, 4, 1), obh[:, None, :, :, None].expand(B, P, NT, 4, 1)], -1)
-        z = (s.pu(hf)[:, :, None, None] + s.tv(ht)[:, None, :, None] + s.gg(gfeat) + s.dd.weight[None, None, None]
-             + (s.fr(hfr) + s.bh(hbh))[:, None] + s.gc(h_g)[:, None, None, None])
+        # the sum in model order: ((((pu + tv) + gg) [+ lpg]) + dd) + (fr + bh)) + gc (engine/src/gen.rs the same)
+        z = s.pu(hf)[:, :, None, None] + s.tv(ht)[:, None, :, None] + s.gg(gfeat)
+        if lf is not None: z = z + s.lpg(lf)
+        z = z + s.dd.weight[None, None, None] + (s.fr(hfr) + s.bh(hbh))[:, None] + s.gc(h_g)[:, None, None, None]
         llog = s.place_head(z).squeeze(-1)                                     # [B,P,NT,4]
         # legality: free deploy tile, class-compatible, the piece not placed yet
         pc = bt['fpcls']                                                        # [B,P]
         tcl = bt['tcls']                                                        # [B,NT] 0 pad 1 melee 2 ranged
         comp = ((pc[:, :, None] == 1) & (tcl[:, None] > 0)) | ((pc[:, :, None] == 0) & (tcl[:, None] == 1)) | ((pc[:, :, None] == 2) & (tcl[:, None] == 2))
         free = occ < 0.5
-        remaining = bt['fval'] & (fpos < 0)
-        legal = (comp & free[:, None] & remaining[:, :, None])[..., None].expand(B, P, NT, 4)
+        remaining = bt['fval'] & (fpos == -1)
+        legal = comp & free[:, None] & remaining[:, :, None]
+        if 'late' in bt:   # a summon with a range rule: the tiles inside (1) / outside (2) its summoner's range where the summoner stands now
+            own = bt['sm_own'].clamp(min=0); rule = bt['sm_rule']
+            opos = torch.gather(fpos, 1, own); odir = torch.gather(fdir, 1, own).clamp(0, 3)
+            ob = torch.gather(tiles, 1, opos.clamp(min=0))
+            KO = bt['sm_off'].shape[3]
+            off = torch.gather(bt['sm_off'], 2, odir[:, :, None, None, None].expand(-1, -1, 1, KO, 2)).squeeze(2)   # [B,P,KO,2]
+            rr = (ob // NC)[..., None] + off[..., 0]; cc = (ob % NC)[..., None] + off[..., 1]
+            okc = (rr >= 0) & (rr < NR) & (cc >= 0) & (cc < NC) & (torch.arange(KO, device=dev) < bt['sm_n'][..., None]) & (opos >= 0)[..., None]
+            ti = torch.gather(lut, 1, torch.where(okc, rr * NC + cc, torch.full_like(rr, G)).view(B, -1)).view(B, P, KO)
+            inr = torch.zeros(B, P, NT + 1, dtype=torch.bool, device=dev).scatter_(2, ti, torch.ones_like(ti, dtype=torch.bool))[:, :, :NT]
+            legal = legal & torch.where(rule[..., None] == 1, inr, torch.where(rule[..., None] == 2, ~inr, torch.ones_like(inr)))
+        legal = legal[..., None].expand(B, P, NT, 4)
+        if ret_gate:
+            glog = s.gate(torch.cat([hf, h_g[:, None].expand(-1, P, -1)], -1)).squeeze(-1) if s.use_sm else torch.zeros_like(plog)
+            return plog, llog, legal, remaining, glog
         return plog, llog, legal, remaining
 
 
@@ -244,7 +335,7 @@ def any_order_loss(model, bt, tgt_t, tgt_d, geo, gen):
     order is placed (tokens always); loss on the next placement."""
     B, T = tgt_t.shape; P = bt['fsl'].shape[1]
     dev = tgt_t.device
-    fval = bt['fval']
+    fval = bt['fval'] & ~bt['late'] if 'late' in bt else bt['fval']   # the operators (summon slots have no target here)
     nf = fval.sum(1)
     k = (torch.rand(B, device=dev, generator=gen) * nf.float()).floor().long()        # placed: 0 .. nf−1
     pri = torch.rand(B, P, device=dev, generator=gen).masked_fill(~fval, 2.0)
@@ -254,6 +345,7 @@ def any_order_loss(model, bt, tgt_t, tgt_d, geo, gen):
     cur_t = sslot(bt['tok_t'], bt['fsl'], torch.where(pl, ft, gslot(bt['tok_t'], bt['fsl'], -1)))
     cur_d = sslot(bt['tok_d'], bt['fsl'], torch.where(pl, fd, gslot(bt['tok_d'], bt['fsl'], 0)))
     plog, llog, legal, remaining = model(bt, cur_t, cur_d, geo)
+    remaining = remaining & fval; legal = legal & fval[:, :, None, None]
     lpp, lpl = step_logprobs(plog, llog, legal, remaining)
     tgt = (ft.clamp(min=0) * 4 + fd.clamp(min=0))
     lt = torch.gather(lpl, 2, tgt.unsqueeze(-1)).squeeze(-1)                          # [B,P]
@@ -285,7 +377,8 @@ def path_loss(model, bt, tgt_t, tgt_d, geo, gen=None):
     (lr 1e-4, 3 epochs) the greedy kept them in 35 % of the states (any-order 29 %; any-order at lr 2e-6 still only 46 %): the
     greedy layouts sit among many near-ties that any update reshuffles, whatever the prefixes."""
     B, T = tgt_t.shape; P = bt['fsl'].shape[1]
-    fval = bt['fval']; ar = torch.arange(B, device=tgt_t.device)
+    fval = bt['fval'] & ~bt['late'] if 'late' in bt else bt['fval']
+    ar = torch.arange(B, device=tgt_t.device)
     ft = gslot(tgt_t, bt['fsl'], -1); fd = gslot(tgt_d, bt['fsl'], 0)
     tgt = (ft.clamp(min=0) * 4 + fd.clamp(min=0))
     cur_t = bt['tok_t'].clone(); cur_d = bt['tok_d'].clone()

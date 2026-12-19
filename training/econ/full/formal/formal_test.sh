@@ -7,6 +7,8 @@
 #   C keyban+choice  the six non-core key bonds banned with weight 5 as in B, but the net picks its core group (the real game
 #               lets a player choose the group whatever add-ons are banned); B's seeds, so the non-core bans are B's own
 #               (SH_BAN_W draws from the seed alone) and C − B = what the core choice is worth        seeds 9,800,000 +
+#   F fixed     natural bans, always core group 0 (SH_CORE_CHOICE unset); A's seeds, so A − F = what the free choice is worth
+#               under natural bans (2026-12-19; not in the default RUNS)                                  seeds 9,700,000 +
 # RUNS="A B C" (default) picks the runs; meta.json keeps the timings of earlier runs in the same out dir.
 # usage: bash formal_test.sh <net> <tag> [games=1000] [jobs=10]
 #   <net> an exported net (models/<name> + <name>.json) or a ppo_attn .pt (exported here; needs torch)
@@ -18,7 +20,7 @@ set -uo pipefail
 NET=$1; TAG=$2; GAMES=${3:-1000}
 case $NET in /*) ;; *) NET=$PWD/$NET ;; esac   # sh_env runs in econ/full
 FULL=$(cd "$(dirname "$0")/.." && pwd); ROOT=$(cd "$FULL/../../.." && pwd)
-WHERE=${FORMAL_WHERE:-local}; export GENRS=${GENRS:-$ROOT/models/placement-v0.1.0.genrs}
+WHERE=${FORMAL_WHERE:-local}; export GENRS=${GENRS:-$ROOT/models/placement-v0.2.0.genrs}
 source "$ROOT/env.sh"; OUT=${FORMAL_OUT:-$ROOT/runs/formal/$TAG}; PYS=${PY:-python3}; JOBS=${4:-10}
 mkdir -p $OUT; OUT=$(cd "$OUT" && pwd)
 if [[ "$NET" == *.pt ]]; then $PYS $FULL/attn/export.py "$NET" $OUT/net > $OUT/export.log && NET=$OUT/net; fi
@@ -85,6 +87,7 @@ KEYW="arcaneShip:5,preciShip:5,visiShip:5,miraShip:5,docShip:5,skillfulShip:5"
 RUNS=${RUNS:-"A B C"}
 for k in $RUNS; do case $k in
   A) run A 9700000 SH_CORE_CHOICE=model ;;
+  F) run F 9700000 ;;
   B) run B 9800000 SH_CORE_BAN_W="lethaniaShip:5,sargonShip:5" SH_BAN_W="$KEYW" ;;
   C) run C 9800000 SH_CORE_CHOICE=model SH_BAN_W="$KEYW" ;;
   *) echo "unknown run $k" ;;
@@ -98,7 +101,7 @@ SECS=""; for k in $RUNS; do v=SEC_$k; SECS="$SECS\"$k\":${!v},"; done
 $PYS - "$OUT/meta.json" <<PYEOF
 import json, os, sys
 p = sys.argv[1]; m = json.load(open(p)) if os.path.exists(p) else {}
-sec = m.get('sec', {}); sec.update({${SECS}"stats": $SEC_STATS}); sec['total'] = sum(v for k, v in sec.items() if k in ('A', 'B', 'C', 'stats'))
+sec = m.get('sec', {}); sec.update({${SECS}"stats": $SEC_STATS}); sec['total'] = sum(v for k, v in sec.items() if k in ('A', 'B', 'C', 'F', 'stats'))
 m.update({"tag": "$TAG", "where": "$WHERE", "host": "$(hostname -s)", "net": "$NET", "games": $GAMES, "jobs": $JOBS, "bin": "$SH_BIN", "gen": "$GENRS", "gen_normal": "${ECON_GEN_RS_NORMAL:-}", "scorer": "${ECON_GEN_SCORER:-}", "cocoon_fix": "${SH_COCOON_FIX:-}", "no_autosell": "${SH_NO_AUTOSELL:-}", "dev_fixes": "${SH_DEV_FIXES:-}", "offer_lock": "${SH_OFFER_LOCK:-}", "live_layers": "${SH_LIVE_LAYERS:-}", "hc_branch": "${SH_HC_BRANCH:-}", "scorer_k": "${ECON_GEN_SCORER_K:-}", "enemy_buffs": "${SH_ENEMY_BUFFS}", "infer_sock": "${ECON_INFER_SOCK:-}", "gen_search": "${ECON_GEN_SEARCH:-}", "gen_search_diy": "${ECON_GEN_SEARCH_DIY:-}", "diy_tiers": "${ECON_DIY_TIERS:-}", "item_row": "${SH_ITEM_ROW:-}", "item_destroy": "${ECON_ITEM_DESTROY:-}", "offer_feat": "${ECON_OFFER_FEAT:-}", "merge_feat": "${ECON_MERGE_FEAT:-}", "map_feat": "${SH_MAP_FEAT:-}", "real_fixes": "${SH_REAL_FIXES:-}", "rl": "$CODE", "date": "$(date '+%F %T')", "sec": sec})
 m.setdefault('runs', {}).update({k: "$(date '+%F %T')" for k in "$RUNS".split()})
 json.dump(m, open(p, 'w'), ensure_ascii=False); print(json.dumps(m, ensure_ascii=False))

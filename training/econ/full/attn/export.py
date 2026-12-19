@@ -1,6 +1,7 @@
 """Export an AttnNet state dict for stronghold-rs (src/econ/attn.rs): <net> (f32 LE, tensors in spec order) + <net>.json
 {"kind": "attn", d, heads, layers, dyn, off, chess_off, item_off, tensors} (+ "team": {n, units, ui, f} for a net with the 联合模拟 teammate
-pathway, model.py team=True; TEAM=1 adds it, zero-initialised, to a net without it). With --check <npz> [N], also <net>.check.jsonl:
+pathway, model.py team=True; TEAM=1 adds it, zero-initialised, to a net without it; "pool": 1 likewise for SH_POOL_FEAT's pool_emb, POOL=1).
+With --check <npz> [N], also <net>.check.jsonl:
 N steps of that sample file with PyTorch's logits and value, for `sh_env attn-check <net> <net>.check.jsonl`.
 
 usage: python export.py <state .pt> <net path> [--check <samples.npz> [N=300]]
@@ -23,7 +24,8 @@ ffn = sd['enc.layers.0.linear1.weight'].shape[0]
 dyn = sd['ldyn.weight'].shape[1]
 heads = int(os.environ.get('HEADS', 4))
 team = 'tm_proj.weight' in sd or os.environ.get('TEAM') == '1'
-m = AttnNet(d=d, layers=L, heads=heads, ffn=ffn, dyn=dyn, team=team)
+pool = 'pool_emb.weight' in sd or os.environ.get('POOL') == '1'   # SH_POOL_FEAT's pool_emb (model.py pool=True; POOL=1 adds it at zero)
+m = AttnNet(d=d, layers=L, heads=heads, ffn=ffn, dyn=dyn, team=team, pool=pool)
 m.load_state_dict(pad_team(pad_emb(dict(sd), m), m)); m.eval()
 tensors, buf = [], []
 for k, v in m.state_dict().items():
@@ -32,8 +34,9 @@ for k, v in m.state_dict().items():
 np.concatenate(buf).astype('<f4').tofile(dst)
 spec = dict(kind='attn', d=d, heads=heads, layers=L, ffn=ffn, dyn=dyn, off=m.off.tolist(), chess_off=m.sec_off['chess'], item_off=m.sec_off['item'], tensors=tensors)
 if team: spec['team'] = dict(n=TM_N, units=TM_UNITS, ui=TM_UI, f=TM_F)
+if pool: spec['pool'] = 1
 json.dump(spec, open(dst + '.json', 'w'))
-print(f'{dst}: {sum(int(np.prod(s)) for _, s in tensors)} params, d {d} layers {L} heads {heads} ffn {ffn} dyn {dyn} team {team}')
+print(f'{dst}: {sum(int(np.prod(s)) for _, s in tensors)} params, d {d} layers {L} heads {heads} ffn {ffn} dyn {dyn} team {team} pool {pool}')
 
 if '--check' in sys.argv:
     i = sys.argv.index('--check')
@@ -83,9 +86,11 @@ if '--check-run' in sys.argv:   # reference lines from a run's own steps (a co-o
             if r.tmu is not None:
                 tmu = np.asarray(r.tmu[s], np.int64); tmf = np.asarray(r.tmf[s], np.float32)
                 b.update(tmu=T(tmu), tmf=T(tmf)); line.update(tmu=tmu.ravel().tolist(), tmf=[float(x) for x in tmf.ravel()])
+            if r.tp is not None:   # SH_POOL_FEAT: the pool-copies input per token
+                tp = np.asarray(r.tp[r.toff[s]:r.toff[s + 1]], np.float32); b.update(tp=T(tp)); line.update(tp=[float(x) for x in tp])
             lg, v = m(b)
             cands = [[int(c['ct'][j]), int(c['cA'][j]), int(c['cB'][j]), int(c['cI'][j]), int(c['cY'][j])] + [float(x) for x in cd[j]] for j in range(k1 - k0)]
             line.update(ti=ti.ravel().tolist(), tf=[float(x) for x in tf.ravel()], ptr=cp.tolist(), cands=cands, lg=[float(x) for x in lg[0]], v=float(v[0]),
                         lg_run=[float(x) for x in r.lg[k0:k1]])
             f.write(json.dumps(line) + '\n')
-    print(f'{dst}.check.jsonl: {len(steps)} steps of {rd} (team input: {r.tmu is not None})')
+    print(f'{dst}.check.jsonl: {len(steps)} steps of {rd} (team input: {r.tmu is not None}, pool input: {r.tp is not None})')
