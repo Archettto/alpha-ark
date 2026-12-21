@@ -267,4 +267,10 @@ pub struct Game<'d> {
     /// ECON_DIY: the JS call depth (frames) of the running code and the depths of the economy.js frames on it (crate::diy
     /// jsf_in / jsf_out: games.json diy.draws classifies a draw by env_full's 10-frame stack trace)
     pub jsd: i32, pub econ_d: Vec<i32>,
+    /// 联合模拟 with SH_COOP_BEACON=1: the living teammates (seat, the member count of every bond) as they stand while this seat holds
+    /// the shared match state (crate::coop Coop::take), for 信标's gift; empty otherwise and in solo
+    pub mates: Vec<(usize, Vec<f64>)>,
+    /// 联合模拟 with SH_COOP_ITEMPOOL=1: per base item (by its index) the copies the other living seats hold, refreshed like `mates`:
+    /// they count against the one shared stock (item_held); empty otherwise and in solo
+    pub mates_items: Vec<i64>,
 }

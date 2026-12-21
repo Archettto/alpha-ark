@@ -749,6 +749,8 @@ fn kazimierz_rider_skips(d: &DmgInfo) -> bool {
 }
 /// regulation.js arcaneRiderSkips(dmg): a cancelled modifier, 流失, or attack type ADDITION (addition / bond:arcane tags)
 fn arcane_rider_skips(d: &DmgInfo) -> bool {
+    // The rider follows damage to HP only: building an element gauge does not count, elemental damage to HP does.
+    if d.typ == "element" && crate::realfix::on(crate::realfix::ARCANEHP) { return true; }
     d.cancel || tagged(d, "hpLoss") || d.attack_type == "ADDITION" || tagged(d, "addition") || tagged(d, "bond:arcane")
 }
 /// regulation.js kazimierzRiderDefers / arcaneRiderDefers(dmg): element, dot and periodic hits get the rider next tick
@@ -1979,11 +1981,15 @@ fn install_arcane_extra(b: &mut Battle) {
         if !(prev > floor) { return; }
         let acc = crate::jsmath::max(floor, prev + super::kits::num(enemy.get("magic_res_add"), -1.0));
         bt.units[t].mem.insert("arcaneResAcc".into(), acc.into());
-        let effective = bt.units[t].base.res + acc;
-        let shown = crate::jsmath::min(100.0, crate::jsmath::max(0.0, effective));
-        let (official, engine) = ((100.0 - effective) / 100.0, (100.0 - shown) / 100.0);
         let mut mods: Mods = vec![("resFlat".into(), acc)];
-        if engine > 0.0 && (official - engine).abs() > 1e-9 { mods.push(("artsTakenMul".into(), official / engine)); }
+        // The effect only adds to RES. Keep the full accumulator for subsequent RES changes,
+        // but do not turn the part below zero into another damage multiplier.
+        if !crate::realfix::on(crate::realfix::ARCANERES) {
+            let effective = bt.units[t].base.res + acc;
+            let shown = crate::jsmath::min(100.0, crate::jsmath::max(0.0, effective));
+            let (legacy, engine) = ((100.0 - effective) / 100.0, (100.0 - shown) / 100.0);
+            if engine > 0.0 && (legacy - engine).abs() > 1e-9 { mods.push(("artsTakenMul".into(), legacy / engine)); }
+        }
         passive_buff(bt, t, "bond:arcane:res", mods);
     }), 0.0, Owner::None, false);
     b.every(0.2, Rc::new(|bt: &mut Battle, _s| sync_arcane_stealth(bt)), Owner::None, false);

@@ -127,6 +127,9 @@ pub(super) fn lucien(b: &Battle, e: UId, ab: &EnemyAb, leader: bool) -> Vec<Abil
 
 type Builder = fn(&EnemyAb) -> Vec<Ability>;
 pub(super) fn builder(key: &str) -> Option<Builder> {
+    if key == "enemy_10147_nsbomb" && crate::realfix::on(crate::realfix::NSBOMB) {
+        return Some(bomber);
+    }
     if !crate::realfix::on(crate::realfix::ENCOUNTERS) {
         return None;
     }
@@ -138,6 +141,53 @@ pub(super) fn builder(key: &str) -> Option<Builder> {
         "enemy_10003_trwlpl_2" => Some(plant),
         _ => None,
     }
+}
+
+// 遮天面包机: every Passive.interval seconds, unless blocked, a bomb falls where it
+// is; it lands on that point after 0.5 s.
+fn bomber(ab: &EnemyAb) -> Vec<Ability> {
+    let (Some(interval), Some(radius), Some(scale)) = (
+        ab.t(&["Passive.interval"]),
+        ab.t(&["Passive.range_radius"]),
+        ab.t(&["Passive.atk_scale"]),
+    ) else {
+        return vec![];
+    };
+    if interval <= 0. || radius <= 0. || scale <= 0. {
+        return vec![];
+    }
+    vec![Ability {
+        tick: tick_fn(move |b, e, a, dt| {
+            let elapsed = a.acc.get() + dt;
+            if !super::enemies::ready_now(interval - elapsed) {
+                a.acc.set(elapsed);
+                return;
+            }
+            a.acc.set(0.);
+            let u = &mut b.units[e];
+            if u.blocked_by.is_some() || u.hidden {
+                return;
+            }
+            let (x, y, damage) = (u.x, u.y, u.s().atk * scale);
+            b.after(
+                0.5,
+                Rc::new(move |b, _| {
+                    // the blast circle against the ally's own circle
+                    let reach = radius + crate::sim::ALLY_COLLIDER_RADIUS;
+                    for t in area_allies(b, e, x, y, reach) {
+                        b.deal_damage(Some(e), t, crate::sim::attack::DmgOpts {
+                            amount: damage, typ: "phys".into(), is_splash: true,
+                            is_projectile: true, is_skill: true, tags: vec!["enemyAbility".into()],
+                            ..Default::default()
+                        });
+                    }
+                }),
+                crate::sim::hooks::Owner::None,
+                false,
+            );
+        }),
+        ..Default::default()
+    }]
 }
 
 fn terminal(ab: &EnemyAb) -> Vec<Ability> {

@@ -28,11 +28,25 @@ fn data() -> Rc<SimData> {
 }
 
 fn battle(key: &str, n: usize) -> (Battle, UId, Vec<UId>) {
+    battle_with_op(key, n, "chess_char_1_01_a")
+}
+fn battle_with_op(key: &str, n: usize, chess: &str) -> (Battle, UId, Vec<UId>) {
+    battle_with_bonds(key, n, chess, 1, json!({}))
+}
+fn battle_with_bonds(
+    key: &str,
+    n: usize,
+    chess: &str,
+    skill: i64,
+    bonds: serde_json::Value,
+) -> (Battle, UId, Vec<UId>) {
     let route = json!({"motion":"WALK","start":[9,5],"end":[9,2],"checkpoints":[]});
-    let units:Vec<_>=(0..n).map(|i|json!({"uid":i+1,"col":3+i,"row":9,"chessId":"chess_char_1_01_a","skillIndex":1,"potential":1})).collect();
+    let units: Vec<_> = (0..n)
+        .map(|i| json!({"uid":i+1,"col":3+i,"row":9,"chessId":chess,"skillIndex":skill,"potential":1}))
+        .collect();
     let spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":90,
         "waveTemplate":{"routes":[route]}, "routes":[route],
-        "players":[{"playerId":"probe","coords":"field","units":units}],
+        "players":[{"playerId":"probe","coords":"field","units":units,"bonds":bonds}],
         "spawns":[{"enemyKey":key,"time":0,"count":1,"routeIndex":0}]});
     let mut b = Battle::new(data(), &spec, 1, "probe");
     b.start();
@@ -49,6 +63,110 @@ fn battle(key: &str, n: usize) -> (Battle, UId, Vec<UId>) {
     assert_eq!(b.error_count, 0, "{:?}", b.errors);
     (b, e, us)
 }
+#[test]
+fn arcane_res_reduction_does_not_create_vulnerability() {
+    // Isolate the enemy-side effect from attack riders by using sourceless hits.
+    let (mut b, e, _) = battle_with_bonds(
+        "enemy_1381_winman",
+        1,
+        "chess_char_6_16_a",
+        2,
+        json!({"arcaneShip":{"count":3,"tier":2,"active":true,"layers":318}}),
+    );
+    b.units[e].base.res = 2.;
+    b.units[e].mark_dirty();
+    let hit = |b: &mut Battle| {
+        let before = b.units[e].hp;
+        b.deal_damage(
+            None,
+            e,
+            DmgOpts {
+                amount: 100.,
+                typ: "arts".into(),
+                ..Default::default()
+            },
+        );
+        before - b.units[e].hp
+    };
+    for expected in [98., 99., 100., 100., 100.] {
+        let amount = hit(&mut b);
+        assert!((amount - expected).abs() < 1e-6, "damage {amount}");
+    }
+    // Extra stacks still offset later RES gains.
+    b.units[e].base.res += 10.;
+    b.units[e].mark_dirty();
+    assert!((hit(&mut b) - 93.).abs() < 1e-6);
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
+}
+
+#[test]
+fn arcane_distinguishes_gauge_from_elemental_hp_damage() {
+    let (mut b, e, us) = battle_with_bonds(
+        "enemy_1381_winman",
+        1,
+        "chess_char_6_16_a",
+        2,
+        json!({"arcaneShip":{"count":2,"tier":1,"active":true,"layers":30}}),
+    );
+    let u = us[0];
+    let hit = |b: &mut Battle, typ: &str| {
+        b.deal_damage(
+            Some(u),
+            e,
+            DmgOpts {
+                amount: 10.,
+                typ: typ.into(),
+                element: Some("burn".into()),
+                ..Default::default()
+            },
+        );
+    };
+    let hp = b.units[e].hp;
+    hit(&mut b, "element");
+    b.time += b.dt;
+    b.run_scheduled();
+    assert!(b.units[e].elem[elem_idx("burn").unwrap()] > 0.);
+    assert_eq!(b.units[e].hp, hp);
+
+    hit(&mut b, "elemental");
+    let direct = b.units[e].hp;
+    assert!(direct < hp);
+    b.time += b.dt;
+    b.run_scheduled();
+    let with_rider = b.units[e].hp;
+    assert!(with_rider < direct);
+    // Talulah's rider itself builds burn. That gauge gain cannot start a new rider.
+    b.time += b.dt;
+    b.run_scheduled();
+    assert_eq!(b.units[e].hp, with_rider);
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
+}
+
+#[test]
+fn bgsnow_block_reveals_but_does_not_override_ranged_selection() {
+    let (mut b, e, us) =
+        battle_with_bonds("enemy_1019_jshoot_2", 1, "chess_char_5_23_a", 1, json!({}));
+    let u = us[0];
+    b.queue_spawn(
+        &json!({"enemyKey":"enemy_1381_winman","time":0,"routeIndex":0,"pos":[9,4]}),
+        true,
+    );
+    b.process_spawns();
+    let other = b.enemies[1];
+    let profile = stronghold_rs::sim::ai::effective_profile(&b, u);
+    assert!(b.enemy_stealthed(e));
+    block(&mut b, e, u);
+    assert!(!b.enemy_stealthed(e));
+    assert!(b.remaining_distance(other) < b.remaining_distance(e));
+    let mut candidates = vec![e, other];
+    b.sort_enemy_targets(u, &mut candidates, profile.priority.as_deref());
+    assert_eq!(candidates, [other, e]);
+    b.sort_enemy_targets(u, &mut candidates, None);
+    assert_eq!(candidates, [e, other]);
+    b.units[u].range_keys.clear();
+    assert!(stronghold_rs::sim::ai::acquire_targets(&mut b, u, &profile).is_empty());
+}
+
 fn kit(b: &Battle, e: UId) -> Vec<Rc<Ability>> {
     ab_of_opt(b, e).unwrap().borrow().list.clone()
 }
@@ -86,6 +204,96 @@ fn status(b: &mut Battle, e: UId, key: &str, force: bool) -> bool {
         },
     )
 }
+#[test]
+fn bomber_drops_at_interval_and_checks_colliders_only_at_impact() {
+    let (mut b, e, us) = battle("enemy_10147_nsbomb", 3);
+    b.units[e].x = 5.15;
+    let atk = b.units[e].s().atk;
+    let def = b.units[us[1]].s().def;
+    for _ in 0..75 {
+        tick(&mut b);
+        b.run_scheduled();
+    }
+    assert!(us.iter().all(|&u| b.units[u].hp == 1e6));
+    b.units[e].x = 3.;
+    b.units[us[2]].x = 7.;
+    for _ in 0..14 {
+        tick(&mut b);
+        b.run_scheduled();
+    }
+    assert_eq!(b.units[us[1]].hp, 1e6);
+    for _ in 0..2 {
+        tick(&mut b);
+        b.run_scheduled();
+    }
+    assert_eq!(b.units[us[0]].hp, 1e6);
+    assert_eq!(b.units[us[1]].hp, 1e6 - (2. * atk - def));
+    assert_eq!(b.units[us[2]].hp, 1e6);
+    block(&mut b, e, us[0]);
+    for _ in 0..75 {
+        tick(&mut b);
+        b.run_scheduled();
+    }
+    assert_eq!(b.units[us[0]].hp, 1e6);
+}
+
+#[test]
+fn both_slugs_fire_at_close_range_and_burn_on_impact() {
+    for key in ["enemy_1305_mhslim", "enemy_1305_mhslim_2"] {
+        let (mut b, e, us) = battle(key, 1);
+        let u = us[0];
+        assert_eq!(b.units[e].def.enemy().attack_anim, Some((1., Some((2.0_f32 / 3.) as f64))));
+        b.units[e].x = 3.65;
+        b.units[e].atk_cd = 0.;
+        block(&mut b, e, u);
+        let dt = b.dt;
+        let atk = b.units[e].s().atk;
+        b.units[u].base.res = 30.;
+        b.units[u].mark_dirty();
+        for _ in 0..60 {
+            stronghold_rs::sim::ai::update_enemy(&mut b, e, dt);
+            if !b.projectiles.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(b.projectiles.len(), 1);
+        assert_eq!(b.projectiles[0].speed, 5.);
+        assert_eq!(b.units[u].elem[0], 0.);
+        assert_eq!(b.units[u].hp, 1e6);
+        for _ in 0..5 {
+            b.projectiles_update(dt);
+        }
+        assert_eq!(b.units[u].elem[0], atk);
+        assert!((1e6 - b.units[u].hp - atk * 0.7).abs() < 1e-5);
+        b.units[u].elem[0] = 1000. - atk;
+        let hit = DmgOpts { amount: atk, typ: "arts".into(), is_attack: true, ..Default::default() };
+        let hp = b.units[u].hp;
+        b.deal_damage(Some(e), u, hit.clone());
+        assert!((hp - b.units[u].hp - atk * 0.7 - 1200. * 0.9).abs() < 1e-5);
+        assert_eq!(b.units[u].s().res, 10.);
+        assert_eq!(b.units[u].find_buff("burnBurst").unwrap().borrow().time_left, 10.);
+        let hp = b.units[u].hp;
+        b.deal_damage(Some(e), u, hit);
+        assert!((hp - b.units[u].hp - atk * 0.9).abs() < 1e-5);
+        assert_eq!(b.error_count, 0);
+    }
+}
+
+#[test]
+fn mirror_converts_pre_reduction_damage_on_defender() {
+    let (mut b, e, us) = battle_with_op("enemy_1305_mhslim", 1, "chess_char_1_20_a");
+    let u = us[0];
+    assert!(b.skill_activate(u, "test", true));
+    let amount = b.units[u].s().def + 500.;
+    let hp = b.units[u].hp;
+    b.deal_damage(Some(e), u, DmgOpts { amount, typ: "phys".into(), ..Default::default() });
+    let anger = elem_idx("rampage").unwrap();
+    assert!((hp - b.units[u].hp - 350.).abs() < 1e-5);
+    assert!((b.units[u].elem[anger] - 75.).abs() < 1e-5);
+    assert_eq!(b.units[e].elem[anger], 0.);
+    assert_eq!(b.error_count, 0);
+}
+
 #[test]
 fn lucien_blinks_before_pulse_and_leaves_a_non_recursive_phantom() {
     let (mut b, e, us) = battle(LUCIEN, 1);

@@ -144,7 +144,7 @@ impl<'d> Game<'d> {
             layers: vec![], bonds: vec![None; d.bonds.len()], bond_count_bonus: vec![], effects: vec![], bounties: vec![], counters: Default::default(), rc: Default::default(),
             deploy_cap_bonus: 0, deploy_cap_min: 0, stats: Default::default(), credited_kills: 0.0, command: None, command_marks: vec![], command_drafts: vec![],
             loadout: vec![], deploy_map: None, deploy_field: None, legality_stale: false, temp_layers: None, defer_item_merge: 0,
-            econ_acc: vec![], econ_snap: None, econ_links: vec![], econ_bounty: 0.0, bot_fa_hunt: None, bot_focus: None, bot_focus_id: None, fm_cache: Default::default(), ended: false, merged_pieces: vec![], battle_living_chess: 0, todo_hits: 0, wrs_s: 0, real_battles: false, diy: None, jsd: 0, econ_d: vec![],
+            econ_acc: vec![], econ_snap: None, econ_links: vec![], econ_bounty: 0.0, bot_fa_hunt: None, bot_focus: None, bot_focus_id: None, fm_cache: Default::default(), ended: false, merged_pieces: vec![], battle_living_chess: 0, todo_hits: 0, wrs_s: 0, real_battles: false, diy: None, jsd: 0, econ_d: vec![], mates: vec![], mates_items: vec![],
         };
         g.bonds = g.compute_bonds();
         g

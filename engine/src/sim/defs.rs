@@ -320,6 +320,14 @@ impl SimData {
                 if let Some(e) = enemies.get_mut(k) { if e.attack_anim.is_none() { let mut d = (**e).clone(); d.attack_anim = Some((dur, Some(hit))); *e = Rc::new(d); } }
             }
         }
+        if crate::realfix::on(crate::realfix::MHSLIMCLIP) {
+            // the attack clip lasts 1 s and hits at 2 / 3 s (single precision, as in the game data)
+            for key in ["enemy_1305_mhslim", "enemy_1305_mhslim_2"] {
+                if let Some(def) = enemies.get_mut(key) {
+                    Rc::make_mut(def).attack_anim = Some((1., Some(f32::from_bits(0x3f2aaaab) as f64)));
+                }
+            }
+        }
         let stages = j.sub("stages").entries().map(|(k, v)| (k.clone(), Rc::new(StageDef::from(v)))).collect();
         let cultivate = j["cultivate"].as_object().unwrap().iter().filter_map(|(k, v)| { let o = v.as_object()?; Some((k.parse().ok()?, (o.get("atk")?.as_f64()?, o.get("def")?.as_f64()?, o.get("hp")?.as_f64()?))) }).collect();
         let stand_ins = opt("standIns").map(ops);
