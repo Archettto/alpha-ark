@@ -57,8 +57,8 @@ impl Drop for BlendGuard { fn drop(&mut self) { BLEND_T.with(|b| b.set(0.0)); } 
 /// buffs. The file maps each round to its cumulative global effect list as the official game applies it
 /// (`{"rounds": {"1": ["aceffect_enemy_7"], …}}`, a later round without an entry keeps the last listed). An enemy's HP / ATK
 /// multiplier is then the product of the listed effects' enemy_attribute_mul buffs whose enemy_exclude does not name it (each
-/// effect has its own exclusion: 攻坚装备 spares five event enemies, 补给线 also the 器物). Move speed stays the mode table's
-/// (×1.3 from R3: the replays of 99 real rounds matched the real LP loss with it, 88 vs 86, and not without, 67); no attack
+/// effect has its own exclusion: 攻坚装备 spares five event enemies, 补给线 also the 器物). Move speed uses the mode table
+/// except for solomove below (legacy ×1.3 from R3 was inferred from aggregate LP loss); no attack
 /// speed is added. Normal and leader rounds alike (the leader's HP pool keeps bloodPoint). Exclusive with SH_ENEMY_BLEND.
 fn load_buffs(var: &str) -> Option<Vec<(i64, Vec<String>)>> {
     let p = std::env::var(var).ok().filter(|s| !s.is_empty())?;
@@ -175,16 +175,33 @@ fn real_excluded_keys(d: &Data, r: i64) -> Vec<String> {
     out
 }
 
+// SH_REAL_FIXES=solomove: the real game's effect lists (SH_ENEMY_BUFFS) hold HP / ATK multipliers only.
+// The mode table's ×1.3 from round 3 stands for 急行军, which they do not contain; in a recorded real
+// round an unblocked enemy also walked at its base speed (~2.8 tiles in 8 game seconds).
+fn recorded_speed(mode: &str, leader: bool, table: f64, fix: bool) -> f64 {
+    if fix && mode == "mode_single_20" && !leader && table == 1.3 { 1.0 } else { table }
+}
+
+#[test]
+fn recorded_speed_only_removes_solo_normal_march_bonus() {
+    assert_eq!(recorded_speed("mode_single_20", false, 1.3, true), 1.0);
+    assert_eq!(recorded_speed("mode_single_20", true, 1.3, true), 1.3);
+    assert_eq!(recorded_speed("mode_multi_abyss", false, 1.3, true), 1.3);
+    assert_eq!(recorded_speed("mode_single_20", false, 1.3, false), 1.3);
+    assert_eq!(recorded_speed("mode_single_20", false, 1.0, true), 1.0);
+}
+
 /// gamedata baseEnemyScale(r): { hpMul, atkMul, speedMul, supplyHpMul?, aspdAdd? (≠ 0), roundEnemyExcludeEffect? } (0.4.1)
 fn enemy_scale(d: &Data, r: i64) -> Map<String, Value> {
     let e = d.mode.get("enemyScale").and_then(|x| x.get(r.to_string())).filter(|x| x.is_object());
     let mut m = Map::new();
     let e = match e { Some(e) => e, None => { m.insert("hpMul".into(), json!(1)); m.insert("atkMul".into(), json!(1)); m.insert("speedMul".into(), json!(1)); return m; } };
     let n = |k: &str| jsv::num_or(e.get(k), 1.0);
-    // SH_ENEMY_BUFFS: the real game's buffs (per enemy in real_override); the table's move speed only
+    // SH_ENEMY_BUFFS: per-enemy HP and ATK are applied in real_override.
     if let Some((hp, atk)) = real_mul(d, r, "") {
         m.insert("hpMul".into(), jn(hp)); m.insert("atkMul".into(), jn(atk));
-        m.insert("speedMul".into(), jn(crate::jsmath::max(0.01, n("speed"))));
+        let speed = recorded_speed(&d.mode_id, r >= d.boss_round(), n("speed"), crate::realfix::on(crate::realfix::SOLOMOVE));
+        m.insert("speedMul".into(), jn(crate::jsmath::max(0.01, speed)));
         return m;
     }
     // SH_ENEMY_BLEND: t of the way toward the other mode's multipliers on the normal rounds
@@ -722,6 +739,14 @@ pub fn settle_normal(g: &mut Game, pp: &Value) -> f64 { settle_normal_ex(g, pp, 
 /// min(cap, survivors) instead of its own counted leaks), `up` = the seat's perPlayer result of the 联防 field (a helper's
 /// coins, damage, kills)
 pub fn settle_normal_ex(g: &mut Game, pp: &Value, survivors: Option<f64>, up: Option<&Value>) -> f64 {
+    let loss = settle_normal_stay(g, pp, survivors, up);
+    // eliminateBroken (the match then finishes: no player is left); eliminate() drops the temp layers and returns every
+    // piece's pool copies (a 自选 piece's to the stock: games.json diy.stock)
+    if g.lp <= 0.0 { g.lp = 0.0; g.alive = false; g.temp_layers = None; g.eliminate_copies(); }
+    loss
+}
+/// settle_normal_ex without the elimination (the co-op settle with the shared item stock: settle.js eliminates after every seat)
+pub fn settle_normal_stay(g: &mut Game, pp: &Value, survivors: Option<f64>, up: Option<&Value>) -> f64 {
     let d = g.d;
     let cap = d.lp_cap_per_round() as f64;
     let leaked: Vec<&Value> = pp.get("leaked").and_then(|x| x.as_array()).map(|a| a.iter().filter(|l| jsv::truthy(Some(l)) && l.get("counted") != Some(&json!(false))).collect()).unwrap_or_default();
@@ -757,9 +782,6 @@ pub fn settle_normal_ex(g: &mut Game, pp: &Value, survivors: Option<f64>, up: Op
     g.dispatch(crate::ev::Hook::BattleResult, &mut ev);
     // 0.4.1: the temp layers stay until the next onPrepStart (match/prep.js deletes them there)
     g.recompute();
-    // eliminateBroken (the match then finishes: no player is left); eliminate() drops the temp layers and returns every
-    // piece's pool copies (a 自选 piece's to the stock: games.json diy.stock)
-    if g.lp <= 0.0 { g.lp = 0.0; g.alive = false; g.temp_layers = None; g.eliminate_copies(); }
     loss
 }
 

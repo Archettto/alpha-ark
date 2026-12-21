@@ -81,12 +81,14 @@ impl Battle {
     pub fn sort_enemy_targets(&mut self, attacker: UId, cands: &mut Vec<UId>, priority: Option<&str>) {
         if cands.len() <= 1 { return; }
         let air_first = priority == Some("fly");
+        // "hatredDesc" (hatred, descending) does not put the blocked enemy first
+        let prefer_blocked = priority != Some("hatredDesc");
         let (ax, ay) = (self.units[attacker].x, self.units[attacker].y);
         let mut keyed: Vec<(UId, f64, f64, f64, f64, f64)> = vec![];
         for &e in cands.iter() {
-            let b = if self.units[e].blocked_by == Some(attacker) { 0.0 } else { 1.0 };
+            let b = if prefer_blocked && self.units[e].blocked_by == Some(attacker) { 0.0 } else { 1.0 };
             let p = match priority {
-                None => 0.0,
+                None | Some("hatredDesc") => 0.0,
                 Some("fly") => if self.units[e].is_flying() { 0.0 } else { 1.0 },
                 Some("ground") => if self.units[e].is_flying() { 1.0 } else { 0.0 },
                 Some("lowDef") => self.units[e].s().def, Some("highDef") => -self.units[e].s().def,

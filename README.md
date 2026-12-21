@@ -67,7 +67,10 @@ English summary: [below](#english).
 - **敌人增益**：敌人召唤或分裂出的单位按自己的排除名单计算增益，不再沿用母体的血量和攻击倍数（`childexcl`）；每个增益相乘后血量和攻击取整（`buffround`）。
 - **首领血池**：开场血池比复刻版多单份的 1%，向下取整（`poolextra`，35 场实机首领战全部一致）。
 - **首领战的时间和结算**：单人首领战倒计时按每秒 1.5 倍战斗时间走，复刻版是 2 倍（`bossclock`，由实机记录推算）；首领战每秒 20 步（`bossstep`）；每次命中转成单精度再向上取整后扣血池（`hitround`），同一步的命中一起结算（`bossack`）。
-- **补上的敌人技能**：残党 / 巫王乐团的圆号手和鼓手（`orchestra`），卢西恩、聆风猎手、破城者、暴走食人花等悬赏敌人（`encounters`）。
+- **补上的敌人技能**：残党 / 巫王乐团的圆号手和鼓手（`orchestra`），卢西恩、聆风猎手、破城者、暴走食人花等悬赏敌人（`encounters`）；遮天面包机没被阻挡时每 2.5 秒投一颗炸弹，复刻版里它整场没有伤害（`nsbomb`）。
+- **源石虫**：灼热源石虫和炽焰源石虫的攻击动画时长和出手时刻改用游戏数据（`mhslimclip`）；弹速是 5，贴身时也走弹道（`mhslim`）。
+- **干员和盟约**：镜匠 2 技能把受到的伤害转成狂躁损伤，记在受击的单位上，不是攻击者（`mirrortarget`）；奥术只降低法术抗性，降到 0 以下不再额外放大法术伤害（`arcaneres`），灼燃等损伤的积累不再触发奥术的追加伤害（`arcanehp`）；鸿雪按仇恨顺序选目标，不优先打自己阻挡的敌人（`snowtarget`）。
+- **移动速度**：实机每回合下发的增益里没有加速，`solomove` 去掉单人普通波次第 3 回合起的 ×1.3。**训练和正式测试不用这一项**（`all,-solomove`），敌人保留 ×1.3，比实机难。
 - **敌人属性**：数据里写明为 0 的数值不再被换成默认值（`zerostats`）；斩胄之剑、破胄之锤去掉没有定义的常驻免疫（`statusimmune`）；移动速度下限（`speedfloor`）；潜伏者的嘲讽等级不再重复扣减（`stalkertaunt`）。
 - **数值精度**：时间步长、敌人技能冷却、伤害减免、攻击间隔和移动改用定点数（`fixedstep`、`skillclock`、`fpdamage`、`fpinterval`、`fpmove`）。
 - **联防**（只影响联合模拟）：援助战场里敌人召唤出的单位保留自己的标记，不和波次里的敌人混在一起（`childslot`）。
@@ -81,7 +84,7 @@ English summary: [below](#english).
 
 ### 训练环境与复刻版默认规则的不同
 
-下面每一项都有开关，关掉就和复刻版一致。正式测试（`formal_test.sh`）默认全部打开，训练时也全部打开。
+下面每一项都有开关，关掉就和复刻版一致。正式测试（`formal_test.sh`）和训练时都打开，只有 `solomove` 例外（见上一节「移动速度」）。
 
 | 开关 | 内容 |
 |---|---|
@@ -93,7 +96,7 @@ English summary: [below](#english).
 | `SH_NO_AUTOSELL` | 整备区满时，休整期结束不再自动卖掉最弱的一张（原来的训练环境沿用复刻版机器人的做法），和游戏一致。 |
 | `ECON_DIY_TIERS` | 选择自编只开放 5 阶。 |
 | `SH_COCOON_FIX`、`SH_DEV_FIXES=all` | 跟进上游 dev 分支已经修复的问题：茧的闪避只在血量第一次跌破 75% / 50% / 25% 时各触发一次（上游 #1094；原来跌破 75% 后闪避一直不结束），以及另外 28 项修正（敌人技能、盟约、装备、自选干员、商店冻结等，`engine/src/devfix.rs` 逐项列出上游提交）。移动速度仍按第 3 回合起 ×1.3。 |
-| `SH_REAL_FIXES=all` | 上一节的全部战斗修正，共 25 项；另外，实机敌人强度下首领战中途召唤的单位（刺胄之弹、余音等）按自己的排除名单计算增益，和波次里的敌人一样。可以用 `all,-<名字>` 单独关掉某一项，名字列在 `engine/src/realfix.rs`。恢复 v0.3.0 发布时的规则：`storm,chaindecay,chargereset,beast,shellzone,summonexcl`。 |
+| `SH_REAL_FIXES=all` | 上一节的全部战斗修正，共 33 项（v0.3.1 发布时是 25 项）；正式测试默认是 `all,-solomove`；另外，实机敌人强度下首领战中途召唤的单位（刺胄之弹、余音等）按自己的排除名单计算增益，和波次里的敌人一样。可以用 `all,-<名字>` 单独关掉某一项，名字列在 `engine/src/realfix.rs`。恢复 v0.3.1 发布时的规则：`all,-nsbomb,-mhslim,-mhslimclip,-mirrortarget,-arcaneres,-arcanehp,-solomove,-snowtarget`；v0.3.0 发布时的规则：`storm,chaindecay,chargereset,beast,shellzone,summonexcl`。 |
 | `SH_LIVE_LAYERS=all` | 上一节的两项经济修正。 |
 
 ### 敌人属性系数（规程 20，单人）
@@ -154,18 +157,19 @@ English summary: [below](#english).
 
 ## 结果
 
-模型 v0.3.1（见 Releases）：经济模型 econ-v0.3.1（从 v0.3.0 起在新引擎和新站位下续训 30 轮，每轮 5000 局）加站位生成器 placement-v0.2.0。测试条件是单人难度 20（规程 20），实机敌人强度，上面的规则开关全部打开（`formal_test.sh` 的默认）加 `SH_MAP_FEAT=1`，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。两列用的是同一版引擎、同一批种子，标准误 0.1–0.2 个点。
+模型 v0.3.1（见 Releases）：经济模型 econ-v0.3.1（从 v0.3.0 起在新引擎和新站位下续训 30 轮，每轮 5000 局）加站位生成器 placement-v0.2.0。测试条件是单人难度 20（规程 20），实机敌人强度，规则开关用 `formal_test.sh` 的默认（`SH_REAL_FIXES=all,-solomove`，其余全开）加 `SH_MAP_FEAT=1`，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。三列用的是同一批种子，标准误 0.1–0.2 个点。
 
-| 指标 | **v0.3.1**（econ-v0.3.1 + placement-v0.2.0） | v0.3.0（econ-v0.3.0 + placement-v0.1.0） |
-|---|---|---|
-| 6 个隐藏核心的平均通过率（全部对局） | **98.5%** | 96.0% |
-| 突袭前阵亡 | 0.5% | 1.9% |
-| 突袭通过 | 99.3% | 97.6% |
-| 打到隐藏核心后，6 个全清 | 97.3% | 95.0% |
-| 胄（最难的隐藏核心），打到后 | 98.7% | 97.8% |
+| 指标 | **v0.3.1，现在的规则** | v0.3.1，发布时的规则 | v0.3.0，v0.3.1 发布时的规则 |
+|---|---|---|---|
+| 6 个隐藏核心的平均通过率（全部对局） | **97.9%** | 98.5% | 96.0% |
+| 突袭前阵亡 | 0.8% | 0.5% | 1.9% |
+| 突袭通过 | 98.9% | 99.3% | 97.6% |
+| 打到隐藏核心后，6 个全清 | 96.6% | 97.3% | 95.0% |
+| 胄（最难的隐藏核心），打到后 | 98.2% | 98.7% | 97.8% |
 
-- **提升来自新的站位生成器**。两个经济模型都用 placement-v0.2.0 时，1000 局的成绩没有可测的差别（配对差 −0.2 ± 0.4 个点）。
-- v0.3.0 发布时的成绩是 96.6%，用的是当时的引擎规则；在现在的规则下重测是 96.0%。
+- **现在的规则更难一点**：v0.3.1 发布后新增的战斗修正（`SH_REAL_FIXES`，见上文）让平均通过率降了 0.6 个点（同种子配对 −0.59 ± 0.10）。模型没有在这些修正下训练过。v0.3.0（econ-v0.3.0 + placement-v0.1.0）没有在现在的规则下重测。
+- **v0.3.1 比 v0.3.0 的提升来自新的站位生成器**。两个经济模型都用 placement-v0.2.0 时，1000 局的成绩没有可测的差别（配对差 −0.2 ± 0.4 个点，v0.3.1 发布时的规则）。
+- v0.3.0 发布时的成绩是 96.6%，用的是当时的引擎规则。
 
 **网页复刻版上的成绩**：在未修改的网页复刻版（上游 dev 分支 7c8cb5db，按它自己的规则，不含上面引擎里的修正；敌人血量和攻击与实机一致，移动速度不加成）上，v0.3.1 打 1000 局：突袭前阵亡 0.2%，突袭通过 99.7%，打过本局的隐藏核心 98.8%（95% 置信区间 97.9%–99.3%）。复刻版每局只打本局自己的隐藏核心（上表是 6 个都打）；站位是 placement-v0.2.0 的贪心站位，召唤物不上场。v0.3.0 当时在 8772b8fc 上的成绩是 98.6%，复刻版版本和站位方法都不同。复现方法见[在网页复刻版上复现](#在网页复刻版上复现)。
 
@@ -177,7 +181,7 @@ English summary: [below](#english).
 - **v0.3.1 起的配装变化**：空弦固定用 1 技能，霍尔海雅换成另一个模组（`uniequip_003_heyak`），其余不变。
 - **策略只训练了「复奏」**：其他策略模型没有见过，直接使用效果没有保证（引擎已移植复奏、小贾斯汀、阿米娅、华法琳，见「联合模拟」）。
 - **选择自编**：自选池只有莫菲丝和赤刃明霄陈，只开放 5 阶。
-- **规则是陆续加进训练的**：上面的规则开关和模型输入是在 T5（共 1399 轮）训练途中依次打开的，例如 `SH_REAL_FIXES` 和地图输入都从第 1336 轮起。v0.3.1 续训时已打开 `SH_REAL_FIXES` 的前 20 项，最后 5 项（`bossack`、`fpdamage`、`fpinterval`、`fpmove`、`childslot`）是之后加的。
+- **规则是陆续加进训练的**：上面的规则开关和模型输入是在 T5（共 1399 轮）训练途中依次打开的，例如 `SH_REAL_FIXES` 和地图输入都从第 1336 轮起。v0.3.1 续训时已打开 `SH_REAL_FIXES` 的前 20 项，最后 5 项（`bossack`、`fpdamage`、`fpinterval`、`fpmove`、`childslot`）和发布之后新增的 8 项都没有参加训练。
 
 ## 快速开始
 
@@ -229,6 +233,10 @@ SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 
 - **训练**：`ppo_attn.py --coop-nets` 同时训练 4 个模型：都从 `econ-v0.3.0.pt` 出发（加上为 0 的队友通路），每轮用 4 个当前模型打一批联合模拟，每个模型只用自己策略那个座位的轨迹做 PPO 更新（优势按策略各自归一化）。每个策略的检查点和导出在 `<运行目录>/<策略>/`（`state.pt`、`cur`、`log.txt`），每轮每个策略打一行日志。`ECON_CMD_CAND=1` 时只给小贾斯汀的模型加指令的类型行（按 `widen_cmd.py` 的规则复制「刷新」那一行），其他策略不会出现这个候选。
 - **小贾斯汀的指令**：`ECON_CMD_CAND=1` 时，指令可用就作为一个候选（类型 13）交给模型决定。
 - **一致性**：首领配对和联防波次与复刻版逐项对拍（`engine/tests/coop_ref.rs`，参考数据由 `engine/tools/coop_ref.mjs` 用复刻版生成）；Rust 前向和 PyTorch 在带队友信息的步上一致（`export.py --check-run` + `sh_env attn-check`）；单人模式的输出和改动前逐字节相同。
+- **队友之间的规则**：下面三项复刻版有、引擎原来没有，现在联合模拟里默认打开，各有一个开关，设为 0 关闭（三项都关时输出和以前逐字节相同）；和复刻版逐步对拍一致（`engine/tests/coop_team_card_*.rs`、`coop_beacon_*.rs`、`coop_item_pool_*.rs`）。
+  - `SH_COOP_TEAMCARD`：写着「若存在其他队友则他们也获得」的策略卡发给所有存活的队友，原来只给选卡的人。
+  - `SH_COOP_BEACON`：信标销毁的干员，在下一回合开始时送给相应盟约人数最多的队友，原来直接消失。
+  - `SH_COOP_ITEMPOOL`：四个人共用一份装备库存，原来每人各有一份。
 - **站位**：站位生成器 / 打分器按座位各自运行，和单人一样，它的目标里没有联防。
 - **暂不支持**：隐藏核心分支训练（`SH_HC_BRANCH`）、其他难度。
 
@@ -277,11 +285,11 @@ by Hypergryph or Yostar; non-commercial use only.**
   full games per PPO iteration; reproducible game by game.
 - `training/`: the attention-based economy policy (PPO), the placement generator (imitation, then RL on real battles), the JS reference
   environment and the formal test protocol.
-- Rules: every difference from the remake has a switch (off = the remake). The formal test and training turn them all on: real-game
+- Rules: every difference from the remake has a switch (off = the remake). The formal test and training turn them on (all but `solomove`: solo normal waves keep the ×1.3 move speed from round 3, harder than the real game): real-game
   enemy scaling, the real game's equipment-row / reward-offer / shop-lock / bench rules, upstream's dev-branch fixes (`SH_COCOON_FIX`,
-  `SH_DEV_FIXES`), and fixes for remake bugs upstream has not fixed yet (`SH_REAL_FIXES`: 25 combat fixes, from the game's data tables and recorded real matches; `SH_LIVE_LAYERS`: two
+  `SH_DEV_FIXES`), and fixes for remake bugs upstream has not fixed yet (`SH_REAL_FIXES`: 33 combat fixes, 25 of them in v0.3.1, from the game's data tables and recorded real matches; `SH_LIVE_LAYERS`: two
   bond-layer traits).
-- Results above: v0.3.1 (econ-v0.3.1 + placement-v0.2.0, release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules: 98.5% mean hidden-core clear rate over all six cores and all games, 0.5% eliminated before the Final Assault, 99.3% Final Assault wins. v0.3.0 (econ-v0.3.0 + placement-v0.1.0) on the same engine and seeds: 96.0% (96.6% under the rules of its release). The gain comes from the new placement generator: with placement-v0.2.0 the two economy nets do not differ measurably (1,000 paired games, −0.2 ± 0.4 points). Skills are fixed by hand
+- Results above: v0.3.1 (econ-v0.3.1 + placement-v0.2.0, release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules: 97.9% mean hidden-core clear rate over all six cores and all games, 0.8% eliminated before the Final Assault, 98.9% Final Assault wins. Under the rules of the v0.3.1 release (25 combat fixes), same seeds: v0.3.1 98.5%, v0.3.0 (econ-v0.3.0 + placement-v0.1.0) 96.0% (96.6% under the rules of its own release). The gain comes from the new placement generator: with placement-v0.2.0 the two economy nets do not differ measurably (1,000 paired games, −0.2 ± 0.4 points). Skills are fixed by hand
   per operator; only the 复奏 strategy was trained.
 - On the unmodified web remake (upstream dev 7c8cb5db, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with v0.3.1: 0.2% eliminated before the Final Assault, 99.7% Final Assault wins, 98.8% of games clear their own hidden core (95% CI 97.9–99.3%), with placement-v0.2.0's greedy layout and no fielded summons. To reproduce: `scripts/fetch_upstream.sh --dev` (upstream dev 7c8cb5db, unmodified), put econ-v0.3.1 (+ .json) and placement-v0.2.0.pt in `models/`, then
   `SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 1000 9700000 8` (needs Node.js 22+ and uv; results and `stats.md` in `runs/upeval/v0.3.1/`).
@@ -290,7 +298,9 @@ by Hypergryph or Yostar; non-commercial use only.**
   the remake's 0.4.1 co-op: band draft with one skip, shared pools, 6-card SP draft, 联防, paired boss fields on one pool and the team LP,
   the co-op hidden-core gate), writing one games[] entry per seat. Ported strategies: 复奏, 小贾斯汀 (`ECON_CMD_CAND=1` makes its command a
   candidate), 阿米娅, 华法琳. The four seats' prep decisions interleave one at a time (order reshuffled every cycle), so a buy leaves the
-  shared pool before the next seat's next decision. One net per strategy: `ECON_COOP_NETS=band_bonus=<net>,band_fund=<net>,…`. Each seat
+  shared pool before the next seat's next decision. On by default, =0 turns each off: `SH_COOP_TEAMCARD` (a team card reaches every living
+  seat), `SH_COOP_BEACON` (信标 sends the operator it destroys to a teammate), `SH_COOP_ITEMPOOL` (one equipment stock for the four
+  seats). One net per strategy: `ECON_COOP_NETS=band_bonus=<net>,band_fund=<net>,…`. Each seat
   sees its three teammates as snapshotted at the match start, every round start and every round end (never mid-prep): operators on the board
   and in hand (id, items, on board), the 26 bonds' layers and active state, LP, alive, shop level, band, deploy count — a pathway into the
   global token whose output projection starts at zero (co-op `SH_TOK=1` runs add `tmu.i16` / `tmf.f16`). Reward per seat: 30 ×

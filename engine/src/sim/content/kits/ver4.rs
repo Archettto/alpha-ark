@@ -193,12 +193,23 @@ fn caledo_dev(b: &mut Battle, u: UId) -> Kit {
                     let unit = c.unit;
                     // mirrorCut(unit, resist, ep)
                     let mut bs = BuffSpec::new(MIRROR_KEY); bs.tags = vec!["skill".into()];
-                    bs.injury_fn = Some(Rc::new(move |_b2: &mut Battle, ev: &mut crate::sim::attack::InjuryEvent| {
+                    bs.injury_fn = Some(Rc::new(move |battle: &mut Battle, ev: &mut crate::sim::attack::InjuryEvent| {
                         if ev.typ != "phys" && ev.typ != "arts" { return; }
                         let before = ev.amount;
                         ev.amount = before * (1.0 - resist);
+                        // the unit that was hit takes the 狂躁, from the damage before the
+                        // reduction; hits without a source count too
+                        if crate::realfix::on(crate::realfix::MIRRORTARGET) {
+                            if ep > 0.0 && before > 0.0 {
+                                battle.deal_damage_req(Some(unit), Some(unit), ev.target, DmgOpts {
+                                    amount: before * ep, typ: "element".into(), element: Some(RAMPAGE.into()),
+                                    tags: vec!["skill".into()], ..Default::default()
+                                }, None);
+                            }
+                            return;
+                        }
                         let src = match ev.source { Some(s) => s, None => return };
-                        if !(ep > 0.0) || !(before > 0.0) || src == unit || !_b2.units[src].alive { return; }
+                        if !(ep > 0.0) || !(before > 0.0) || src == unit || !battle.units[src].alive { return; }
                         ev.defer(Rc::new(move |b3: &mut Battle| {
                             if !b3.units[src].alive { return; }
                             b3.deal_damage_req(Some(unit), Some(unit), src, DmgOpts { amount: before * ep, typ: "element".into(), element: Some(RAMPAGE.into()),

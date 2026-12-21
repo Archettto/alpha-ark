@@ -321,7 +321,8 @@ impl Battle {
         if el.into_iter().any(|e| !skip.as_ref().map(|f| f(self, e)).unwrap_or(false)) { return true; }
         if self.skill_ally_target_in(u, &keys) { return true; }
         if prof.fortress { todo!("fortress default condition"); }
-        if !self.units[u].blocking.is_empty() && self.blocked_targets(u, Some(prof.rule())).into_iter().any(|e| !skip.as_ref().map(|f| f(self, e)).unwrap_or(false)) { return true; }
+        if !self.units[u].blocking.is_empty() && prof.priority.as_deref() != Some("hatredDesc")
+            && self.blocked_targets(u, Some(prof.rule())).into_iter().any(|e| !skip.as_ref().map(|f| f(self, e)).unwrap_or(false)) { return true; }
         !sk(self, u).trigger_ranges.is_empty() && self.skill_extra_trigger_satisfied(u, true)
     }
     /// addTriggerRange(fn, { attackOnly }): an extra DEFAULT-trigger range; returns the handle its unregister fn removes

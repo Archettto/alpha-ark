@@ -753,9 +753,12 @@ fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
     for &t in &targets.clone() {
         if deferred { continue; }
         let atk_scale = b.units[e].eprofile.atk_scale;
-        if ranged_shot && hypot(b.units[t].x - b.units[e].x, b.units[t].y - b.units[e].y) > 0.75 {
+        let slug = matches!(b.units[e].def_id.as_str(), "enemy_1305_mhslim" | "enemy_1305_mhslim_2")
+            && crate::realfix::on(crate::realfix::MHSLIM);
+        if ranged_shot && (slug || hypot(b.units[t].x - b.units[e].x, b.units[t].y - b.units[e].y) > 0.75) {
             let tt = typ.clone();
-            b.add_projectile(super::projectiles::ProjSpec { from: e, target: t, speed: super::projectiles::speed_of("enemy"), source: Some(e), hit_dead: false, from_xy: None, visual: "enemy",
+            let speed = if slug { 5.0 } else { super::projectiles::speed_of("enemy") };
+            b.add_projectile(super::projectiles::ProjSpec { from: e, target: t, speed, source: Some(e), hit_dead: false, from_xy: None, visual: "enemy",
                 on_hit: std::rc::Rc::new(move |bt: &mut Battle, tgt: Option<UId>, _x: f64, _y: f64| {
                     let tgt = match tgt { Some(x) => x, None => return };
                     if !bt.units[tgt].alive || (!bt.units[e].alive && !ranged_shot) { return; }

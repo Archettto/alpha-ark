@@ -7,14 +7,15 @@
 //! ECON_OFFER_WAIT, the candidate fixes …).
 //!
 //! Each seat is its own `Game` (the player state and every economy rule of the solo port, unchanged). The match state the
-//! seats share in the remake — the shop / waves / draft / bots / meta RNG streams, the chess pool, the item pool and the uid
-//! sequence — lives in exactly one of them at a time and is handed to the seat that acts (`Coop::take`), so the seats draw
+//! seats share in the remake — the shop / waves / draft / bots / meta RNG streams, the chess pool, the item pool (SH_COOP_ITEMPOOL=0:
+//! only its debt) and the uid sequence — lives in exactly one of them at a time and is handed to the seat that acts (`Coop::take`), so the seats draw
 //! on one stream in the remake's order (seat order, as its bots play). The 自选 data view (crate::diy, thread-local) moves
 //! with it.
 //!
 //! The match: INFO_CHECK (co-op: no core-group choice; the bans are the mode's) → BAND_DRAFT (order shuffled on the draft
 //! stream; one skip per seat; no duplicates) → CUSTOM_CHECK (ECON_DIY) → rounds: ROUND_START (every seat's startRound, then
-//! every seat's onRoundStart, then recompute) → SP_DRAFT (the mode's 6 cards, order shuffled, a taken card is gone) → PREP
+//! every seat's onRoundStart, then recompute) → SP_DRAFT (the mode's 6 cards, order shuffled, a taken card is gone;
+//! a team card reaches every living seat: SH_COOP_TEAMCARD; 信标's gift at the round start: SH_COOP_BEACON) → PREP
 //! (every seat's prep start, then each seat's policy steps and layout in seat order, then every seat's prep end) → COMBAT
 //! (each seat's own field, seed n:<round>:<seat>) → 联防 (helpers fight the leakers' counted leaks) → SETTLE; R14 / R15:
 //! the boss fields of the round's pairs share one leader pool and the team LP, then the Hidden Core when eligible.
@@ -66,9 +67,67 @@ impl<'d> Coop<'d> {
     pub fn take(&mut self, i: usize) -> &mut Game<'d> {
         if self.holder != i { let (a, b) = two_mut(&mut self.seats, self.holder, i); swap_shared(a, b); self.holder = i; }
         if self.view_at != i { self.views[self.view_at] = crate::diy::take_view(); crate::diy::put_view(std::mem::take(&mut self.views[i])); self.view_at = i; }
+        if beacon_on() {
+            let m = (0..SEATS).filter(|&k| k != i && self.seats[k].alive).map(|k| (k, self.seats[k].bonds.iter().map(|s| s.map(|s| s.count).unwrap_or(0.0)).collect())).collect();
+            self.seats[i].mates = m;
+        }
+        if item_pool_on() {
+            let mut n = std::mem::take(&mut self.seats[i].mates_items);
+            n.clear(); n.resize(self.seats[i].d.items.len(), 0);
+            for (k, g) in self.seats.iter().enumerate() { if k != i && g.alive { g.add_items_held(&mut n); } }
+            self.seats[i].mates_items = n;
+        }
         &mut self.seats[i]
     }
     pub fn alive(&self) -> Vec<usize> { (0..SEATS).filter(|&i| self.seats[i].alive).collect() }
+    /// choices.js applyCard for the card seat i picked: the picker, then — a team tactic card (「若存在其他队友则他们也获得」) under
+    /// SH_COOP_TEAMCARD (on by default) — every other living seat in seat order. Each target holds the shared match state while the card is
+    /// applied to it, so the RNG streams, the pools and the uid sequence move in the remake's order.
+    pub fn apply_card(&mut self, i: usize, card: &Value) {
+        self.take(i).apply_card(card);
+        let team = card.get("kind").and_then(|x| x.as_str()) == Some("tactic") && crate::jsv::truthy(card.get("team"));
+        if !team || !team_card_on() { return; }
+        for k in self.alive() { if k != i { self.take(k).apply_card(card); } }
+    }
+    /// PlayerState.eliminate of seat i: its operators' copies back to the pool, its items' debt repaid, its temp layers gone; it no longer
+    /// counts for the shared item stock
+    pub fn eliminate(&mut self, i: usize) {
+        let g = self.take(i);
+        g.lp = 0.0; g.alive = false; g.temp_layers = None;
+        g.eliminate_copies(); g.eliminate_items();
+    }
+    /// the seats' onRoundStart (Match.startRound after every startRound): each living seat's dispatch in seat order, then what an
+    /// eliminated seat still has pending (dispatchEliminated: 信标's gift only), then recompute
+    pub fn round_start(&mut self, alive: &[usize], r: i64) {
+        for &i in alive {
+            let mut ev = Ev { round: Some(r), ..Default::default() };
+            self.take(i).dispatch(Hook::RoundStart, &mut ev);
+            self.deliver_gifts(i);
+        }
+        for i in 0..SEATS { if !self.seats[i].alive { self.deliver_gifts(i); } }
+        for &i in alive { self.take(i).recompute(); }
+    }
+    /// effect:builtin_gift (builtinMeta.js) of seat i, in or out: the operator its 信标 destroyed goes to the teammate chosen then, or — that
+    /// one out meanwhile — to the living one with the most members of its bonds now; with nobody left it is dropped. A gift the
+    /// shared pool has no copy for waits for the next round start. Nothing pending with SH_COOP_BEACON=0.
+    /// The remake runs it among the seat's effects, inside its dispatch (so at dispatch depth 1): the effects after it only add
+    /// funds to the seat itself, so running it after the dispatch gives the same state.
+    fn deliver_gifts(&mut self, i: usize) {
+        let d = self.seats[i].d;
+        let gifts: Vec<(String, Value)> = self.seats[i].effects.iter().filter(|e| e.get("key").and_then(|x| x.as_str()) == Some("effect:builtin_gift"))
+            .map(|e| (e["id"].as_str().unwrap().to_string(), e["params"].clone())).collect();
+        for (id, p) in gifts {
+            let c = match p["chessId"].as_str().and_then(|s| d.cid(s)) { Some(c) => c, None => { self.seats[i].remove_effect(&id); continue } };
+            let bonds: Vec<crate::data::BId> = p["bonds"].as_array().unwrap().iter().filter_map(|b| d.bid(b.as_str().unwrap())).collect();
+            let to = match p["toPlayerId"].as_str().and_then(seat_of).filter(|&k| self.seats[k].alive) { Some(k) => Some(k), None => self.take(i).most_bond_mate(&bonds) };
+            let to = match to { Some(k) => k, None => { self.seats[i].remove_effect(&id); continue } };
+            let g = self.take(to);
+            g.dispatch_depth += 1;
+            let got = g.grant_chess(c, false, true, "effect:builtin_gift");
+            g.dispatch_depth -= 1;
+            if got.is_some() { self.seats[i].remove_effect(&id); }
+        }
+    }
     /// the shared chess pool's invariant across the seats (pool.js: raw left + Σ held copies == cap): for every pool chess, the
     /// copies left in the one pool (the holder's) plus the copies every seat's pieces hold (piece.poolCopies, board + hand +
     /// temp, normal 1 / elite 3) equal its cap
@@ -83,6 +142,20 @@ impl<'d> Coop<'d> {
             }
             let sum: i64 = held.iter().sum();
             if e.left + sum != e.cap { return Err(format!("pool {}: left {} + held {:?} != cap {}", d.ch(c).id, e.left, held, e.cap)); }
+        }
+        Ok(())
+    }
+    /// the shared item stock's invariant (invariants.js): for every stocked item, the copies the living seats hold past its cap are
+    /// owed (item_debt), but for the fixed gift families, and nothing more is owed. Not with SH_COOP_ITEMPOOL=0
+    pub fn item_check(&self) -> Result<(), String> {
+        let d = self.seats[0].d;
+        let mut held = vec![0i64; d.items.len()];
+        for g in self.seats.iter().filter(|g| g.alive) { g.add_items_held(&mut held); }
+        for id in 0..d.items.len() as crate::data::IId {
+            if d.it(id).base != id { continue; }
+            let cap = match d.item_pool_copies(id) { Some(c) => c, None => continue };
+            let (over, debt) = ((held[id as usize] - cap).max(0), self.seats[self.holder].item_debt.get(id));
+            if debt > over || (over > debt && !d.is_unlimited_gift_item(id)) { return Err(format!("item {}: held {} cap {} debt {}", d.it(id).id, held[id as usize], cap, debt)); }
         }
         Ok(())
     }
@@ -680,6 +753,18 @@ struct PrepSt { steps_n: usize, fails: usize, froze: bool, fielded: Vec<u32>, be
 
 /// SH_COOP_PREPSEQ=1: real.coop.prepSeq, per round the seats in the order their prep decisions were made ([round, "0213…"])
 fn boss4_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_BOSS4").map(|v| v == "1").unwrap_or(false)) }
+/// a rule between teammates (co-op only): on unless its variable is 0 or empty (the default since 2026-12-21; off before)
+fn team_rule(k: &str) -> bool { std::env::var(k).map(|v| !v.is_empty() && v != "0").unwrap_or(true) }
+/// SH_COOP_TEAMCARD (2026-12-19): a picked team tactic card reaches every living seat, as in the remake (Coop::apply_card).
+/// =0: the picker only, the engine as it was before the switch
+pub fn team_card_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_TEAMCARD")) }
+/// SH_COOP_BEACON (2026-12-20): 信标 sends the operator it destroyed to a teammate at the next round start, as in the remake
+/// (Game::most_bond_mate, Coop::deliver_gifts). =0: nobody receives it, the engine as it was before the switch
+pub fn beacon_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_BEACON")) }
+/// SH_COOP_ITEMPOOL (2026-12-20): the equipment stock (economy.itemPoolCopies per item) is one for the four seats, as in the remake
+/// (pool.js SharedItemPool counts what every living player holds; Game::item_held, mates_items), and a fallen seat leaves after every
+/// seat has settled. =0: each seat counts its own items only, the engine as it was before the switch
+pub fn item_pool_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_ITEMPOOL")) }
 fn prep_seq_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_PREPSEQ").map(|v| v == "1").unwrap_or(false)) }
 
 /// the interleaved prep (2026-12-16): cycles in which every seat not yet finished makes one decision, the seats' order shuffled
@@ -895,8 +980,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             for &i in &alive { let w = crate::waves::build_normal_wave(d, &c.seats[i].setup, r); c.seats[i].wave = Some(w); }
         }
         for &i in &alive { c.take(i).ps_start_round(r); }
-        for &i in &alive { let g = c.take(i); let mut ev = Ev { round: Some(r), ..Default::default() }; g.dispatch(Hook::RoundStart, &mut ev); }
-        for &i in &alive { c.take(i).recompute(); }
+        c.round_start(&alive, r);
         snaps = snap_all(&c);
         // ---- SP_DRAFT: the mode's cards, drawn once; the order shuffled on the draft stream; a taken card is gone
         if d.sp_rounds().contains(&r) {
@@ -922,8 +1006,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
                         match cands[a].act { Act::Card(k) => k, _ => available[0] }
                     };
                     taken.push(pick);
-                    let card = cards[pick].clone();
-                    g.apply_card(&card);
+                    c.apply_card(i, &cards[pick]);
                 }
             }
         }
@@ -1022,10 +1105,13 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             }
             let up = unite.as_ref().and_then(|u| u.get("perPlayer")).and_then(|x| x.get(pid(i))).cloned();
             c.take(i);
-            crate::teach::settle_normal_ex(&mut c.seats[i], &pp, leaker_surv, up.as_ref());
+            if item_pool_on() { crate::teach::settle_normal_stay(&mut c.seats[i], &pp, leaker_surv, up.as_ref()); }
+            else { crate::teach::settle_normal_ex(&mut c.seats[i], &pp, leaker_surv, up.as_ref()); }
         }
+        // eliminateBroken after every seat's settle: until then a fallen seat's pieces still count against the pools
+        if item_pool_on() { for &i in &alive { if c.seats[i].lp <= 0.0 { c.eliminate(i); } } }
         // SH_COOP_POOLCHECK=1: the shared pool's invariant after every settle (a debugging check)
-        if std::env::var("SH_COOP_POOLCHECK").map(|v| v == "1").unwrap_or(false) { if let Err(e) = c.pool_check() { panic!("SH_COOP_POOLCHECK round {}: {}", r, e); } }
+        if std::env::var("SH_COOP_POOLCHECK").map(|v| v == "1").unwrap_or(false) { if let Err(e) = c.pool_check().and_then(|_| if item_pool_on() { c.item_check() } else { Ok(()) }) { panic!("SH_COOP_POOLCHECK round {}: {}", r, e); } }
         snaps = snap_all(&c);
         if c.alive().is_empty() { outcome = Some((false, false, false)); break; }
     }

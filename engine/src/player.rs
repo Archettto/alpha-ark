@@ -199,7 +199,7 @@ impl<'d> Game<'d> {
         }
     }
     /// round.js eliminate(): every piece's pool copies return (board, hand, temp; a 自选 piece's to this player's stock —
-    /// games.json diy.stock). The rest of eliminate (clearing the areas, item stock) is not observable in the env.
+    /// games.json diy.stock). The rest of eliminate (clearing the areas; the item stock: eliminate_items) is not observable in solo.
     pub fn eliminate_copies(&mut self) {
         let mut gives: Vec<(CId, i64)> = vec![];
         let d = self.d;
@@ -208,6 +208,16 @@ impl<'d> Game<'d> {
         for p in self.hand.iter_mut().flatten() { take(p); }
         for p in self.temp.iter_mut().flatten() { take(p); }
         for (base, n) in gives { self.pool_give(base, n as f64); }
+    }
+    /// the item part of round.js eliminate() in co-op with the shared stock: every item the seat held leaves the match, so what it
+    /// owed is repaid (the copies themselves are free again because a seat that is out is not counted: Coop::take)
+    pub fn eliminate_items(&mut self) {
+        let mut all: Vec<Piece> = vec![];
+        for p in self.board.v.iter().map(|x| &x.1).chain(self.hand.iter().flatten()).chain(self.temp.iter().flatten()) {
+            if p.kind == Kind::Item { all.push(p.clone()); }
+            all.extend(p.items.iter().cloned());
+        }
+        for p in &all { self.release_item_stock(p); }
     }
     /// removeTokensOf
     pub fn remove_tokens_of(&mut self, owner: u32) {
@@ -455,7 +465,7 @@ impl<'d> Game<'d> {
         if !self.item_mergeable(id) { return false; }
         self.item_locations(id).len() as i64 + 1 >= self.item_upgrade_num(id)
     }
-    // ---- SharedItemPool (held from this player's pieces)
+    // ---- SharedItemPool (held from this player's pieces, and in co-op the teammates': mates_items)
     pub fn item_need(&self, id: IId) -> i64 { if self.d.it(id).is_golden { 2 } else { 1 } }
     pub fn item_held(&self, id: IId) -> i64 {
         let base = self.d.it(id).base;
@@ -467,7 +477,12 @@ impl<'d> Game<'d> {
         for p in self.hand.iter().flatten() { see(p); }
         for p in self.temp.iter().flatten() { see(p); }
         for x in &self.board.v { see(&x.1); }
-        n
+        n + self.mates_items.get(base as usize).copied().unwrap_or(0)
+    }
+    /// add the copies of every item this seat holds to `n`, per base item (by its index)
+    pub fn add_items_held(&self, n: &mut [i64]) {
+        let mut see = |p: &Piece| { if p.kind == Kind::Item { if let Some(x) = n.get_mut(self.d.it(p.id).base as usize) { *x += self.item_need(p.id); } } };
+        for p in self.hand.iter().chain(self.temp.iter()).flatten().chain(self.board.v.iter().map(|x| &x.1)) { see(p); for it in &p.items { see(it); } }
     }
     pub fn item_left(&self, id: IId) -> f64 { match self.d.item_pool_copies(id) { None => f64::INFINITY, Some(cap) => ((cap - self.item_held(id)) as f64).max(0.0) } }
     pub fn item_can_gain(&self, id: IId) -> bool { self.item_left(id) >= self.item_need(id) as f64 }
