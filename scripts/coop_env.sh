@@ -6,5 +6,5 @@ export HSA_ENABLE_DXG_DETECTION=1   # ROCm 7.2.x on WSL through librocdxg
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 source env.sh
 export SH_MAP_FEAT=1 ECON_OFFER_FEAT=1 ECON_MERGE_FEAT=1 ECON_OFFER_WAIT=1 SH_ITEM_ROW=1 SH_NO_AUTOSELL=1 SH_OFFER_LOCK=1 ECON_NO_ITEM_SELL=1
-export SH_DEV_FIXES=all SH_REAL_FIXES=all SH_COCOON_FIX=1 SH_LIVE_LAYERS=all
+export SH_DEV_FIXES=all SH_REAL_FIXES=all,-solomove SH_COCOON_FIX=1 SH_LIVE_LAYERS=all
 BIN=$PWD/engine/target/release/sh_env

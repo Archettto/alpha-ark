@@ -106,7 +106,7 @@ pub fn bgsnow(b: &mut Battle, u: UId) -> Kit {
         on_start: Some(Rc::new(|bt: &mut Battle, c: &mut SkillCtx| { bt.units[c.unit].atk_cd = 0.0; })), ..Default::default() }));
     Kit {
         skill,
-        // 鸿雪 picks targets by taunt level only, without putting the enemy she blocks first.
+        // 鸿雪 picks targets in hatred order only, without putting the enemy she blocks first.
         // Blocking still reveals invisible enemies.
         trait_: crate::realfix::on(crate::realfix::SNOWTARGET).then(|| ProfileOv {
             priority: Some("hatredDesc".into()),

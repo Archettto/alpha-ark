@@ -113,9 +113,9 @@ fn parse(v: &str) -> u64 {
     for name in v.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()) {
         if name == "all" { m |= (1u64 << NAMES.len()) - 1; continue; }
         // "-name" takes a fix back out (e.g. all,-poolextra: a control run, 2026-12-18)
-        if let Some(n) = name.strip_prefix('-') { match NAMES.iter().position(|x| *x == n) { Some(i) => { m &= !(1 << i); continue; } None => panic!("SH_REAL_FIXES: unknown fix {:?}", n) } }
+        if let Some(n) = name.strip_prefix('-') { match NAMES.iter().position(|x| *x == n) { Some(i) => { m &= !(1u64 << i); continue; } None => panic!("SH_REAL_FIXES: unknown fix {:?}", n) } }
         match NAMES.iter().position(|n| *n == name) {
-            Some(i) => m |= 1 << i,
+            Some(i) => m |= 1u64 << i,
             None => panic!("SH_REAL_FIXES: unknown fix {:?} (known: all, {})", name, NAMES.join(", ")),
         }
     }
@@ -155,6 +155,11 @@ mod tests {
     fn all_includes_training_fixes_with_individual_opt_out() {
         let all = parse("all");
         assert_eq!(all, STORM | CHAINDECAY | CHARGERESET | BEAST | SHELLZONE | SUMMONEXCL | CHILDEXCL | POOLEXTRA | BOSSCLOCK | ORCHESTRA | BOSSSTEP | HITROUND | BUFFROUND | SPEEDFLOOR | ZEROSTATS | FIXEDSTEP | STALKERTAUNT | ENCOUNTERS | STATUSIMMUNE | SKILLCLOCK | BOSSACK | FPDAMAGE | FPINTERVAL | FPMOVE | CHILDSLOT | NSBOMB | MHSLIM | MIRRORTARGET | MHSLIMCLIP | ARCANERES | ARCANEHP | SOLOMOVE | SNOWTARGET);
+        // every constant is its own name's bit
+        for (n, bit) in [("childslot", CHILDSLOT), ("nsbomb", NSBOMB), ("mhslim", MHSLIM), ("mirrortarget", MIRRORTARGET), ("mhslimclip", MHSLIMCLIP), ("arcaneres", ARCANERES), ("arcanehp", ARCANEHP), ("solomove", SOLOMOVE), ("snowtarget", SNOWTARGET)] {
+            assert_eq!(parse(n), bit, "{n}");
+        }
+        assert_eq!(all.count_ones() as usize, NAMES.len());
         assert_eq!(parse("all,-bossclock"), all & !BOSSCLOCK);
         assert_eq!(parse("all,-bossclock,bossclock"), all);
         assert_eq!(parse("bossclock"), BOSSCLOCK);
