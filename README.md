@@ -233,7 +233,7 @@ SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 
 - **训练**：`ppo_attn.py --coop-nets` 同时训练 4 个模型：都从 `econ-v0.3.0.pt` 出发（加上为 0 的队友通路），每轮用 4 个当前模型打一批联合模拟，每个模型只用自己策略那个座位的轨迹做 PPO 更新（优势按策略各自归一化）。每个策略的检查点和导出在 `<运行目录>/<策略>/`（`state.pt`、`cur`、`log.txt`），每轮每个策略打一行日志。`ECON_CMD_CAND=1` 时只给小贾斯汀的模型加指令的类型行（按 `widen_cmd.py` 的规则复制「刷新」那一行），其他策略不会出现这个候选。
 - **小贾斯汀的指令**：`ECON_CMD_CAND=1` 时，指令可用就作为一个候选（类型 13）交给模型决定。
 - **一致性**：首领配对和联防波次与复刻版逐项对拍（`engine/tests/coop_ref.rs`，参考数据由 `engine/tools/coop_ref.mjs` 用复刻版生成）；Rust 前向和 PyTorch 在带队友信息的步上一致（`export.py --check-run` + `sh_env attn-check`）；单人模式的输出和改动前逐字节相同。
-- **队友之间的规则**：下面三项复刻版有、引擎原来没有，各有一个开关，默认关（关着时输出和以前逐字节相同），设为 1 打开；和复刻版逐步对拍一致（`engine/tests/coop_team_card_*.rs`、`coop_beacon_*.rs`、`coop_item_pool_*.rs`）。
+- **队友之间的规则**：下面三项复刻版有、引擎原来没有，现在联合模拟里默认打开，各有一个开关，设为 0 关闭（三项都关时输出和以前逐字节相同）；和复刻版逐步对拍一致（`engine/tests/coop_team_card_*.rs`、`coop_beacon_*.rs`、`coop_item_pool_*.rs`）。
   - `SH_COOP_TEAMCARD`：写着「若存在其他队友则他们也获得」的策略卡发给所有存活的队友，原来只给选卡的人。
   - `SH_COOP_BEACON`：信标销毁的干员，在下一回合开始时送给相应盟约人数最多的队友，原来直接消失。
   - `SH_COOP_ITEMPOOL`：四个人共用一份装备库存，原来每人各有一份。
@@ -298,7 +298,9 @@ by Hypergryph or Yostar; non-commercial use only.**
   the remake's 0.4.1 co-op: band draft with one skip, shared pools, 6-card SP draft, 联防, paired boss fields on one pool and the team LP,
   the co-op hidden-core gate), writing one games[] entry per seat. Ported strategies: 复奏, 小贾斯汀 (`ECON_CMD_CAND=1` makes its command a
   candidate), 阿米娅, 华法琳. The four seats' prep decisions interleave one at a time (order reshuffled every cycle), so a buy leaves the
-  shared pool before the next seat's next decision. One net per strategy: `ECON_COOP_NETS=band_bonus=<net>,band_fund=<net>,…`. Each seat
+  shared pool before the next seat's next decision. On by default, =0 turns each off: `SH_COOP_TEAMCARD` (a team card reaches every living
+  seat), `SH_COOP_BEACON` (信标 sends the operator it destroys to a teammate), `SH_COOP_ITEMPOOL` (one equipment stock for the four
+  seats). One net per strategy: `ECON_COOP_NETS=band_bonus=<net>,band_fund=<net>,…`. Each seat
   sees its three teammates as snapshotted at the match start, every round start and every round end (never mid-prep): operators on the board
   and in hand (id, items, on board), the 26 bonds' layers and active state, LP, alive, shop level, band, deploy count — a pathway into the
   global token whose output projection starts at zero (co-op `SH_TOK=1` runs add `tmu.i16` / `tmf.f16`). Reward per seat: 30 ×

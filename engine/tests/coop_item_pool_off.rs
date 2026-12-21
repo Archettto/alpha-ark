@@ -1,4 +1,4 @@
-// SH_COOP_ITEMPOOL unset (the default): each seat counts its own items only, so every seat can hold an item's whole stock — the
+// SH_COOP_ITEMPOOL=0: each seat counts its own items only, so every seat can hold an item's whole stock — the
 // engine before the switch
 mod coop_item_pool_common;
 use coop_item_pool_common::*;
@@ -6,8 +6,8 @@ use stronghold_rs::coop::{Coop, SEATS};
 use stronghold_rs::game::Phase;
 
 #[test]
-fn every_seat_has_its_own_stock_by_default() {
-    std::env::remove_var("SH_COOP_ITEMPOOL");
+fn every_seat_has_its_own_stock_with_the_switch_off() {
+    std::env::set_var("SH_COOP_ITEMPOOL", "0");
     let Some(s) = load() else { return };
     let id = s.ids.iter().map(|x| s.d.iid(x).unwrap()).find(|&i| s.d.it(i).tier == Some(6)).unwrap();
     let cap = s.d.item_pool_copies(id).unwrap();

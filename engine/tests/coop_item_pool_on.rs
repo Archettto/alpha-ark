@@ -1,4 +1,4 @@
-// SH_COOP_ITEMPOOL=1: one equipment stock for the four seats, as in the remake (pool.js SharedItemPool): what every living seat holds
+// SH_COOP_ITEMPOOL unset (the default: on): one equipment stock for the four seats, as in the remake (pool.js SharedItemPool): what every living seat holds
 // counts against an item's copies for all of them — in grants, shop rolls, drafts, merges —, a displayed card taken past the stock is
 // owed until a copy leaves the match, and a seat that is out frees what it held.
 mod coop_item_pool_common;
@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 
 #[test]
 fn the_seats_share_the_stock_as_in_the_remake() {
-    std::env::set_var("SH_COOP_ITEMPOOL", "1");
-    std::env::set_var("SH_COOP_BEACON", "1"); // a scene may equip a 信标: the remake draws its receiver
+    std::env::remove_var("SH_COOP_ITEMPOOL");
+    std::env::remove_var("SH_COOP_BEACON"); // on too (a scene may equip a 信标: the remake draws its receiver)
     let Some(s) = load() else { return };
     let (mut steps, mut refused, mut owed) = (0, 0, 0);
     for scene in &s.scenes {

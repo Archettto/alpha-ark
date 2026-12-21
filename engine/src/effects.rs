@@ -1301,7 +1301,7 @@ impl<'d> Game<'d> {
                         k += 1.0;
                     }
                     if !list.is_empty() { let p = (picks as i64).min(list.len() as i64); self.offer_chess(Some(list), "item", Some(tier), Some(p)); }
-                    // co-op (SH_COOP_BEACON=1, crate::coop): the original goes to the teammate with the most members of its bonds at the next
+                    // co-op (unless SH_COOP_BEACON=0, crate::coop): the original goes to the teammate with the most members of its bonds at the next
                     // round start; solo has no teammate and no gift
                     if let Some(to) = self.most_bond_mate(&bonds) {
                         let names: Vec<&str> = bonds.iter().map(|&b| self.d.bond(b).id.as_str()).collect();

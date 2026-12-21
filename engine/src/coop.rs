@@ -7,15 +7,15 @@
 //! ECON_OFFER_WAIT, the candidate fixes …).
 //!
 //! Each seat is its own `Game` (the player state and every economy rule of the solo port, unchanged). The match state the
-//! seats share in the remake — the shop / waves / draft / bots / meta RNG streams, the chess pool, the item pool (SH_COOP_ITEMPOOL=1;
-//! without it only its debt) and the uid sequence — lives in exactly one of them at a time and is handed to the seat that acts (`Coop::take`), so the seats draw
+//! seats share in the remake — the shop / waves / draft / bots / meta RNG streams, the chess pool, the item pool (SH_COOP_ITEMPOOL=0:
+//! only its debt) and the uid sequence — lives in exactly one of them at a time and is handed to the seat that acts (`Coop::take`), so the seats draw
 //! on one stream in the remake's order (seat order, as its bots play). The 自选 data view (crate::diy, thread-local) moves
 //! with it.
 //!
 //! The match: INFO_CHECK (co-op: no core-group choice; the bans are the mode's) → BAND_DRAFT (order shuffled on the draft
 //! stream; one skip per seat; no duplicates) → CUSTOM_CHECK (ECON_DIY) → rounds: ROUND_START (every seat's startRound, then
 //! every seat's onRoundStart, then recompute) → SP_DRAFT (the mode's 6 cards, order shuffled, a taken card is gone;
-//! SH_COOP_TEAMCARD=1: a team card reaches every living seat; SH_COOP_BEACON=1: 信标's gift at the round start) → PREP
+//! a team card reaches every living seat: SH_COOP_TEAMCARD; 信标's gift at the round start: SH_COOP_BEACON) → PREP
 //! (every seat's prep start, then each seat's policy steps and layout in seat order, then every seat's prep end) → COMBAT
 //! (each seat's own field, seed n:<round>:<seat>) → 联防 (helpers fight the leakers' counted leaks) → SETTLE; R14 / R15:
 //! the boss fields of the round's pairs share one leader pool and the team LP, then the Hidden Core when eligible.
@@ -81,7 +81,7 @@ impl<'d> Coop<'d> {
     }
     pub fn alive(&self) -> Vec<usize> { (0..SEATS).filter(|&i| self.seats[i].alive).collect() }
     /// choices.js applyCard for the card seat i picked: the picker, then — a team tactic card (「若存在其他队友则他们也获得」) under
-    /// SH_COOP_TEAMCARD=1 — every other living seat in seat order. Each target holds the shared match state while the card is
+    /// SH_COOP_TEAMCARD (on by default) — every other living seat in seat order. Each target holds the shared match state while the card is
     /// applied to it, so the RNG streams, the pools and the uid sequence move in the remake's order.
     pub fn apply_card(&mut self, i: usize, card: &Value) {
         self.take(i).apply_card(card);
@@ -109,7 +109,7 @@ impl<'d> Coop<'d> {
     }
     /// effect:builtin_gift (builtinMeta.js) of seat i, in or out: the operator its 信标 destroyed goes to the teammate chosen then, or — that
     /// one out meanwhile — to the living one with the most members of its bonds now; with nobody left it is dropped. A gift the
-    /// shared pool has no copy for waits for the next round start. Nothing pending without SH_COOP_BEACON=1.
+    /// shared pool has no copy for waits for the next round start. Nothing pending with SH_COOP_BEACON=0.
     /// The remake runs it among the seat's effects, inside its dispatch (so at dispatch depth 1): the effects after it only add
     /// funds to the seat itself, so running it after the dispatch gives the same state.
     fn deliver_gifts(&mut self, i: usize) {
@@ -146,7 +146,7 @@ impl<'d> Coop<'d> {
         Ok(())
     }
     /// the shared item stock's invariant (invariants.js): for every stocked item, the copies the living seats hold past its cap are
-    /// owed (item_debt), but for the fixed gift families, and nothing more is owed. Only with SH_COOP_ITEMPOOL=1
+    /// owed (item_debt), but for the fixed gift families, and nothing more is owed. Not with SH_COOP_ITEMPOOL=0
     pub fn item_check(&self) -> Result<(), String> {
         let d = self.seats[0].d;
         let mut held = vec![0i64; d.items.len()];
@@ -753,16 +753,18 @@ struct PrepSt { steps_n: usize, fails: usize, froze: bool, fielded: Vec<u32>, be
 
 /// SH_COOP_PREPSEQ=1: real.coop.prepSeq, per round the seats in the order their prep decisions were made ([round, "0213…"])
 fn boss4_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_BOSS4").map(|v| v == "1").unwrap_or(false)) }
-/// SH_COOP_TEAMCARD=1 (2026-12-19): a picked team tactic card reaches every living seat, as in the remake (Coop::apply_card). Unset
-/// or any other value: the picker only, the engine as it was before the switch
-pub fn team_card_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_TEAMCARD").map(|v| v == "1").unwrap_or(false)) }
-/// SH_COOP_BEACON=1 (2026-12-20): 信标 sends the operator it destroyed to a teammate at the next round start, as in the remake
-/// (Game::most_bond_mate, Coop::deliver_gifts). Unset or any other value: nobody receives it, the engine as it was before the switch
-pub fn beacon_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_BEACON").map(|v| v == "1").unwrap_or(false)) }
-/// SH_COOP_ITEMPOOL=1 (2026-12-20): the equipment stock (economy.itemPoolCopies per item) is one for the four seats, as in the remake
+/// a rule between teammates (co-op only): on unless its variable is 0 or empty (the default since 2026-12-21; off before)
+fn team_rule(k: &str) -> bool { std::env::var(k).map(|v| !v.is_empty() && v != "0").unwrap_or(true) }
+/// SH_COOP_TEAMCARD (2026-12-19): a picked team tactic card reaches every living seat, as in the remake (Coop::apply_card).
+/// =0: the picker only, the engine as it was before the switch
+pub fn team_card_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_TEAMCARD")) }
+/// SH_COOP_BEACON (2026-12-20): 信标 sends the operator it destroyed to a teammate at the next round start, as in the remake
+/// (Game::most_bond_mate, Coop::deliver_gifts). =0: nobody receives it, the engine as it was before the switch
+pub fn beacon_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_BEACON")) }
+/// SH_COOP_ITEMPOOL (2026-12-20): the equipment stock (economy.itemPoolCopies per item) is one for the four seats, as in the remake
 /// (pool.js SharedItemPool counts what every living player holds; Game::item_held, mates_items), and a fallen seat leaves after every
-/// seat has settled. Unset or any other value: each seat counts its own items only, the engine as it was before the switch
-pub fn item_pool_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_ITEMPOOL").map(|v| v == "1").unwrap_or(false)) }
+/// seat has settled. =0: each seat counts its own items only, the engine as it was before the switch
+pub fn item_pool_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_ITEMPOOL")) }
 fn prep_seq_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_PREPSEQ").map(|v| v == "1").unwrap_or(false)) }
 
 /// the interleaved prep (2026-12-16): cycles in which every seat not yet finished makes one decision, the seats' order shuffled

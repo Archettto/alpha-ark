@@ -1,10 +1,10 @@
-// SH_COOP_BEACON unset (the default): a 信标 gives its offer and nothing to the teammates, the engine before the switch
+// SH_COOP_BEACON=0: a 信标 gives its offer and nothing to the teammates, the engine before the switch
 mod coop_beacon_common;
 use coop_beacon_common::*;
 
 #[test]
-fn nobody_gets_the_operator_by_default() {
-    std::env::remove_var("SH_COOP_BEACON");
+fn nobody_gets_the_operator_with_the_switch_off() {
+    std::env::set_var("SH_COOP_BEACON", "0");
     let Some((d, scenes)) = load() else { return };
     let mut n = 0;
     for s in &scenes {

@@ -1,4 +1,4 @@
-// SH_COOP_TEAMCARD=1: a picked tactic card with `team` (「若存在其他队友则他们也获得」) reaches the picker and every other living seat, a
+// SH_COOP_TEAMCARD unset (the default: on): a picked tactic card with `team` (「若存在其他队友则他们也获得」) reaches the picker and every other living seat, a
 // card without it the picker only, and the seats, the uid sequence and the shared RNG streams end as in the remake (choices.js
 // applyCard) — every tactic card alone, with and without a dead seat, and drafts of four picks.
 mod coop_team_card_common;
@@ -8,7 +8,7 @@ use stronghold_rs::coop::SEATS;
 
 #[test]
 fn team_cards_reach_every_living_seat_as_in_the_remake() {
-    std::env::set_var("SH_COOP_TEAMCARD", "1");
+    std::env::remove_var("SH_COOP_TEAMCARD");
     let Some((d, cases)) = load() else { return };
     let (mut team, mut own) = (0, 0);
     for c in &cases {

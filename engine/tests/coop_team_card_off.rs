@@ -1,11 +1,11 @@
-// SH_COOP_TEAMCARD unset (the default): every tactic card, `team` or not, changes the picker only — the engine before the switch
+// SH_COOP_TEAMCARD=0: every tactic card, `team` or not, changes the picker only — the engine before the switch
 mod coop_team_card_common;
 use coop_team_card_common::*;
 use stronghold_rs::coop::SEATS;
 
 #[test]
-fn a_team_card_stays_with_the_picker_by_default() {
-    std::env::remove_var("SH_COOP_TEAMCARD");
+fn a_team_card_stays_with_the_picker_with_the_switch_off() {
+    std::env::set_var("SH_COOP_TEAMCARD", "0");
     let Some((d, cases)) = load() else { return };
     for c in cases.iter().filter(|c| c["picks"].as_array().unwrap().len() == 1) {
         let (by, id) = picks(c)[0].clone();
