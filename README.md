@@ -157,18 +157,19 @@ English summary: [below](#english).
 
 ## 结果
 
-模型 v0.3.1（见 Releases）：经济模型 econ-v0.3.1（从 v0.3.0 起在新引擎和新站位下续训 30 轮，每轮 5000 局）加站位生成器 placement-v0.2.0。测试条件是单人难度 20（规程 20），实机敌人强度，上面的规则开关全部打开（`formal_test.sh` 的默认）加 `SH_MAP_FEAT=1`，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。两列用的是同一版引擎、同一批种子，标准误 0.1–0.2 个点。
+模型 v0.3.1（见 Releases）：经济模型 econ-v0.3.1（从 v0.3.0 起在新引擎和新站位下续训 30 轮，每轮 5000 局）加站位生成器 placement-v0.2.0。测试条件是单人难度 20（规程 20），实机敌人强度，规则开关用 `formal_test.sh` 的默认（`SH_REAL_FIXES=all,-solomove`，其余全开）加 `SH_MAP_FEAT=1`，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。三列用的是同一批种子，标准误 0.1–0.2 个点。
 
-| 指标 | **v0.3.1**（econ-v0.3.1 + placement-v0.2.0） | v0.3.0（econ-v0.3.0 + placement-v0.1.0） |
-|---|---|---|
-| 6 个隐藏核心的平均通过率（全部对局） | **98.5%** | 96.0% |
-| 突袭前阵亡 | 0.5% | 1.9% |
-| 突袭通过 | 99.3% | 97.6% |
-| 打到隐藏核心后，6 个全清 | 97.3% | 95.0% |
-| 胄（最难的隐藏核心），打到后 | 98.7% | 97.8% |
+| 指标 | **v0.3.1，现在的规则** | v0.3.1，发布时的规则 | v0.3.0，v0.3.1 发布时的规则 |
+|---|---|---|---|
+| 6 个隐藏核心的平均通过率（全部对局） | **97.9%** | 98.5% | 96.0% |
+| 突袭前阵亡 | 0.8% | 0.5% | 1.9% |
+| 突袭通过 | 98.9% | 99.3% | 97.6% |
+| 打到隐藏核心后，6 个全清 | 96.6% | 97.3% | 95.0% |
+| 胄（最难的隐藏核心），打到后 | 98.2% | 98.7% | 97.8% |
 
-- **提升来自新的站位生成器**。两个经济模型都用 placement-v0.2.0 时，1000 局的成绩没有可测的差别（配对差 −0.2 ± 0.4 个点）。
-- v0.3.0 发布时的成绩是 96.6%，用的是当时的引擎规则；在现在的规则下重测是 96.0%。
+- **现在的规则更难一点**：v0.3.1 发布后新增的战斗修正（`SH_REAL_FIXES`，见上文）让平均通过率降了 0.6 个点（同种子配对 −0.59 ± 0.10）。模型没有在这些修正下训练过。v0.3.0（econ-v0.3.0 + placement-v0.1.0）没有在现在的规则下重测。
+- **v0.3.1 比 v0.3.0 的提升来自新的站位生成器**。两个经济模型都用 placement-v0.2.0 时，1000 局的成绩没有可测的差别（配对差 −0.2 ± 0.4 个点，v0.3.1 发布时的规则）。
+- v0.3.0 发布时的成绩是 96.6%，用的是当时的引擎规则。
 
 **网页复刻版上的成绩**：在未修改的网页复刻版（上游 dev 分支 7c8cb5db，按它自己的规则，不含上面引擎里的修正；敌人血量和攻击与实机一致，移动速度不加成）上，v0.3.1 打 1000 局：突袭前阵亡 0.2%，突袭通过 99.7%，打过本局的隐藏核心 98.8%（95% 置信区间 97.9%–99.3%）。复刻版每局只打本局自己的隐藏核心（上表是 6 个都打）；站位是 placement-v0.2.0 的贪心站位，召唤物不上场。v0.3.0 当时在 8772b8fc 上的成绩是 98.6%，复刻版版本和站位方法都不同。复现方法见[在网页复刻版上复现](#在网页复刻版上复现)。
 
@@ -288,7 +289,7 @@ by Hypergryph or Yostar; non-commercial use only.**
   enemy scaling, the real game's equipment-row / reward-offer / shop-lock / bench rules, upstream's dev-branch fixes (`SH_COCOON_FIX`,
   `SH_DEV_FIXES`), and fixes for remake bugs upstream has not fixed yet (`SH_REAL_FIXES`: 33 combat fixes, 25 of them in v0.3.1, from the game's data tables and recorded real matches; `SH_LIVE_LAYERS`: two
   bond-layer traits).
-- Results above: v0.3.1 (econ-v0.3.1 + placement-v0.2.0, release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules: 98.5% mean hidden-core clear rate over all six cores and all games, 0.5% eliminated before the Final Assault, 99.3% Final Assault wins. v0.3.0 (econ-v0.3.0 + placement-v0.1.0) on the same engine and seeds: 96.0% (96.6% under the rules of its release). The gain comes from the new placement generator: with placement-v0.2.0 the two economy nets do not differ measurably (1,000 paired games, −0.2 ± 0.4 points). Skills are fixed by hand
+- Results above: v0.3.1 (econ-v0.3.1 + placement-v0.2.0, release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules: 97.9% mean hidden-core clear rate over all six cores and all games, 0.8% eliminated before the Final Assault, 98.9% Final Assault wins. Under the rules of the v0.3.1 release (25 combat fixes), same seeds: v0.3.1 98.5%, v0.3.0 (econ-v0.3.0 + placement-v0.1.0) 96.0% (96.6% under the rules of its own release). The gain comes from the new placement generator: with placement-v0.2.0 the two economy nets do not differ measurably (1,000 paired games, −0.2 ± 0.4 points). Skills are fixed by hand
   per operator; only the 复奏 strategy was trained.
 - On the unmodified web remake (upstream dev 7c8cb5db, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with v0.3.1: 0.2% eliminated before the Final Assault, 99.7% Final Assault wins, 98.8% of games clear their own hidden core (95% CI 97.9–99.3%), with placement-v0.2.0's greedy layout and no fielded summons. To reproduce: `scripts/fetch_upstream.sh --dev` (upstream dev 7c8cb5db, unmodified), put econ-v0.3.1 (+ .json) and placement-v0.2.0.pt in `models/`, then
   `SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 1000 9700000 8` (needs Node.js 22+ and uv; results and `stats.md` in `runs/upeval/v0.3.1/`).
