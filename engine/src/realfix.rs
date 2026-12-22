@@ -1,12 +1,10 @@
-//! SH_REAL_FIXES (2026-12-15): opt-in fixes where the remake (upstream dev 8772b8fc, and so our port) departs from the
-//! game's own data / description, found by a check of the remake's leader kits against the game data (2026-12-15; all of them
-//! are on in training). Not upstream ports (that is
-//! SH_DEV_FIXES): each one is our reading of the official text or blackboard, documented at its call site.
-//! The value is `all` or a comma list of the short names below; unset or empty = every fix off, i.e. the engine bit for bit
-//! as before. An unknown name panics, so a typo cannot silently leave a fix off.
+//! Rules derived from client data and replays. Standard builds enable all rules.
+//! SH_SOLO_MOVE controls the single-player wave speed independently.
+//! Only the audit-switches feature interprets the full SH_REAL_FIXES mask,
+//! where an empty mask selects the old behavior.
 
 /// short names, in bit order
-const NAMES: &[&str] = &["storm", "chaindecay", "chargereset", "beast", "shellzone", "summonexcl", "childexcl", "poolextra", "bossclock", "orchestra", "bossstep", "hitround", "buffround", "speedfloor", "zerostats", "fixedstep", "stalkertaunt", "encounters", "statusimmune", "skillclock", "bossack", "fpdamage", "fpinterval", "fpmove", "childslot", "nsbomb", "mhslim", "mirrortarget", "mhslimclip", "arcaneres", "arcanehp", "solomove", "snowtarget"];
+const NAMES: &[&str] = &["storm", "chaindecay", "chargereset", "beast", "shellzone", "summonexcl", "childexcl", "poolextra", "bossclock", "orchestra", "bossstep", "hitround", "buffround", "speedfloor", "zerostats", "fixedstep", "stalkertaunt", "encounters", "statusimmune", "skillclock", "bossack", "fpdamage", "fpinterval", "fpmove", "childslot", "nsbomb", "mhslim", "mirrortarget", "mhslimclip", "arcaneres", "arcanehp", "solomove", "snowtarget", "mitmpiece", "ubba", "mmstck", "robrtapiece", "skillintro", "strikeclip"];
 
 /// `storm`: hidden 假想敌：鳍's 雷暴天气 ("周期性雷击站位密集的我方单位", Weather.interval 30) strikes the densest 3×3 of our
 /// units (Weather.atk_scale arts + Weather.ep_damage_ratio neural on each), not only a tile two units share — sim/content/regbosses.rs
@@ -101,13 +99,39 @@ pub const ARCANEHP: u64 = 1 << 30;
 pub const SOLOMOVE: u64 = 1 << 31;
 /// Use the normal ranged selector for 鸿雪, including her S2.
 pub const SNOWTARGET: u64 = 1 << 32;
+pub const MITMPIECE: u64 = 1 << 33;
+pub const UBBA: u64 = 1 << 34;
+pub const MMSTCK: u64 = 1 << 35;
+pub const ROBRTAPIECE: u64 = 1 << 36;
+pub const SKILLINTRO: u64 = 1 << 37;
+pub const STRIKECLIP: u64 = 1 << 38;
 
+#[cfg(feature = "audit-switches")]
 fn mask() -> u64 {
     static M: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *M.get_or_init(|| parse(&std::env::var("SH_REAL_FIXES").unwrap_or_default()))
 }
 
+// The movement override is evaluated only when building the wave. Other rules
+// are constants in the standard engine, including inside the per-frame loop.
+#[cfg(not(feature = "audit-switches"))]
+fn solo_move() -> bool {
+    static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| match std::env::var("SH_SOLO_MOVE").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        Ok(_) => panic!("SH_SOLO_MOVE expects 0 or 1"),
+        Err(_) => {
+            // Keep the explicit -solomove opt-out of older launch scripts.
+            let v = std::env::var("SH_REAL_FIXES").unwrap_or_default();
+            v.split(',').map(str::trim).rev()
+                .find(|s| matches!(*s, "all" | "solomove" | "-solomove")) != Some("-solomove")
+        }
+    })
+}
+
 /// the mask of an SH_REAL_FIXES value (comma-separated, evaluated left to right)
+#[cfg(any(test, feature = "audit-switches"))]
 fn parse(v: &str) -> u64 {
     let mut m = 0u64;
     for name in v.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()) {
@@ -124,7 +148,12 @@ fn parse(v: &str) -> u64 {
 
 /// is the fix `bit` (STORM, …) on
 #[inline]
-pub fn on(bit: u64) -> bool { mask() & bit != 0 }
+pub fn on(bit: u64) -> bool {
+    #[cfg(feature = "audit-switches")]
+    { mask() & bit != 0 }
+    #[cfg(not(feature = "audit-switches"))]
+    { bit & (((1u64 << NAMES.len()) - 1) & !SOLOMOVE) != 0 || (bit & SOLOMOVE != 0 && solo_move()) }
+}
 
 /// SH_REAL_TRACE=<file> (verification only): the call sites of these fixes append one JSON line per event (both with the fix on
 /// and off), tagged with the battle's seed / round / kind. Recording only reads the battle: games are the same with or without it.
@@ -154,9 +183,9 @@ mod tests {
     #[test]
     fn all_includes_training_fixes_with_individual_opt_out() {
         let all = parse("all");
-        assert_eq!(all, STORM | CHAINDECAY | CHARGERESET | BEAST | SHELLZONE | SUMMONEXCL | CHILDEXCL | POOLEXTRA | BOSSCLOCK | ORCHESTRA | BOSSSTEP | HITROUND | BUFFROUND | SPEEDFLOOR | ZEROSTATS | FIXEDSTEP | STALKERTAUNT | ENCOUNTERS | STATUSIMMUNE | SKILLCLOCK | BOSSACK | FPDAMAGE | FPINTERVAL | FPMOVE | CHILDSLOT | NSBOMB | MHSLIM | MIRRORTARGET | MHSLIMCLIP | ARCANERES | ARCANEHP | SOLOMOVE | SNOWTARGET);
+        assert_eq!(all, STORM | CHAINDECAY | CHARGERESET | BEAST | SHELLZONE | SUMMONEXCL | CHILDEXCL | POOLEXTRA | BOSSCLOCK | ORCHESTRA | BOSSSTEP | HITROUND | BUFFROUND | SPEEDFLOOR | ZEROSTATS | FIXEDSTEP | STALKERTAUNT | ENCOUNTERS | STATUSIMMUNE | SKILLCLOCK | BOSSACK | FPDAMAGE | FPINTERVAL | FPMOVE | CHILDSLOT | NSBOMB | MHSLIM | MIRRORTARGET | MHSLIMCLIP | ARCANERES | ARCANEHP | SOLOMOVE | SNOWTARGET | MITMPIECE | UBBA | MMSTCK | ROBRTAPIECE | SKILLINTRO | STRIKECLIP);
         // every constant is its own name's bit
-        for (n, bit) in [("childslot", CHILDSLOT), ("nsbomb", NSBOMB), ("mhslim", MHSLIM), ("mirrortarget", MIRRORTARGET), ("mhslimclip", MHSLIMCLIP), ("arcaneres", ARCANERES), ("arcanehp", ARCANEHP), ("solomove", SOLOMOVE), ("snowtarget", SNOWTARGET)] {
+        for (n, bit) in [("childslot", CHILDSLOT), ("nsbomb", NSBOMB), ("mhslim", MHSLIM), ("mirrortarget", MIRRORTARGET), ("mhslimclip", MHSLIMCLIP), ("arcaneres", ARCANERES), ("arcanehp", ARCANEHP), ("solomove", SOLOMOVE), ("snowtarget", SNOWTARGET), ("mitmpiece", MITMPIECE), ("ubba", UBBA), ("mmstck", MMSTCK), ("robrtapiece", ROBRTAPIECE), ("skillintro", SKILLINTRO), ("strikeclip", STRIKECLIP)] {
             assert_eq!(parse(n), bit, "{n}");
         }
         assert_eq!(all.count_ones() as usize, NAMES.len());
@@ -171,6 +200,6 @@ mod tests {
         assert_eq!(parse("all,-solomove"), all & !SOLOMOVE);
         assert_eq!(parse("all,-arcanehp"), all & !ARCANEHP);
         assert_eq!(parse("all,-arcaneres"), all & !ARCANERES);
-        assert_eq!(parse("all,-orchestra,-bossclock,-bossstep,-hitround,-buffround,-speedfloor,-zerostats,-fixedstep,-stalkertaunt,-encounters,-statusimmune,-skillclock,-bossack,-fpdamage,-fpinterval,-fpmove,-childslot,-nsbomb,-mhslim,-mirrortarget,-mhslimclip,-arcaneres,-arcanehp,-solomove,-snowtarget"), (1 << 8) - 1);
+        assert_eq!(parse("all,-orchestra,-bossclock,-bossstep,-hitround,-buffround,-speedfloor,-zerostats,-fixedstep,-stalkertaunt,-encounters,-statusimmune,-skillclock,-bossack,-fpdamage,-fpinterval,-fpmove,-childslot,-nsbomb,-mhslim,-mirrortarget,-mhslimclip,-arcaneres,-arcanehp,-solomove,-snowtarget,-mitmpiece,-ubba,-mmstck,-robrtapiece,-skillintro,-strikeclip"), (1 << 8) - 1);
     }
 }

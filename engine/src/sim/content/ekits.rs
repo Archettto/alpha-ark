@@ -125,6 +125,35 @@ fn death_spawn(key: Option<String>, cnt: f64) -> Ability {
         false
     }), ..Default::default() }
 }
+// enemy_dead_spawn and enemy_dead_spawn[sfji]: SummonEnemiesFollowMyRoute.Execute draws a separate
+// delay per child. The scheduler samples the offset when the child appears.
+// Keep these out of the wave queue: they are not original assist entrants.
+fn ink_death_spawn(ab: &EnemyAb) -> Ability {
+    let key = ab.t_s.get("DeadSpawn.enemy_key").and_then(Value::as_str).map(str::to_owned);
+    let count = ab.t(&["DeadSpawn.cnt"]).unwrap_or(0.0);
+    let per_attack = ab.t(&["DeadSpawn.cnt_add"]);
+    Ability { death: ab_fn(move |c, bt, e, a| {
+        if c.reason.as_deref() != Some("killed") { return false; }
+        let Some(key) = key.as_ref().filter(|k| !k.is_empty()) else { return false };
+        // The blade variant consumes one blade per attack and always leaves at least one.
+        let cnt = per_attack.map_or(count, |add| (count + add * a.getn("used")).max(1.0));
+        let (x, y) = (bt.units[e].x, bt.units[e].y);
+        let route = Rc::new(remaining_route(bt, e));
+        for _ in 0..(cnt as usize).min(20) {
+            let delay = bt.rng.range(0.0, 0.7_f32 as f64);
+            let (key, route) = (key.clone(), route.clone());
+            bt.after(delay, Rc::new(move |b, _| {
+                let nx = x + b.rng.range(-0.5, 0.5);
+                let ny = y + b.rng.range(-0.5, 0.5);
+                let (r, c) = (crate::jsmath::round(ny) as i32, crate::jsmath::round(nx) as i32);
+                let pos = if b.grid.ground_passable(r, c, false) { (ny, nx) } else { (y, x) };
+                let opts = ChildOpts { pos: Some(pos), route: Some((*route).clone()), ..Default::default() };
+                spawn_children(b, e, &key, 1.0, opts);
+            }), crate::sim::hooks::Owner::None, true);
+        }
+        false
+    }), ..Default::default() }
+}
 /// refraction(res, hpPct): 折射 RES while not silenced (silence-aware: the tick runs under silence)
 fn refraction(res: f64, hp_pct: f64) -> Ability {
     Ability { tick: tick_fn(move |bt, e, a, _dt| {
@@ -169,6 +198,9 @@ fn aura_selectable(b: &mut Battle, a: UId) -> bool {
 }
 pub fn area_allies(b: &mut Battle, src: UId, x: f64, y: f64, r: f64) -> Vec<UId> {
     let list = b.allies_in_radius(x, y, r, None, false);
+    filter_area_allies(b, src, list)
+}
+pub(super) fn filter_area_allies(b: &mut Battle, src: UId, list: Vec<UId>) -> Vec<UId> {
     list.into_iter().filter(|&a| aura_selectable(b, a) && !(b.units[a].s().flags.has("liftoff") && b.evades_ground(Some(src), a))).collect()
 }
 /// auraBuff(b, u, key, iv, mods)
@@ -334,10 +366,15 @@ fn husk_with(hits: f64, delay: f64, stealthy: bool, unblock: bool, key: &'static
         bt.units[e].last_attack_at = f64::NEG_INFINITY;
         set_hits(bt, e, hits);
         hit_count(bt, e, true, false);
+        // The Prop mode starts invisible. Releasing the old form's blocker
+        // after attaching its successor would create a spurious stealthOff.
+        let release_first = super::enemy_timing::enabled("ember")
+            && matches!(bt.units[e].def_id.as_str(), "enemy_1288_duskls" | "enemy_1288_duskls_2");
+        if release_first { bt.unblock(e); }
         let mut fl = vec!["disarm"]; if stealthy { fl.push("stealth"); } if unblock { fl.push("unblockable"); }
         let mut bs = BuffSpec::new(key); bs.visible = true; bs.persist = true; bs.flags = Some(Flags::of(&fl)); bt.add_buff(e, bs);
         let mut bs = BuffSpec::new(&format!("{}:reborn", key)); bs.duration = Some(1.0); bs.flags = Some(Flags::of(&["invulnerable", "untargetable", "unblockable", "noMove", "noDisplace"])); bt.add_buff(e, bs);
-        bt.unblock(e);
+        if !release_first { bt.unblock(e); }
         bt.units[e].route.pts = None;
         set_form(bt, e, "husk");
         let a1 = a.clone();
@@ -791,8 +828,7 @@ pub fn pollution(b: &mut Battle, src: UId, x: f64, y: f64, r: f64, life: f64, lo
 }
 /// times.js kitBlades(ab): ATK while it holds its blades (one per attack); death: unspent blades → children
 fn blades(ab: &EnemyAb) -> Ability {
-    let cnt = ab.t(&["DeadSpawn.cnt"]).unwrap_or(0.0); let add = ab.t(&["DeadSpawn.cnt_add"]).unwrap_or(0.0); let atk = ab.t(&["Atkup.atk", "AtkUp.atk"]).unwrap_or(0.0);
-    let key = ab.t_s.get("DeadSpawn.enemy_key").and_then(|x| x.as_str()).map(|s| s.to_string());
+    let cnt = ab.t(&["DeadSpawn.cnt"]).unwrap_or(0.0); let atk = ab.t(&["Atkup.atk", "AtkUp.atk"]).unwrap_or(0.0);
     Ability {
         spawn: spawn_fn(move |bt, e, a| { a.set("used", 0.0.into()); if cnt > 0.0 && atk != 0.0 { let mut bs = BuffSpec::new("ab:blade"); bs.mods = Some(vec![("atkPct".into(), atk)]); bs.persist = true; bs.visible = true; bt.add_buff(e, bs); } }),
         attack: ab_fn(move |_c, bt, e, a| {
@@ -804,8 +840,7 @@ fn blades(ab: &EnemyAb) -> Ability {
             false
         }),
         tick: tick_fn(|bt, e, a, _dt| { if a.getb("clearCd") { a.set("clearCd", false.into()); bt.units[e].atk_cd = 0.0; } }),
-        death: ab_fn(move |c, bt, e, a| { if c.reason.as_deref() == Some("killed") { if let Some(k) = &key { spawn_children(bt, e, k, crate::jsmath::max(1.0, cnt + add * a.getn("used")), ChildOpts::default()); } } false }),
-        ..Default::default() }
+        ..ink_death_spawn(ab) }
 }
 /// archetypes.js kitPolluted(ab): death → 【污染秽蚀】 zone
 fn polluted(ab: &EnemyAb) -> Ability {
@@ -1053,12 +1088,18 @@ fn bdguad_dev(sk: Option<Value>) -> Option<Ability> {
                     for v in area_allies(b3, e, x, y, radius) { hurt_tagged(b3, e, v, atk, "phys", true, &["crossBomb"]); }
                 }) });
         });
+        if super::enemy_timing::enabled("cross") {
+            super::enemy_timing::cross_shots(bt, e, true, times as usize, throw_bomb);
+            return;
+        }
         throw_bomb(bt);
         let mut i = 1.0;
         while i < times { let tb = throw_bomb.clone(); bt.after(BDGUAD_GAP * i, Rc::new(move |b2: &mut Battle, _s| tb(b2)), crate::sim::hooks::Owner::Unit(e), false); i += 1.0; }
     });
     let cond: Rc<dyn Fn(&mut Battle, UId, &Rc<Ability>) -> bool> = Rc::new(|bt: &mut Battle, e: UId, _a: &Rc<Ability>| bt.units[e].blocked_by.is_none() && aim(bt, e).is_some());
-    cd_skill(sk.as_ref(), fire, true, Some(cond))
+    let mut skill = cd_skill(sk.as_ref(), fire, true, Some(cond))?;
+    if super::enemy_timing::enabled("cross") { skill.clip = super::enemy_timing::BOMB_CLIP; }
+    Some(skill)
 }
 fn bdguad(ab: &EnemyAb) -> Vec<Ability> {
     let sk = ab.sk.get("CrossBomb").cloned();
@@ -1802,8 +1843,12 @@ fn gunsho(ab: &EnemyAb) -> Vec<Ability> {
             b2.add_projectile(crate::sim::projectiles::ProjSpec { from: e, from_xy: None, target: u, speed: GUNSHO_BOLT_SPEED, source: Some(e), hit_dead: false, visual: "enemy",
                 on_hit: Rc::new(move |b3: &mut Battle, tgt: Option<UId>, _x: f64, _y: f64| { if let Some(h) = tgt { if b3.units[h].alive { hurt_tagged(b3, e, h, atk, "phys", true, &["crossBolt"]); } } }) });
         });
-        shoot(bt);
-        for i in 1..GUNSHO_SHOTS { let s2 = shoot.clone(); bt.after(GUNSHO_GAP * i as f64, Rc::new(move |b2: &mut Battle, _s| s2(b2)), crate::sim::hooks::Owner::Unit(e), false); }
+        if super::enemy_timing::enabled("cross") {
+            super::enemy_timing::cross_shots(bt, e, false, GUNSHO_SHOTS as usize, shoot);
+        } else {
+            shoot(bt);
+            for i in 1..GUNSHO_SHOTS { let s2 = shoot.clone(); bt.after(GUNSHO_GAP * i as f64, Rc::new(move |b2: &mut Battle, _s| s2(b2)), crate::sim::hooks::Owner::Unit(e), false); }
+        }
     });
     let cond: Rc<dyn Fn(&mut Battle, UId, &Rc<Ability>) -> bool> = Rc::new(move |bt: &mut Battle, e: UId, _a: &Rc<Ability>| (!fix || bt.units[e].blocked_by.is_none()) && target(bt, e, fix).is_some());
     let mut out = vec![];
@@ -2466,7 +2511,7 @@ fn shadow_blade(ab: &EnemyAb) -> Vec<Ability> {
 
 /// times.js kitTeapot(ab): death spawn + an arts splash on every attack (radius 1, no flyers, dodgeable) + a death blast
 fn teapot(ab: &EnemyAb) -> Vec<Ability> {
-    let ds = death_spawn(ab.t_s.get("DeadSpawn.enemy_key").and_then(|x| x.as_str()).map(|s| s.to_string()), ab.t(&["DeadSpawn.cnt"]).unwrap_or(0.0));
+    let ds = ink_death_spawn(ab);
     let splash = Ability {
         before: ab_fn(|_c, bt, e, a| { a.set("splash", true.into()); bt.units[e].eprofile.atk_scale = 1.0; false }),
         hit_out: ab_fn(|c, bt, e, a| {
@@ -2787,10 +2832,10 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
         "enemy_1196_msfyin" | "enemy_1196_msfyin_2" | "enemy_1198_msfshu" | "enemy_1198_msfshu_2" | "enemy_1200_msfjin" | "enemy_1200_msfjin_2"
         | "enemy_1202_msfzhi" | "enemy_1202_msfzhi_2" | "enemy_1208_msfji" | "enemy_1208_msfji_2" | "enemy_1210_msfden" | "enemy_1210_msfden_2" => vec![times(false), unblockable()],
         "enemy_1204_msfhu" | "enemy_1204_msfhu_2" => vec![times(true), unblockable()],
-        "enemy_1195_sfyin" | "enemy_1195_sfyin_2" | "enemy_1197_sfshu" | "enemy_1197_sfshu_2" | "enemy_1199_sfjin" => vec![death_spawn(ts("DeadSpawn.enemy_key"), ab.t(&["DeadSpawn.cnt"]).unwrap_or(0.0))],
+        "enemy_1195_sfyin" | "enemy_1195_sfyin_2" | "enemy_1197_sfshu" | "enemy_1197_sfshu_2" | "enemy_1199_sfjin" => vec![ink_death_spawn(&ab)],
         // 清明 / 堂皇: death spawn + 辉光照耀 (范围隐匿 for the talent's duration on the enemies around)
         "enemy_1209_sfden" | "enemy_1209_sfden_2" => {
-            let mut v = vec![death_spawn(ts("DeadSpawn.enemy_key"), ab.t(&["DeadSpawn.cnt"]).unwrap_or(0.0))];
+            let mut v = vec![ink_death_spawn(&ab)];
             let s = ab.sk.get("InvisibleShield").cloned();
             let dur = ab.t(&["InvisibleShield.duration"]).unwrap_or_else(|| skb(s.as_ref(), "duration", 0.0));
             let r = _b.units[_e].def.enemy().raw.get("stats").and_then(|x| x.get("rawRangeRadius")).and_then(|x| x.as_f64()).filter(|x| *x != 0.0).unwrap_or(2.0);
@@ -4164,6 +4209,10 @@ fn vtsk(ab: &EnemyAb) -> Vec<Ability> {
     let rng = ab.t(&["range.attack@atk_scale_range"]).unwrap_or(1.0);
     let mut out = vec![Ability {
         spawn: spawn_fn(move |bt, e, _a| {
+            if super::enemy_timing::enabled("barrage") {
+                super::enemy_timing::barrage(bt, e, n as usize);
+                return;
+            }
             bt.after(0.5, Rc::new(move |b2: &mut Battle, _s| {
                 if !b2.units[e].alive || n == 0.0 { return; }
                 let mut l = all_targets(b2, e);

@@ -17,7 +17,9 @@ const TERMINAL: &str = "enemy_10077_mpbarr";
 fn data() -> Rc<SimData> {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
-        for name in ["SH_REAL_FIXES", "SH_DEV_FIXES", "SH_LIVE_LAYERS"] {
+        std::env::set_var("SH_GUN_TRACE", "1");
+        std::env::set_var("SH_GUN_BLOCK", "1");
+        for name in ["SH_REAL_FIXES", "SH_DEV_FIXES", "SH_LIVE_LAYERS", "SH_STRIKE_PROFILE"] {
             std::env::set_var(name, "all");
         }
     });
@@ -40,10 +42,15 @@ fn battle_with_bonds(
     skill: i64,
     bonds: serde_json::Value,
 ) -> (Battle, UId, Vec<UId>) {
-    let route = json!({"motion":"WALK","start":[9,5],"end":[9,2],"checkpoints":[]});
     let units: Vec<_> = (0..n)
         .map(|i| json!({"uid":i+1,"col":3+i,"row":9,"chessId":chess,"skillIndex":skill,"potential":1}))
         .collect();
+    battle_roster(key, units, bonds)
+}
+
+fn battle_roster(key: &str, units: Vec<serde_json::Value>, bonds: serde_json::Value) -> (Battle, UId, Vec<UId>) {
+    let n = units.len();
+    let route = json!({"motion":"WALK","start":[9,5],"end":[9,2],"checkpoints":[]});
     let spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":90,
         "waveTemplate":{"routes":[route]}, "routes":[route],
         "players":[{"playerId":"probe","coords":"field","units":units,"bonds":bonds}],
@@ -52,7 +59,9 @@ fn battle_with_bonds(
     b.start();
     b.process_spawns();
     let e = b.enemies[0];
-    let us = b.players[0].units.clone();
+    // Some operators (e.g. Closure) deploy a token at battle start.
+    let us: Vec<_> = b.players[0].units.iter().copied()
+        .filter(|&u| b.units[u].kind == stronghold_rs::sim::unit::Kind::Op).collect();
     assert_eq!(us.len(), n);
     for &u in &us {
         assert!(b.units[u].deployed);
@@ -764,5 +773,589 @@ fn six_lethania_spawn_chorus_as_an_ally_on_enemy_death() {
     assert!(b.units[chorus].alive && b.units[chorus].deployed);
     assert_eq!(b.units[chorus].owner_id.as_deref(), Some("probe"));
     assert!(!b.enemies.contains(&chorus));
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
+}
+
+#[test]
+fn timed_intro_holds_sp_and_starts_with_full_duration() {
+    let (mut b, _, us) = battle_with_bonds("enemy_1381_winman", 1, "chess_char_5_05_a", 2, json!({}));
+    let u = us[0];
+    assert!(b.skill_activate(u, "test", true));
+    assert!(!b.units[u].skill.as_ref().unwrap().active);
+    assert!(!b.skill_activate(u, "test", true));
+    let initial_sp = b.skill_sp_total(u);
+    for i in 1..=5 {
+        b.tick_count = i;
+        b.time = i as f64 * b.dt;
+        b.skill_tick(u, b.dt);
+        assert_eq!(b.units[u].skill.as_ref().unwrap().active, i == 5);
+        assert_eq!(b.skill_sp_total(u), initial_sp);
+    }
+    let s = b.units[u].skill.as_ref().unwrap();
+    assert_eq!(s.duration, s.time_left);
+    assert_eq!(s.activations, 1);
+}
+
+#[test]
+fn retreat_during_intro_discards_pending_skill() {
+    let (mut b, _, us) = battle_with_bonds("enemy_1381_winman", 1, "chess_char_5_05_a", 2, json!({}));
+    let u = us[0];
+    assert!(b.skill_activate(u, "test", true));
+    b.retreat(u, "killed", false, false);
+    assert!(b.units[u].skill.as_ref().unwrap().cast.is_none());
+}
+
+fn update_attack(b: &mut Battle, u: UId, tick: u64) {
+    b.tick_count = tick;
+    b.time = tick as f64 * b.dt;
+    stronghold_rs::sim::ai::update_ally(b, u, b.dt);
+}
+
+fn windup_fixture() -> (Battle, UId, UId) {
+    let (mut b, e, us) = battle("enemy_1381_winman", 1);
+    let u = us[0];
+    b.units[e].x = b.units[u].x;
+    b.units[e].y = b.units[u].y;
+    b.build_enemy_index();
+    b.units[u].atk_cd = 0.;
+    assert_eq!(b.units[u].def.op().char_id.as_deref(), Some("char_4207_branch"));
+    update_attack(&mut b, u, 0);
+    assert!(b.units[u].atk_cd > 0.);
+    assert!(!b.units[u].last_attack_at.is_finite());
+    (b, e, u)
+}
+
+#[test]
+fn normal_attack_waits_for_event_and_keeps_locked_target_out_of_range() {
+    let (mut b, e, u) = windup_fixture();
+    b.units[e].x += 4.;
+    for tick in 1..=22 {
+        update_attack(&mut b, u, tick);
+        assert!(!b.units[u].last_attack_at.is_finite());
+    }
+    update_attack(&mut b, u, 23);
+    assert_eq!(b.units[u].last_attack_at, b.time);
+}
+
+#[test]
+fn interrupted_attack_restarts_and_lost_target_is_not_hit() {
+    let (mut b, e, u) = windup_fixture();
+    b.units[u].hidden = true;
+    update_attack(&mut b, u, 1);
+    assert_eq!(b.units[u].atk_cd, 0.);
+    b.units[u].hidden = false;
+    update_attack(&mut b, u, 2);
+    assert!(b.units[u].atk_cd > 0.);
+    update_attack(&mut b, u, 23);
+    assert!(!b.units[u].last_attack_at.is_finite());
+    b.units[e].alive = false;
+    b.queue_spawn(&json!({"enemyKey":"enemy_1381_winman","time":0,"routeIndex":0}), true);
+    b.process_spawns();
+    let replacement = *b.enemies.last().unwrap();
+    assert_ne!(replacement, e);
+    b.units[replacement].x = b.units[u].x;
+    b.units[replacement].y = b.units[u].y;
+    b.build_enemy_index();
+    update_attack(&mut b, u, 25);
+    assert!(!b.units[u].last_attack_at.is_finite());
+}
+
+#[test]
+fn action_locks_cancel_the_pending_attack_but_keep_the_timer() {
+    for status in ["stun", "freeze", "sleep", "levitate", "disarm", "forceDisarm", "doze", "palsying"] {
+        let (mut b, e, u) = windup_fixture();
+        let full = b.units[u].atk_cd;
+        let hp = b.units[e].hp;
+        assert!(b.apply_status(u, status, StatusOpts { duration: Some(0.3), ..Default::default() }));
+        for tick in 1..=6 {
+            update_attack(&mut b, u, tick);
+        }
+        assert!((b.units[u].atk_cd - (full - 6. * b.dt)).abs() < 1e-7, "{status}");
+        b.remove_buff_key(u, status);
+        for tick in 7..=30 {
+            update_attack(&mut b, u, tick);
+        }
+        assert!(!b.units[u].last_attack_at.is_finite(), "{status}");
+        assert_eq!(b.units[e].hp, hp);
+        for tick in 31..=100 {
+            update_attack(&mut b, u, tick);
+            if b.units[u].last_attack_at.is_finite() { break; }
+        }
+        assert!(b.units[u].last_attack_at >= full && b.units[u].last_attack_at.is_finite());
+        assert!(b.units[e].hp < hp);
+    }
+}
+
+#[test]
+fn earthspirit_uses_explicit_delay_and_projectile_before_damage() {
+    let (mut b, e, us) = battle_with_bonds("enemy_1381_winman", 1, "chess_char_1_19_a", 0, json!({}));
+    let u = us[0];
+    b.units[e].x = b.units[u].x;
+    b.units[e].y = b.units[u].y;
+    b.build_enemy_index();
+    b.units[u].atk_cd = 0.;
+    let hp = b.units[e].hp;
+    for tick in 0..15 {
+        update_attack(&mut b, u, tick);
+        assert!(!b.units[u].last_attack_at.is_finite());
+    }
+    update_attack(&mut b, u, 15);
+    assert_eq!(b.units[u].last_attack_at, b.time);
+    assert_eq!(b.units[e].hp, hp);
+    assert!(!b.projectiles.is_empty());
+    for _ in 0..10 { b.projectiles_update(b.dt); }
+    assert!(b.units[e].hp < hp);
+}
+
+fn target_at_release(chess: &str, original_dies: bool) -> (UId, UId, Vec<UId>) {
+    let (mut b, e, us) = battle_with_bonds("enemy_1381_winman", 1, chess, 2, json!({}));
+    let u = us[0];
+    b.units[e].x = b.units[u].x;
+    b.units[e].y = b.units[u].y;
+    b.build_enemy_index();
+    assert!(b.skill_activate(u, "test", true));
+    assert!(b.units[u].skill.as_ref().unwrap().active);
+    b.units[u].atk_cd = 0.;
+    update_attack(&mut b, u, 0);
+    assert!(b.units[u].atk_cd > 0.);
+    assert!(!b.units[u].last_attack_at.is_finite());
+    b.units[e].x += 8.;
+    b.units[e].alive = !original_dies;
+    b.queue_spawn(&json!({"enemyKey":"enemy_1381_winman","time":0,"routeIndex":0}), true);
+    b.process_spawns();
+    let next = *b.enemies.last().unwrap();
+    assert_ne!(e, next);
+    b.units[next].x = b.units[u].x;
+    b.units[next].y = b.units[u].y;
+    b.build_enemy_index();
+    let result = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let record = result.clone();
+    b.on("attack", Rc::new(move |_: &mut Battle, c: &mut Ctx| {
+        if c.attacker == Some(u) { *record.borrow_mut() = c.targets.clone(); }
+    }), -1000., stronghold_rs::sim::hooks::Owner::None, false);
+    for tick in 1..=20 {
+        b.skill_tick(u, b.dt);
+        update_attack(&mut b, u, tick);
+        if b.units[u].last_attack_at.is_finite() { break; }
+    }
+    let targets = result.take();
+    (e, next, targets)
+}
+
+#[test]
+fn closure_s3_reselects_on_death_but_not_range_exit() {
+    let (old, _, targets) = target_at_release("chess_char_5_21_a", false);
+    assert_eq!(targets, vec![old]);
+    let (_, next, targets) = target_at_release("chess_char_5_21_a", true);
+    assert_eq!(targets, vec![next]);
+}
+
+#[test]
+fn halo_s3_refreshes_links_even_between_attacks() {
+    let (mut b, e, us) = battle_with_bonds("enemy_1381_winman", 1, "chess_char_5_18_a", 2, json!({}));
+    let u = us[0];
+    b.units[e].x = b.units[u].x + 8.;
+    b.build_enemy_index();
+    assert!(b.skill_activate(u, "test", true));
+    let p = stronghold_rs::sim::ai::effective_profile(&b, u);
+    let excluded = p.skip_enemy.as_ref().unwrap();
+    b.units[e].x = b.units[u].x;
+    b.units[e].y = b.units[u].y;
+    b.build_enemy_index();
+    for _ in 0..2 {
+        b.skill_tick(u, b.dt);
+        assert!(excluded(&mut b, e));
+    }
+    b.skill_tick(u, b.dt);
+    assert!(!excluded(&mut b, e));
+    b.units[e].x += 8.;
+    b.build_enemy_index();
+    for _ in 0..3 { b.skill_tick(u, b.dt); }
+    assert!(excluded(&mut b, e));
+}
+
+#[test]
+fn halo_s3_searches_from_owner_at_release() {
+    let (_, next, targets) = target_at_release("chess_char_5_18_a", false);
+    assert_eq!(targets, vec![next]);
+}
+
+
+#[test]
+fn soft_status_does_not_restart_an_attack_in_progress() {
+    for status in ["bind", "silence", "cold", "palsy"] {
+        let (mut b, _, u) = windup_fixture();
+        assert!(b.apply_status(u, status, StatusOpts { duration: Some(0.3), ..Default::default() }));
+        update_attack(&mut b, u, 1);
+        b.remove_buff_key(u, status);
+        update_attack(&mut b, u, 23);
+        assert_eq!(b.units[u].last_attack_at, b.time, "{status}");
+    }
+}
+
+fn halo_pair() -> (Battle, UId, UId, UId) {
+    let (mut b, e, us) = battle_with_bonds("enemy_1381_winman", 1, "chess_char_5_18_a", 2, json!({}));
+    let u = us[0];
+    b.queue_spawn(&json!({"enemyKey":"enemy_1381_winman","time":0,"routeIndex":0}), true);
+    b.process_spawns();
+    let other = *b.enemies.last().unwrap();
+    assert_ne!(e, other);
+    for t in [e, other] {
+        b.units[t].x = b.units[u].x;
+        b.units[t].y = b.units[u].y;
+    }
+    b.build_enemy_index();
+    b.units[u].atk_cd = 0.;
+    (b, e, other, u)
+}
+
+#[test]
+fn halo_mode_change_discards_both_pending_swings_and_reacquires() {
+    let (mut b, e, other, u) = halo_pair();
+    b.units[other].x += 8.;
+    b.build_enemy_index();
+    update_attack(&mut b, u, 0);
+    assert!(b.units[u].atk_cd > 0.);
+    assert!(b.skill_activate(u, "test", true));
+    update_attack(&mut b, u, 1);
+    assert!(b.units[u].atk_cd > 0.);
+    b.skill_end(u, "duration");
+    assert_eq!(b.units[u].atk_cd, 0.);
+    b.units[other].x = b.units[u].x;
+    b.units[e].x += 8.;
+    b.build_enemy_index();
+    let targets = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = targets.clone();
+    b.on("attack", Rc::new(move |_: &mut Battle, c: &mut Ctx| {
+        seen.borrow_mut().extend(c.targets.iter().copied());
+    }), -1000., stronghold_rs::sim::hooks::Owner::None, false);
+    // At tick 2 begin the base 21/30 s windup. The fixed step is
+    // just below 1/30 s, so the marker is first observed after 22 ticks.
+    for tick in 2..24 { update_attack(&mut b, u, tick); }
+    assert!(targets.borrow().is_empty());
+    update_attack(&mut b, u, 24);
+    assert_eq!(*targets.borrow(), vec![other]);
+}
+
+#[test]
+fn halo_link_filters_unsourced_and_absorbed_hits_and_keeps_original_credit() {
+    let (mut b, e, other, u) = halo_pair();
+    assert!(b.skill_activate(u, "test", true));
+    for _ in 0..3 { b.skill_tick(u, b.dt); }
+    let hits = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = hits.clone();
+    b.on("damageApplied", Rc::new(move |_: &mut Battle, c: &mut Ctx| {
+        let d = c.info.as_ref().unwrap().borrow();
+        if d.tags.iter().any(|s| s == "link") {
+            seen.borrow_mut().push((c.source, c.credit, c.target, d.origin_amount));
+        }
+    }), 0., stronghold_rs::sim::hooks::Owner::None, false);
+    let hit = |b: &mut Battle, src| b.deal_damage(src, e, DmgOpts {
+        typ: "arts".into(), amount: 100., can_dodge: Some(false), ..Default::default()
+    });
+    hit(&mut b, None);
+    let mut shield = stronghold_rs::sim::unit::BuffSpec::new("testshield");
+    shield.shield = Some(500.);
+    b.add_buff(e, shield);
+    hit(&mut b, Some(u));
+    assert!(hits.borrow().is_empty());
+    b.remove_buff_key(e, "testshield");
+    hit(&mut b, Some(u));
+    let hits = hits.borrow();
+    assert_eq!(hits.len(), 1);
+    let (source, credit, target, amount) = hits[0];
+    assert_eq!((source, credit, target), (None, Some(u), Some(other)));
+    assert!(amount > 0. && amount < 100.);
+}
+
+#[test]
+fn halo_copy_of_talulah_damage_does_not_repeat_burn() {
+    let (mut b, e, us) = battle_roster("enemy_1381_winman", vec![
+        json!({"uid":1,"col":3,"row":9,"chessId":"chess_char_5_18_a","skillIndex":2,"potential":1}),
+        json!({"uid":2,"col":4,"row":9,"chessId":"chess_char_6_16_a","skillIndex":2,"potential":1}),
+    ], json!({}));
+    let (halo, talulah) = (us[0], us[1]);
+    b.queue_spawn(&json!({"enemyKey":"enemy_1381_winman","time":0,"routeIndex":0}), true);
+    b.process_spawns();
+    let other = *b.enemies.last().unwrap();
+    for t in [e, other] {
+        b.units[t].x = b.units[halo].x;
+        b.units[t].y = b.units[halo].y;
+    }
+    b.build_enemy_index();
+    assert!(b.skill_activate(halo, "test", true));
+    for _ in 0..3 { b.skill_tick(halo, b.dt); }
+    let hp = b.units[other].hp;
+    b.deal_damage(Some(talulah), e, DmgOpts {
+        amount: 100., typ: "arts".into(), can_dodge: Some(false), ..Default::default()
+    });
+    let burn = elem_idx("burn").unwrap();
+    assert!(b.units[e].elem[burn] > 0.);
+    assert!(b.units[other].hp < hp);
+    assert_eq!(b.units[other].elem[burn], 0.);
+}
+
+#[test]
+fn silence_shelter_scales_with_lost_hp_and_caps_at_thirty_percent_hp() {
+    for (ratio, protection) in [(1., 0.10), (0.5, 0.20), (0.30, 0.24), (0.1, 0.24)] {
+        let (mut b, _, us) = battle_with_bonds("enemy_1381_winman", 1, "chess_char_4_20_a", 2, json!({}));
+        let u = us[0];
+        b.units[u].hp = b.units[u].s().max_hp * ratio;
+        for _ in 0..4 { b.time += b.dt; b.run_scheduled(); }
+        let stats = b.units[u].s();
+        assert!((stats.phys_taken_mul - (1. - protection)).abs() < 1e-6,
+            "{ratio} {}", stats.phys_taken_mul);
+        assert_eq!(stats.phys_taken_mul, stats.arts_taken_mul);
+    }
+}
+
+#[test]
+fn non_interrupting_skill_end_keeps_the_pending_attack() {
+    let (mut b, e, us) = battle_with_bonds("enemy_1381_winman", 1, "chess_char_2_20_a", 1, json!({}));
+    let u = us[0];
+    assert_eq!(b.units[u].def.op().char_id.as_deref(), Some("char_195_glassb"));
+    b.units[e].x = b.units[u].x;
+    b.units[e].y = b.units[u].y;
+    b.build_enemy_index();
+    b.units[u].atk_cd = 0.;
+    assert!(b.skill_activate(u, "test", true));
+    update_attack(&mut b, u, 0);
+    let cd = b.units[u].atk_cd;
+    assert!(cd > 0.);
+    b.skill_end(u, "duration");
+    assert_eq!(b.units[u].atk_cd, cd);
+    for tick in 1..=7 { update_attack(&mut b, u, tick); }
+    assert!(b.units[u].last_attack_at.is_finite());
+}
+
+#[test]
+fn gun_charge_follows_the_target_and_replaces_a_lost_deployment() {
+    let (mut b, e, us) = battle("enemy_9017_achunt_2", 2);
+    let (u, v) = (us[0], us[1]);
+    for t in [u, v] { b.units[t].ground = true; }
+    b.units[u].base.def = 5000.;
+    b.units[u].mark_dirty();
+    let ab = ab_of_opt(&b, e).unwrap();
+    let list = ab.borrow().list.clone();
+    let charge = list.iter().find(|a| a.icd == 10. && a.cd == Some(30.)).unwrap();
+    let movement = list.iter().find(|a| a.before.is_some() && a.tick.is_some()).unwrap();
+    let step = movement.tick.as_ref().unwrap();
+    let (x, y) = (b.units[e].x, b.units[e].y);
+    b.units[u].x = x - 2.;
+    b.units[u].y = y;
+    b.units[v].x = x - 2.;
+    b.units[v].y = y;
+    assert!(!b.units[e].s().flags.has("unblockable"));
+    b.units[e].blocked_by = Some(u);
+    b.units[u].blocking.push(e);
+    charge.fire.as_ref().unwrap()(&mut b, e, charge);
+    assert!(b.units[e].blocked_by.is_none());
+    assert!(!b.units[u].blocking.contains(&e));
+    assert!(b.units[e].s().flags.has("unblockable"));
+    assert!(b.units[e].has_buff("boss:charge"));
+    b.units[u].x = x + 2.;
+    let dt = b.dt;
+    step(&mut b, e, movement, dt);
+    assert!(b.units[e].x > x);
+    let after = b.units[e].x;
+    b.units[u].deployed = false;
+    b.time += dt;
+    step(&mut b, e, movement, dt);
+    assert_eq!(b.units[e].x, after);
+    b.time += 0.3;
+    step(&mut b, e, movement, dt);
+    assert!(b.units[e].x < after);
+    b.units[v].x = b.units[e].x - 0.35;
+    step(&mut b, e, movement, dt);
+    assert!(!b.units[e].has_buff("boss:charge"));
+    assert!(!b.units[e].s().flags.has("unblockable"));
+}
+
+#[test]
+fn gun_can_be_blocked_by_pallas_after_charge_but_springs_cannot() {
+    for key in ["enemy_9017_achunt_2", "enemy_9018_actrpa", "enemy_9019_actrpb", "enemy_9020_actrpc"] {
+        let (mut b, e, us) = battle_with_bonds(key, 1, "chess_char_6_20_a", 0, json!({}));
+        let u = us[0];
+        b.units[e].x = b.units[u].x;
+        b.units[e].y = b.units[u].y;
+        let mult = b.units[u].profile.as_ref().unwrap().dmg_mul.clone().unwrap();
+        assert!((mult(&mut b, u, e) - 1.2).abs() < 1e-6);
+        if key.contains("achunt") {
+            assert!(b.check_block(e));
+            assert_eq!(b.units[e].blocked_by, Some(u));
+            assert_eq!(mult(&mut b, u, e), 1.);
+            b.unblock(e);
+            assert!((mult(&mut b, u, e) - 1.2).abs() < 1e-6);
+        } else {
+            assert!(b.units[e].s().flags.has("unblockable"), "{key}");
+            assert!(!b.check_block(e));
+        }
+    }
+}
+
+#[test]
+fn erosion_lowers_def_before_physical_damage_and_cannot_reburst_during_lock() {
+    let (mut b, e, us) = battle("enemy_9017_achunt_2", 1);
+    let u = us[0];
+    let def = b.units[u].s().def;
+    let hp = b.units[u].hp;
+    b.element_burst(Some(e), u, "erosion", Some(e));
+    assert!(b.burst_locked(u));
+    let reduced = b.units[u].s().def;
+    assert!((reduced - (def - 100.).max(0.)).abs() < 1e-6);
+    assert!((hp - b.units[u].hp - (800. - reduced).max(40.)).abs() < 1e-5);
+    let after = b.units[u].hp;
+    b.element_burst(Some(e), u, "erosion", Some(e));
+    assert_eq!(b.units[u].hp, after);
+    assert_eq!(b.units[u].s().def, reduced);
+}
+
+#[test]
+fn launched_projectile_survives_control() {
+    let (mut b, e, us) = battle_with_bonds("enemy_1381_winman", 1, "chess_char_1_19_a", 0, json!({}));
+    let u = us[0];
+    b.units[e].x = b.units[u].x;
+    b.units[e].y = b.units[u].y;
+    b.build_enemy_index();
+    b.units[u].atk_cd = 0.;
+    let hp = b.units[e].hp;
+    for tick in 0..=15 { update_attack(&mut b, u, tick); }
+    assert!(!b.projectiles.is_empty());
+    assert!(b.apply_status(u, "stun", StatusOpts { duration: Some(1.), ..Default::default() }));
+    update_attack(&mut b, u, 16);
+    for _ in 0..10 { b.projectiles_update(b.dt); }
+    assert!(b.units[e].hp < hp);
+}
+
+#[test]
+fn gun_charge_uses_field_cooldowns() {
+    for key in ["enemy_9017_achunt", "enemy_9017_achunt_2"] {
+        for (first, repeat) in [(10., 30.), (999., 999.)] {
+            let route = json!({"motion":"WALK","start":[9,5],"end":[9,2],"checkpoints":[]});
+            let mut spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":90,
+                "waveTemplate":{"routes":[route]}, "routes":[route],
+                "players":[{"playerId":"probe","coords":"field","units":[],"bonds":{}}],
+                "spawns":[{"enemyKey":key,"time":0,"count":1,"routeIndex":0}]});
+            if first == 999. {
+                spec["enemyOverrides"][key] = json!({"skills":[
+                    {"prefabKey":"1","cooldown":999,"initCooldown":999,"bb":{}}]});
+            }
+            let mut b = Battle::new(data(), &spec, 1, "probe");
+            b.start();
+            b.process_spawns();
+            let ab = ab_of_opt(&b, b.enemies[0]).unwrap();
+            assert!(ab.borrow().list.iter().any(|a| a.fire.is_some() && a.cd == Some(repeat) && a.icd == first));
+        }
+    }
+}
+
+#[test]
+fn knight_rush_hits_blocker_once_and_bind_resets_speed() {
+    let (mut b, e, us) = battle("enemy_1413_mmstck", 1);
+    let u = us[0];
+    let a = ab_of_opt(&b, e).unwrap().borrow().list[0].clone();
+    let tick = a.tick.clone().unwrap();
+    let speed = b.units[e].s().move_speed;
+    tick(&mut b, e, &a, 0.49);
+    assert_eq!(b.units[e].s().move_speed, speed);
+    tick(&mut b, e, &a, 0.01);
+    assert!((b.units[e].s().move_speed - 1.5 * speed).abs() < 1e-6);
+    b.units[e].blocked_by = Some(u);
+    let hit = |b: &mut Battle| {
+        let hp = b.units[u].hp;
+        b.deal_damage(Some(e), u, DmgOpts {
+            amount: 100., typ: "true".into(), is_attack: true, can_dodge: Some(false),
+            ..Default::default()
+        });
+        hp - b.units[u].hp
+    };
+    let first = hit(&mut b);
+    assert_eq!(b.units[e].s().move_speed, speed);
+    let second = hit(&mut b);
+    assert!(first > second && second > 0., "{first} {second}");
+    b.units[e].blocked_by = None;
+    tick(&mut b, e, &a, 15.);
+    assert_eq!(a.getn("layers"), 25.);
+    b.apply_status(e, "bind", StatusOpts { duration: Some(1.), ..Default::default() });
+    assert_eq!(b.units[e].s().move_speed, 0.);
+    assert!(b.units[e].find_buff("mmstck:rush").is_none());
+    assert_eq!(a.getn("layers"), 0.);
+}
+
+#[test]
+fn breadwinner_reduces_only_physical_and_arts_while_present() {
+    let (mut b, e, _) = battle("enemy_10196_ubba", 1);
+    let hit = |b: &mut Battle, typ: &str| b.deal_damage(None, e, DmgOpts {
+        amount: 100., typ: typ.into(), sourceless: true,
+        can_dodge: Some(false), ..Default::default()
+    });
+    for typ in ["phys", "arts", "true"] {
+        let with = hit(&mut b, typ);
+        b.units[e].mem.insert("carrier".into(), true.into());
+        let without = hit(&mut b, typ);
+        b.units[e].mem.remove("carrier");
+        let factor = if typ == "true" { 1. } else { 0.75 };
+        assert!(without > 0. && (with - factor * without).abs() < 1e-4, "{typ} {with} {without}");
+    }
+}
+
+#[test]
+fn aura_follows_target_movement_and_ends_when_owner_leaves() {
+    let (mut b, e, _) = battle("enemy_10196_ubba", 1);
+    b.queue_spawn(&json!({"enemyKey":"enemy_1381_winman","time":0,"routeIndex":0}), true);
+    b.process_spawns();
+    let t = b.enemies[1];
+    let hit = |b: &mut Battle| b.deal_damage(None, t, DmgOpts {
+        amount: 100., typ: "arts".into(), sourceless: true,
+        can_dodge: Some(false), ..Default::default()
+    });
+    b.units[t].y = b.units[e].y;
+    b.units[t].x = b.units[e].x + 1.71;
+    let normal = hit(&mut b);
+    b.units[t].x = b.units[e].x + 1.7;
+    assert!((hit(&mut b) - normal * 0.75).abs() < 1e-4);
+    b.remove_unit(e, "expired", None, true, false);
+    assert_eq!(hit(&mut b), normal);
+}
+
+fn board_token(chess: &str, token: &str) -> (Battle, UId, UId) {
+    let spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":90,
+        "players":[{"playerId":"probe","coords":"field","units":[
+            {"uid":1,"col":3,"row":9,"chessId":chess,"skillIndex":1,"potential":1},
+            {"kind":"token","uid":2,"ownerUid":1,"col":2,"row":9,"tokenId":token,"dir":"RIGHT"}
+        ]}]});
+    let mut b = Battle::new(data(), &spec, 1, "probe");
+    b.start();
+    let (u, t) = (b.players[0].units[0], b.players[0].units[1]);
+    assert!(b.units[t].alive && b.units[t].deployed);
+    assert_eq!(b.units[t].owner_unit, Some(u));
+    assert_eq!(b.ally_units.len(), 2, "a preplaced piece must not create an extra token");
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
+    (b, u, t)
+}
+
+#[test]
+fn placed_machine_uses_its_facing_and_applies_two_shields() {
+    let (b, u, t) = board_token("chess_char_3_19_a", "token_10018_robrta_mach");
+    let shield = b.units[u].find_buff("robrta:shield").expect("facing the operator");
+    assert_eq!(shield.borrow().source, Some(t));
+    assert_eq!(shield.borrow().shield_hits, 2.);
+    assert!(b.units[u].find_buff("robrta:def").is_some());
+}
+
+#[test]
+fn placed_car_is_the_only_reinforcement_and_returns_after_destruction() {
+    let (mut b, u, t) = board_token("chess_char_2_17_a", "token_10037_mitm_trshrb");
+    assert_eq!(b.units[u].reinforcement, Some(t));
+    let seq = b.units[t].deploy_seq;
+    b.retreat(t, "killed", true, false);
+    assert!(!b.units[t].removed && !b.units[t].alive);
+    b.time = 16.9;
+    b.run_scheduled();
+    assert!(!b.units[t].alive);
+    b.time = 17.1;
+    b.run_scheduled();
+    assert_eq!(b.units[u].reinforcement, Some(t));
+    assert!(b.units[t].alive && b.units[t].deploy_seq > seq);
     assert_eq!(b.error_count, 0, "{:?}", b.errors);
 }

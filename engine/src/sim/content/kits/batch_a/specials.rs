@@ -376,11 +376,15 @@ const CRAB_IMMUNE: [&str; 7] = ["stun", "cold", "freeze", "levitate", "bind", "s
 /// seconds between two tries of a device waiting to come back (timer, stock, DP, tile)
 const DEVICE_RETRY: f64 = 0.25;
 /// deviceState(unit): a 工匠's <支援装置> for the battle — (stock 持有, cap 持有上限) and its device pieces (insertion order)
-struct DevSt { stock: Cell<(f64, f64)>, devices: RefCell<Vec<UId>> }
-type DevState = Rc<DevSt>;
-fn recharge(st: &DevState, n: f64) { let (s, c) = st.stock.get(); st.stock.set((crate::jsmath::min(c, s + crate::jsmath::max(0.0, n)), c)); }
+#[derive(Default)]
+pub(in crate::sim::content::kits) struct DevSt {
+    pub(in crate::sim::content::kits) stock: Cell<(f64, f64)>,
+    pub(in crate::sim::content::kits) devices: RefCell<Vec<UId>>,
+}
+pub(in crate::sim::content::kits) type DevState = Rc<DevSt>;
+pub(in crate::sim::content::kits) fn recharge(st: &DevState, n: f64) { let (s, c) = st.stock.get(); st.stock.set((crate::jsmath::min(c, s + crate::jsmath::max(0.0, n)), c)); }
 /// devicesUp(unit)
-fn devices_up(b: &Battle, st: &DevState) -> Vec<UId> { st.devices.borrow().iter().copied().filter(|&d| up(b, d)).collect() }
+pub(in crate::sim::content::kits) fn devices_up(b: &Battle, st: &DevState) -> Vec<UId> { st.devices.borrow().iter().copied().filter(|&d| up(b, d)).collect() }
 /// tokBb(def, key): the blackboard of the first talent of a token def holding `key`
 fn tok_bb_num(b: &Battle, dev: UId, key: &str) -> f64 {
     b.units[dev].def.op().talents.iter().find(|t| t.bb.get(key).map(|v| !v.is_null()).unwrap_or(false)).map(|t| num(t.bb.get(key), 0.0)).unwrap_or(0.0)
@@ -484,7 +488,7 @@ fn crab_kit(b: &Battle, dev: UId, owner: UId) -> Kit {
 }
 /// deviceReturn(battle, dev, owner, { onLeave }): once it left the field a device piece comes back on its own tile after its
 /// redeploy time, paying its cost and spending one of the owner's stock, while the owner stands
-fn device_return(b: &mut Battle, dev: UId, owner: UId, st: DevState, on_leave: Rc<dyn Fn(&mut Battle, UId)>) {
+pub(in crate::sim::content::kits) fn device_return(b: &mut Battle, dev: UId, owner: UId, st: DevState, on_leave: Rc<dyn Fn(&mut Battle, UId)>) {
     b.on("death", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
         if c.unit != Some(dev) || bt.finished { return; }
         if !crate::jsv::truthy(bt.units[dev].mem.get("withOwner")) { on_leave(bt, dev); }

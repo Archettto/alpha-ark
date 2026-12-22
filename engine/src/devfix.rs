@@ -1,7 +1,6 @@
-//! SH_DEV_FIXES (2026-12-13): opt-in ports of small upstream gameplay fixes from the remake's dev branch (origin/dev
-//! 8772b8fc, on top of our 0.4.1 base 3af8a386), found by an audit of upstream's commits (2026-12-13).
-//! The value is `all` or a comma list of the short names below; unset or empty = every fix off, i.e. 0.4.1's behaviour
-//! bit for bit (the training default). An unknown name panics, so a typo cannot silently leave a fix off.
+//! Gameplay fixes from upstream dev 8772b8fc. Standard builds enable all of them.
+//! Only the audit-switches feature interprets SH_DEV_FIXES. An empty mask
+//! selects the historical 0.4.1 behavior in that build.
 //! Each call site's doc comment says what the upstream commit changed and what off means.
 
 /// short names, in bit order
@@ -105,6 +104,7 @@ pub const UNDYING: u32 = 1 << 26;
 pub const JIEYUN: u32 = 1 << 27;
 
 
+#[cfg(feature = "audit-switches")]
 fn mask() -> u32 {
     static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *M.get_or_init(|| {
@@ -123,4 +123,9 @@ fn mask() -> u32 {
 
 /// is the fix `bit` (CHILD, …) on
 #[inline]
-pub fn on(bit: u32) -> bool { mask() & bit != 0 }
+pub fn on(bit: u32) -> bool {
+    #[cfg(feature = "audit-switches")]
+    { mask() & bit != 0 }
+    #[cfg(not(feature = "audit-switches"))]
+    { bit & ((1u32 << NAMES.len()) - 1) != 0 }
+}

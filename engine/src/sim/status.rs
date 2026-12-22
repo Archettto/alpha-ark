@@ -37,6 +37,9 @@ pub fn status_tpl(key: &str) -> Option<StatusTpl> {
         "fear" => t(&["fear", "unblockable"], Some("feared")),
         "tremble" => t(&["tremble"], Some("feared")),
         "disarm" => t(&["disarm"], extra("disarmedcombat")),
+        "forceDisarm" => t(&["disarm"], None),
+        // PALSYING is the active interruption, distinct from stored PALSY stacks.
+        "doze" | "palsying" => t(&["actionLock"], None),
         "stealth" => t(&["stealth"], None),
         "camou" => t(&["camou"], None),
         "reveal" => t(&["reveal"], None),

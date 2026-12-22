@@ -25,6 +25,8 @@ pub struct DmgOpts {
 /// DamageInfo (makeDamageInfo)
 #[derive(Clone, Debug, Default)]
 pub struct DamageInfo {
+    /// Input before damageCalculate and target-specific flat additions.
+    pub origin_amount: f64,
     pub amount: f64, pub typ: String, pub element: Option<String>, pub atk_scale: f64, pub def_ignore_flat: f64, pub def_ignore_pct: f64,
     pub res_ignore_flat: f64, pub res_ignore_pct: f64, pub mul: f64, pub can_dodge: bool, pub apply_way: String, pub attack_type: String,
     pub is_skill: bool, pub is_splash: bool, pub is_attack: bool, pub is_projectile: bool, pub tags: Vec<String>, pub cancel: bool,
@@ -35,8 +37,9 @@ pub fn make_damage_info(d: &DmgOpts) -> DamageInfo {
     let typ = if d.typ.is_empty() { "phys".to_string() } else { d.typ.clone() };
     let apply_way = d.apply_way.clone().unwrap_or_else(|| if d.is_projectile { "RANGED" } else if d.is_attack { "MELEE" } else { "NONE" }.to_string());
     let attack_type = d.attack_type.clone().unwrap_or_else(|| if d.is_splash { "SPLASH" } else if d.tags.iter().any(|t| t == "dot" || t == "necrosis" || t == "apoptosis") { "BUFF" } else { "NORMAL" }.to_string());
+    let amount = if d.amount.is_finite() { d.amount } else { 0.0 };
     DamageInfo {
-        amount: if d.amount.is_finite() { d.amount } else { 0.0 }, can_dodge: d.can_dodge.unwrap_or(typ != "element"), sourceless: d.sourceless, typ, atk_scale: 1.0, mul: d.mul.unwrap_or(1.0),
+        origin_amount: amount, amount, can_dodge: d.can_dodge.unwrap_or(typ != "element"), sourceless: d.sourceless, typ, atk_scale: 1.0, mul: d.mul.unwrap_or(1.0),
         apply_way, attack_type, is_skill: d.is_skill, is_splash: d.is_splash, is_attack: d.is_attack, is_projectile: d.is_projectile,
         tags: d.tags.clone(), no_sp: d.no_sp, ignore_sleep: d.ignore_sleep, ignore_select: d.ignore_select, attack_id: d.attack_id, calculation: d.calculation.clone(), element: d.element.clone(), def_ignore_pct: d.def_ignore_pct, origin: d.origin.clone(), ..Default::default()
     }

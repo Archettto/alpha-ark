@@ -337,6 +337,9 @@ fn pick_by_hp(b: &mut Battle, e: UId, max_target: f64, batch: f64) -> Vec<UId> {
 /// remake): 假想敌·茧's dodge only the first time its HP falls strictly below each threshold (75 / 50 / 25 %), one 15 s buff per
 /// threshold (several crossed at once: one refresh); off = 0.4.1's rule, which refreshes it on every tick and hit below 75 %, so
 /// the dodge never ends
+#[cfg(not(feature = "audit-switches"))]
+const fn cocoon_fix() -> bool { true }
+#[cfg(feature = "audit-switches")]
 fn cocoon_fix() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COCOON_FIX").map(|v| v == "1").unwrap_or(false)) }
 
 fn refresh_evade(b: &mut Battle, e: UId, ratio: f64, prob: f64, dur: f64) {
@@ -498,7 +501,9 @@ fn kit_eel(ab: &EnemyAb) -> Vec<Option<Ability>> {
                 }
                 if !(weather_iv > 0.0) { return; }
                 { let mut s = s1.borrow_mut(); s.weather += dt; if s.weather + 1e-9 < weather_iv { return; } s.weather = 0.0; }
-                if crate::realfix::on(crate::realfix::STORM) { strike_dense(bt, e, weather.0, weather.1); } else { strike_crowd(bt, e, weather.0, weather.1); }
+                if super::enemy_timing::enabled("thunder") {
+                    super::enemy_timing::thunder(bt, e, weather.0, weather.1);
+                } else if crate::realfix::on(crate::realfix::STORM) { strike_dense(bt, e, weather.0, weather.1); } else { strike_crowd(bt, e, weather.0, weather.1); }
             }),
             hit_out: ab_fn(move |c, bt, _e, _a| {
                 let d = match &c.info { Some(d) => d.clone(), None => return false };
@@ -677,6 +682,10 @@ fn kit_beast(ab: &EnemyAb) -> Vec<Option<Ability>> {
                 false
             }),
             death: ab_fn(move |_c, bt, e, _a| {
+                if super::enemy_timing::enabled("beast_end") {
+                    super::enemy_timing::beast_end(bt, e, TAIL, love);
+                    return false;
+                }
                 for u in allies_all(bt) { if bt.units[u].alive { let atk = bt.units[e].s().atk; hurt_with(bt, e, u, atk * love, "phys", true, &[]); } }
                 for o in alive_enemies(bt) {
                     if !bt.units[o].alive || o == e || bt.units[o].def_id == TAIL { continue; }
@@ -687,7 +696,11 @@ fn kit_beast(ab: &EnemyAb) -> Vec<Option<Ability>> {
             }),
             ..Default::default()
         }),
-        timed_c(combat.as_ref(), {
+        if super::enemy_timing::enabled("beast_block") {
+            combat.as_ref().map(|s| super::enemy_timing::beast_block(
+                skb(Some(s), "range_radius", 1.6), skb(Some(s), "combat_atk_scale", 2.0), sknum(Some(s), "cd"),
+            ))
+        } else { timed_c(combat.as_ref(), {
             let s = combat.clone();
             fire(move |bt, e| {
                 let r = skb(s.as_ref(), "range_radius", 1.6);
@@ -695,7 +708,7 @@ fn kit_beast(ab: &EnemyAb) -> Vec<Option<Ability>> {
                 let (x, y) = (bt.units[e].x, bt.units[e].y);
                 for u in area_allies(bt, e, x, y, r) { let atk = bt.units[e].s().atk; hurt(bt, e, u, atk * scale, "phys"); }
             })
-        }, false, cond(|bt, e| bt.units[e].blocked_by.is_some())),
+        }, false, cond(|bt, e| bt.units[e].blocked_by.is_some())) },
     ]
 }
 

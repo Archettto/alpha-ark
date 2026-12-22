@@ -1,9 +1,9 @@
-//! SH_LIVE_LAYERS (2026-12-14): opt-in rule fixes for the bond layers an operator trait gives during the prep, found by
+//! Rule fixes for the bond layers an operator trait gives during the prep, found by
 //! re-doing every prep step of official-game matches in the engine (22 single 规程20 matches of 12-13/12-14, 3074 in-prep steps — buys, refreshes, sales, item uses, merges — and 269 prep ends,
 //! each from the real state before the step). Every in-prep step already matched; the rules below are the prep-end
 //! mismatches (12 of 269); each call site's doc comment has the real numbers.
-//! The value is `all` / `1` or a comma list of the short names below; unset or empty = every fix off, i.e. the engine as
-//! before bit for bit (the training default). An unknown name panics, so a typo cannot silently leave a fix off.
+//! Standard builds enable all rules. Only the audit-switches feature reads
+//! SH_LIVE_LAYERS, where an empty mask selects the old behavior.
 
 /// short names, in bit order
 const NAMES: &[&str] = &["difflv", "toplayer"];
@@ -18,6 +18,7 @@ pub const DIFFLV: u32 = 1 << 0;
 /// to the earlier bond id — effects.rs run_garrisons (onPrepEnd), SERVER_ADD_BOND_ACTIVATED_MOST_LAYER
 pub const TOPLAYER: u32 = 1 << 1;
 
+#[cfg(feature = "audit-switches")]
 fn mask() -> u32 {
     static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *M.get_or_init(|| {
@@ -36,4 +37,9 @@ fn mask() -> u32 {
 
 /// is the fix `bit` (DIFFLV, …) on
 #[inline]
-pub fn on(bit: u32) -> bool { mask() & bit != 0 }
+pub fn on(bit: u32) -> bool {
+    #[cfg(feature = "audit-switches")]
+    { mask() & bit != 0 }
+    #[cfg(not(feature = "audit-switches"))]
+    { bit & ((1u32 << NAMES.len()) - 1) != 0 }
+}

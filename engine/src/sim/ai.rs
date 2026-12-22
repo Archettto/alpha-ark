@@ -197,17 +197,20 @@ pub fn effective_profile(b: &Battle, u: UId) -> std::rc::Rc<Profile> {
 pub fn attack_countdown(cd: f64, dt: f64) -> f64 { let l = cd - dt; if l > 1e-9 { l } else { 0.0 } }
 
 #[inline(never)] pub fn update_ally(b: &mut Battle, u: UId, dt: f64) {
-    if b.units[u].atk_cd > 0.0 && b.units[u].can_act() { b.units[u].atk_cd = attack_countdown(b.units[u].atk_cd, dt); }
+    if b.units[u].atk_cd > 0.0 && (b.units[u].can_act() || super::windup::controlled(&mut b.units[u])) {
+        b.units[u].atk_cd = attack_countdown(b.units[u].atk_cd, dt);
+    }
     if !b.units[u].blocking.is_empty() { enforce_block_capacity(b, u); }
-    if !b.units[u].can_act() || b.units[u].profile.is_none() { return; }
+    if !b.units[u].can_act() || b.units[u].profile.is_none() { super::windup::cancel(&mut b.units[u]); return; }
     if b.range_changed(u) { b.refresh_range(u); }
     let mut prof = effective_profile(b, u);
-    if prof.no_attack { return; }
-    if prof.no_attack_unless_skill && !b.units[u].skill.as_ref().map(|s| s.active).unwrap_or(false) { return; }
-    if b.units[u].s().flags.has("disarm") { return; }
+    if super::windup::blocked(&mut b.units[u], &prof) { super::windup::cancel(&mut b.units[u]); return; }
+    if b.units[u].ally_swing.is_some() {
+        if !super::windup::resolve(b, u) || b.units[u].atk_cd > 0.0 || !b.units[u].can_act() { return; }
+        prof = effective_profile(b, u);
+        if super::windup::blocked(&mut b.units[u], &prof) { return; }
+    }
     if b.units[u].atk_cd > 0.0 { return; }
-    // a skill's cast clip (SkillSpec `cast`, SH_DEV_FIXES=mephis's 莫菲丝 S1): no attack until it ends
-    if b.units[u].skill.as_ref().map(|s| s.cast.is_some()).unwrap_or(false) { return; }
     if let Some(ca) = prof.can_attack.clone() {
         if !ca(b, u) { if prof.store_energy.is_some() { b.units[u].mem.insert("_hadTarget".into(), false.into()); store_energy(b, u, &prof); } return; }
     }
@@ -230,7 +233,7 @@ pub fn attack_countdown(cd: f64, dt: f64) -> f64 { let l = cd - dt; if l > 1e-9 
         targets = acquire_targets(b, u, &prof);
         if targets.is_empty() { store_energy(b, u, &prof); return; }
     }
-    perform_attack(b, u, &prof, targets, false);
+    super::windup::start(b, u, prof, targets);
     let iv = b.units[u].s().interval;
     b.units[u].atk_cd = crate::jsmath::max(b.units[u].atk_cd, iv);
 }
@@ -255,7 +258,7 @@ pub fn enforce_block_capacity(b: &mut Battle, u: UId) {
         let u = b.ally_units[i];
         if !b.units[u].alive || !b.units[u].deployed || !b.units[u].can_act() || b.units[u].profile.is_none() { continue; }
         if b.units[u].s().flags.has("disarm") { continue; }
-        if b.units[u].atk_cd > dt + 1e-9 { continue; }
+        if b.units[u].ally_swing.is_some() || b.units[u].atk_cd > dt + 1e-9 { continue; }
         if b.units[u].atk_cd <= 0.0 && b.units[u].mem.get("_hadTarget").and_then(|x| x.as_bool()) == Some(false) { continue; }
         let prof = effective_profile(b, u);
         if prof.no_attack || (prof.no_attack_unless_skill && !b.units[u].skill.as_ref().map(|s| s.active).unwrap_or(false)) { continue; }
@@ -701,6 +704,7 @@ fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
         targets = attack_targets(b, e, radius, reach);
         if let Some(o) = &own { if !targets.is_empty() { targets.retain(|&a| match o.as_str() { "groundOnly" => b.units[a].ground && !b.units[a].is_flying(), "noFly" => !b.units[a].is_flying(), x => todo!("enemy canTarget {}", x) }); } }
         if targets.is_empty() { b.units[e].swing = false; b.units[e].swing_targets = None; return false; }
+        super::content::bosses::lock_gun_target(b, e, &mut targets);
         b.units[e].swing = true; b.units[e].swing_targets = Some(targets.clone());
         if prev_cd < wind { b.units[e].atk_cd = wind; }
     }
@@ -735,7 +739,7 @@ fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
     let n = crate::jsmath::max(1.0, b.units[e].eprofile.max_targets.floor() + b.units[e].s().max_targets.floor()) as usize;
     if targets.len() > n { targets.truncate(n); }
     if b.has_hook("beforeAttack") {
-        let mut c = Ctx { attacker: Some(e), targets: if targets.is_empty() { locked.clone() } else { targets.clone() }, ..Default::default() };
+        let mut c = Ctx { attacker: Some(e), targets: if targets.is_empty() && !b.units[e].mem.contains_key("_gunTrace") { locked.clone() } else { targets.clone() }, ..Default::default() };
         b.emit("beforeAttack", &mut c);
         if !b.units[e].alive || c.targets.is_empty() { return false; }
         targets = still(b, &c.targets);
