@@ -146,7 +146,9 @@ pub fn boss_flag_scale(d: &Data, br: &Value, r: i64) -> Value {
     let base = br["enemyScale"][r.to_string()].clone();
     match real_mul(d, r, "") {
         Some((hp, atk)) => {
-            let mut v = json!({ "hpMul": hp, "atkMul": atk, "speedMul": base.get("speedMul").cloned().unwrap_or(json!(1)) });
+            let table = base.get("speedMul").and_then(Value::as_f64).unwrap_or(1.0);
+            let speed = recorded_speed(&d.mode_id, has_march(r), table, crate::realfix::on(crate::realfix::SOLOMOVE));
+            let mut v = json!({ "hpMul": hp, "atkMul": atk, "speedMul": speed });
             // SH_REAL_FIXES=summonexcl: `byKey` = the multipliers of every key some listed effect excludes (real_mul with that key),
             // so a mid-fight summon takes its own (bosses.rs summon_mods): the official buffs spare 刺胄之弹 / 余音 from 补给线 /
             // 攻坚装备XXXVII / LIX's HP as they spare them on the wave spawns (real_override). Off = the round's list with no exclusion.
@@ -175,20 +177,24 @@ fn real_excluded_keys(d: &Data, r: i64) -> Vec<String> {
     out
 }
 
-// SH_REAL_FIXES=solomove: the real game's effect lists (SH_ENEMY_BUFFS) hold HP / ATK multipliers only.
-// The mode table's ×1.3 from round 3 stands for 急行军, which they do not contain; in a recorded real
-// round an unblocked enemy also walked at its base speed (~2.8 tiles in 8 game seconds).
-fn recorded_speed(mode: &str, leader: bool, table: f64, fix: bool) -> f64 {
-    if fix && mode == "mode_single_20" && !leader && table == 1.3 { 1.0 } else { table }
+// SH_REAL_FIXES=solomove: the mode table's ×1.3 from round 3 stands for 急行军 (aceffect_enemy_1). Where the round's
+// real effect list (SH_ENEMY_BUFFS) does not hold it, wave spawns and mid-fight summons, leaders included, walk at
+// their base speed; in a recorded real round an unblocked enemy walked ~2.8 tiles in 8 game seconds.
+fn has_march(r: i64) -> bool {
+    real_effect_list(r).is_some_and(|ids| ids.iter().any(|id| id == "aceffect_enemy_1"))
+}
+fn recorded_speed(mode: &str, march: bool, table: f64, fix: bool) -> f64 {
+    if fix && mode == "mode_single_20" && !march && table == 1.3 { 1.0 } else { table }
 }
 
 #[test]
-fn recorded_speed_only_removes_solo_normal_march_bonus() {
+fn recorded_speed_only_removes_solo_bonus_without_march() {
     assert_eq!(recorded_speed("mode_single_20", false, 1.3, true), 1.0);
     assert_eq!(recorded_speed("mode_single_20", true, 1.3, true), 1.3);
     assert_eq!(recorded_speed("mode_multi_abyss", false, 1.3, true), 1.3);
     assert_eq!(recorded_speed("mode_single_20", false, 1.3, false), 1.3);
     assert_eq!(recorded_speed("mode_single_20", false, 1.0, true), 1.0);
+    assert_eq!(recorded_speed("mode_single_20", false, 1.15, true), 1.15);
 }
 
 /// gamedata baseEnemyScale(r): { hpMul, atkMul, speedMul, supplyHpMul?, aspdAdd? (≠ 0), roundEnemyExcludeEffect? } (0.4.1)
@@ -200,7 +206,7 @@ fn enemy_scale(d: &Data, r: i64) -> Map<String, Value> {
     // SH_ENEMY_BUFFS: per-enemy HP and ATK are applied in real_override.
     if let Some((hp, atk)) = real_mul(d, r, "") {
         m.insert("hpMul".into(), jn(hp)); m.insert("atkMul".into(), jn(atk));
-        let speed = recorded_speed(&d.mode_id, r >= d.boss_round(), n("speed"), crate::realfix::on(crate::realfix::SOLOMOVE));
+        let speed = recorded_speed(&d.mode_id, has_march(r), n("speed"), crate::realfix::on(crate::realfix::SOLOMOVE));
         m.insert("speedMul".into(), jn(crate::jsmath::max(0.01, speed)));
         return m;
     }

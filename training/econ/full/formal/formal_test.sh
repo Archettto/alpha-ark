@@ -68,8 +68,8 @@ export SH_OFFER_LOCK=${SH_OFFER_LOCK-1} SH_LIVE_LAYERS=${SH_LIVE_LAYERS-all}
 # SH_REAL_FIXES=all (2026-12-15, after a check of the remake's leader kits against the game data; stronghold-rs ≥ 2f522a3): 鳍 storm /
 # chain decay / charge reset, 矩兽 【非命】 block + no cut on true damage, 胄 shell zone, summons scaled by their own key — the
 # training rules from T5 i1326 on. SH_REAL_FIXES= (empty) for the earlier engine behaviour.
-# 2026-12-21: all,-solomove — the solo normal waves keep the ×1.3 move speed from round 3 the models are trained with (the real game
-# has none; =all drops it).
+# 2026-12-21: all,-solomove — solo enemies (waves, leaders and their mid-fight summons) keep the ×1.3 move speed from round 3 the
+# models are trained with (the real game has none; =all drops it).
 export SH_REAL_FIXES=${SH_REAL_FIXES-all,-solomove}
 # SH_MAP_FEAT=1 (2026-12-15; stronghold-rs ≥ map-tok): the map inputs (the stage, its special tiles: attn/DESIGN.md). Off unless set:
 # on for a net trained with it (T5 after its resume with the switch); a net from before has untrained weights on unit columns

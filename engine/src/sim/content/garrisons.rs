@@ -388,6 +388,109 @@ fn on_keys(b: &Battle, t: UId, keys: &[i32]) -> bool {
     keys.contains(&(b.units[t].tile_r * crate::sim::COLS + b.units[t].tile_c))
 }
 fn in_garrison_range(b: &Battle, it: &It, t: UId) -> bool { scope_mode(it) == "global" || on_keys(b, t, &range_key_set(b, it)) }
+// enemykilled_inrange is a separate, non-extendable aura on the carrier.
+// A skill may replace the attack grid (notably global healing) without moving this aura.
+fn in_kill_aura(b: &Battle, it: &It, target: UId) -> bool {
+    if scope_mode(it) != "attack" { return in_garrison_range(b, it, target); }
+    let u = &b.units[it.unit];
+    if u.range_extend_seen.is_none_or(|(_, base)| base == 0.0) {
+        if let Some(keys) = &u.base_range_keys {
+            return on_keys(b, target, keys);
+        }
+    }
+    let grid = if u.range_grid.is_empty() { &[(0.0, 0.0)][..] } else { &u.range_grid };
+    let keys = crate::sim::queries::absolute_range_keys(grid, u.tile_r, u.tile_c, u.dir, 0.0);
+    on_keys(b, target, &keys)
+}
+
+fn in_sleep_stun_range(b: &Battle, it: &It, target: UId) -> bool {
+    // x-4 covers all nine tiles. Excluding the operator itself must not
+    // cut a hole in the enemy hit area when a spring overlaps the carrier.
+    if bs(it, "range_id") == Some("x-4") && b.units[target].side == Side::Enemy {
+        let u = &b.units[it.unit];
+        if b.body_in_range_tile(target, u.tile_r, u.tile_c) { return true; }
+    }
+    in_garrison_range(b, it, target)
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+    use crate::sim::{defs::SimData, status::StatusOpts, COLS};
+    use serde_json::json;
+
+    fn scene() -> (Battle, UId, UId) {
+        thread_local! {
+            static DATA: Rc<SimData> = Rc::new(SimData::load(concat!(
+                env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json")));
+        }
+        let route = json!({"motion":"WALK","start":[9,5],"end":[9,2],"checkpoints":[]});
+        let spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":90,
+            "waveTemplate":{"routes":[route]}, "routes":[route],
+            "players":[{"playerId":"test","coords":"field","bonds":{},"units":[
+                {"uid":1,"row":9,"col":2,"chessId":"chess_char_1_01_a","skillIndex":1,"potential":1}
+            ]}],
+            "spawns":[{"enemyKey":"enemy_1165_duhond","time":0,"count":1,"routeIndex":0}]});
+        let mut b = Battle::new(DATA.with(Rc::clone), &spec, 1, "test");
+        b.start();
+        b.process_spawns();
+        let (u, e) = (b.players[0].units[0], b.enemies[0]);
+        assert_eq!(b.error_count, 0);
+        (b, u, e)
+    }
+
+    #[test]
+    fn global_skill_does_not_expand_kill_aura() {
+        let (mut b, u, e) = scene();
+        let mut it = make_it(&b, u, &json!({"bb":{"use_attack_range":1}}), "test");
+        b.units[u].base_range_keys = Some(vec![9 * COLS + 2]);
+        b.units[u].range_keys = vec![9 * COLS + 5];
+        assert!(in_garrison_range(&b, &it, e));
+        assert!(!in_kill_aura(&b, &it, e));
+        it.bb = json!({"use_global_range":1});
+        assert!(in_kill_aura(&b, &it, e));
+        it.bb = json!({"use_attack_range":1});
+        b.units[u].base_range_keys = Some(vec![9 * COLS + 5]);
+        b.units[u].range_keys = vec![9 * COLS + 2];
+        assert!(in_kill_aura(&b, &it, e));
+        assert!(!in_garrison_range(&b, &it, e));
+        b.units[u].range_grid = vec![(0., 0.)];
+        b.units[u].range_extend_seen = Some((3., 3.));
+        assert!(!in_kill_aura(&b, &it, e));
+        b.units[u].base_range_keys = None;
+        b.units[u].range_keys = vec![9 * COLS + 5];
+        assert!(!in_kill_aura(&b, &it, e));
+    }
+
+    #[test]
+    fn overlapping_enemy_can_trigger_sleep_stun_but_not_distant_enemy() {
+        let (mut b, u, e) = scene();
+        let it = make_it(&b, u, &json!({"desc":"周围八格", "bbStr":{"range_id":"x-4"}}), "test");
+        assert!(!in_sleep_stun_range(&b, &it, u));
+        assert!(!in_sleep_stun_range(&b, &it, e));
+        b.units[e].x = b.units[u].tile_c as f64;
+        b.units[e].y = b.units[u].tile_r as f64;
+        assert!(in_sleep_stun_range(&b, &it, e));
+        b.units[e].x += 1.0;
+        assert!(in_sleep_stun_range(&b, &it, e));
+    }
+
+    #[test]
+    fn resistance_checks_status_before_shortening_duration() {
+        let (mut b, _, e) = scene();
+        assert!(b.apply_status(e, "resist", StatusOpts {
+            value: Some(0.8), duration: Some(10.0), ..Default::default()
+        }));
+        for (key, expected) in [("sluggish", 0.8), ("silence", 0.8), ("disarm", 0.8),
+                                ("sleep", 0.8), ("stun", 0.16), ("doze", 0.16)] {
+            assert!(b.apply_status(e, key, StatusOpts {
+                duration: Some(0.8), force: true, ..Default::default()
+            }), "{}", key);
+            let duration = b.units[e].find_buff(key).unwrap().borrow().duration;
+            assert!((duration - expected).abs() < 1e-6, "{} {}", key, duration);
+        }
+    }
+}
 /// regulation.js fireRow → gainLike(battle, it)
 fn fire_row(b: &mut Battle, it: &It) -> f64 {
     if bs(it, "garrison_type") == Some("garrison_trigger_buff") { run_child(b, it); return 0.0; }
@@ -680,7 +783,7 @@ fn dispatch_installers(b: &mut Battle, all: Vec<Rc<It>>) {
                         if !on_field(bt, it.unit) { continue; }
                         let allin = bs(it, "bond_type") == Some("bond_allinrange");
                         if bs(it, "range_id").map(|x| !x.is_empty()).unwrap_or(false) || allin {
-                            if !in_garrison_range(bt, it, t) { continue; }
+                            if !in_sleep_stun_range(bt, it, t) { continue; }
                             if allin { grant_bond_range(bt, it); } else { fire_gain(bt, it); }
                         } else if { let k = bt.units[it.unit].range_keys.clone(); on_keys(bt, t, &k) } { fire_gain(bt, it); }
                     }
@@ -760,7 +863,7 @@ fn dispatch_installers(b: &mut Battle, all: Vec<Rc<It>>) {
                     if bt.units[v].side != Side::Enemy { return; }
                     for it in list.iter() {
                         if it.payload || !on_field(bt, it.unit) { continue; }
-                        if !in_garrison_range(bt, it, v) { continue; }
+                        if !in_kill_aura(bt, it, v) { continue; }
                         it.cnt.set(it.cnt.get() + 1.0);
                         if it.cnt.get() % crate::jsmath::max(1.0, num(it.bb.get("kill_count"), 1.0)) != 0.0 { continue; }
                         fire_row(bt, it);

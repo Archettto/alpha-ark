@@ -95,7 +95,7 @@ pub const MHSLIMCLIP: u64 = 1 << 28;
 pub const ARCANERES: u64 = 1 << 29;
 /// Restrict the Arcane rider to HP damage, excluding elemental gauge gain.
 pub const ARCANEHP: u64 = 1 << 30;
-/// Solo normal waves under SH_ENEMY_BUFFS: no ×1.3 move speed from round 3 (the real game's effect list has none).
+/// Solo waves and mid-fight summons (leaders included) under SH_ENEMY_BUFFS: no ×1.3 move speed from round 3 unless the round's real effect list holds 急行军.
 pub const SOLOMOVE: u64 = 1 << 31;
 /// Use the normal ranged selector for 鸿雪, including her S2.
 pub const SNOWTARGET: u64 = 1 << 32;
