@@ -8,7 +8,10 @@ use std::rc::Rc;
 
 /// the mods(value) of a 同名效果取最高 effect
 pub type ValMods = Rc<dyn Fn(Option<f64>) -> Option<Mods>>;
-pub const RESIST_STATUSES: [&str; 14] = ["stun", "freeze", "cold", "sleep", "fear", "tremble", "attract", "levitate", "bind", "silence", "disarm", "sluggish", "slow", "groundbind"];
+// PC Buff._InitIsStatusResistable checks the abnormal flag mask in automatic
+// mode. sluggish, silence, disarmed_combat and sleep lack a matching flag.
+// The cold, fear and doze templates explicitly opt in.
+pub const RESIST_STATUSES: [&str; 11] = ["stun", "freeze", "cold", "doze", "fear", "tremble", "attract", "levitate", "bind", "slow", "groundbind"];
 pub const COLD_FREEZE_DURATION: f64 = 3.0;
 pub const LEVITATE_HALF_WEIGHT: f64 = 3.0;
 pub const RESIST_DEFAULT: f64 = 0.5;
