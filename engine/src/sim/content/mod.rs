@@ -16,6 +16,7 @@ pub mod trait_mods;
 pub mod ids;
 pub mod bosses;
 pub mod regbosses;
+mod enemy_timing;
 pub mod kits;
 pub mod generic;
 

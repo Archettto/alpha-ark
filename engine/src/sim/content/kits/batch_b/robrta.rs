@@ -10,19 +10,11 @@ use crate::sim::summons::SpawnOpts;
 use crate::sim::unit::*;
 use crate::sim::{Battle, COLS};
 use crate::game::Dir;
-use std::cell::RefCell;
+use crate::sim::content::kits::batch_a::specials::{device_return, devices_up, recharge, DevState};
 use std::rc::Rc;
 
 const S2: &str = "skchr_robrta_2";
 const TOKEN: &str = "token_10018_robrta_mach";
-
-/// op-ironmn.js deviceState(unit): { stock, cap, devices } (unit.mem.craftsman)
-#[derive(Default)]
-pub struct Craft { pub stock: f64, pub cap: f64, pub devices: Vec<UId> }
-pub type CraftRef = Rc<RefCell<Craft>>;
-fn devices_up(b: &Battle, st: &CraftRef) -> Vec<UId> { st.borrow().devices.iter().copied().filter(|&d| up(b, d)).collect() }
-/// rechargeDevices(unit, n)
-fn recharge(st: &CraftRef, n: f64) { let mut s = st.borrow_mut(); s.stock = crate::jsmath::min(s.cap, s.stock + crate::jsmath::max(0.0, n)); }
 
 /// Battle.unitAt(r, c): this._occ[r * COLS + c] (a living unit)
 fn unit_at(b: &Battle, r: i32, c: i32) -> Option<UId> {
@@ -84,15 +76,17 @@ fn machine_kit(owner: UId) -> Kit {
 }
 
 /// placeDevice(battle, unit)
-fn place_device(b: &mut Battle, unit: UId, st: &CraftRef) -> Option<UId> {
+fn place_device(b: &mut Battle, unit: UId, st: &DevState) -> Option<UId> {
+    if crate::jsv::truthy(b.units[unit].mem.get("robrtaBoard")) { return None; }
+    let (stock, cap) = st.stock.get();
     let field = b.units[unit].mem.get("robrtaField").and_then(|x| x.as_f64()).filter(|x| *x != 0.0).unwrap_or(1.0);
-    if st.borrow().stock <= 0.0 || devices_up(b, st).len() as f64 >= field { return None; }
+    if stock <= 0.0 || devices_up(b, st).len() as f64 >= field { return None; }
     let (r, c) = device_tile(b, unit)?;
-    st.borrow_mut().stock -= 1.0;
     let dir = face_owner(b, r, c, unit);
     let dev = b.spawn_token_with(unit, TOKEN, r, c, SpawnOpts { dir: Some(dir), untargetable: true, kit: Some(machine_kit(unit)), ..Default::default() });
-    let dev = match dev { Some(d) => d, None => { st.borrow_mut().stock += 1.0; return None; } };
-    if !st.borrow().devices.contains(&dev) { st.borrow_mut().devices.push(dev); }
+    let dev = dev?;
+    st.stock.set((stock - 1., cap));
+    st.devices.borrow_mut().push(dev);
     Some(dev)
 }
 
@@ -102,7 +96,7 @@ pub fn robrta(b: &mut Battle, u: UId) -> Kit {
     if sid.as_deref() != Some(S2) { todo!("robrta skill {:?}", sid); }
     let stock_cap = crate::jsmath::max(1.0, (num(talent_bb(&chess, 0).get("cnt"), 3.0) + num(trait_bb(&chess).get("cnt"), 0.0)).floor());
     let rec = skill_rec(&chess, S2); let sbb = rec_bb(rec.as_ref());
-    let st: CraftRef = Default::default();
+    let st: DevState = Default::default();
     let n = num(sbb.get("robrta_s_2[recharge].cnt"), 0.0);
     let s2 = SkillSpec {
         kind: Some("duration".into()), duration: pos_dur(rec.as_ref()),
@@ -124,9 +118,26 @@ pub fn robrta(b: &mut Battle, u: UId) -> Kit {
             let lim = td.as_ref().and_then(|d| d.v.get("stats").and_then(|s| s.get("deployLimit")).filter(|x| !x.is_null()).or(d.v.get("deployLimit")).cloned());
             let field = crate::jsmath::max(1.0, num(lim.as_ref(), 3.0).floor());
             bt.units[unit].mem.insert("robrtaField".into(), serde_json::json!(field));
+            if crate::realfix::on(crate::realfix::ROBRTAPIECE) {
+                for i in 0..bt.ally_units.len() {
+                    let t = bt.ally_units[i];
+                    let x = &bt.units[t];
+                    if x.kind != Kind::Token || x.def_id != TOKEN || x.owner_unit != Some(unit)
+                        || x.uid.is_none() || x.alive || x.deployed || crate::jsv::truthy(x.mem.get("isClone")) { continue; }
+                    if x.kit.is_some() { bt.off_owner(&Owner::Unit(t)); }
+                    bt.setup_unit_with(t, Some(machine_kit(unit)));
+                    device_return(bt, t, unit, st.clone(), Rc::new(|_, _| {}));
+                    st.devices.borrow_mut().push(t);
+                }
+            }
+            let board_count = st.devices.borrow().len();
+            if board_count > 0 { bt.units[unit].mem.insert("robrtaBoard".into(), true.into()); }
             { let st = st.clone(); bt.on("deploy", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
                 if c.unit != Some(unit) { return; }
-                if devices_up(b2, &st).is_empty() { let mut s = st.borrow_mut(); s.cap = stock_cap; s.stock = stock_cap; }
+                if devices_up(b2, &st).is_empty() {
+                    let used = if c.initial { board_count as f64 } else { 0. };
+                    st.stock.set(((stock_cap - used).max(0.), stock_cap));
+                }
                 place_device(b2, unit, &st);
             }), 0.0, Owner::Unit(unit), false); }
             // devicesLeaveWithOwner(battle, unit)

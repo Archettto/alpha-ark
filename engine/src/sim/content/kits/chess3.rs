@@ -232,6 +232,20 @@ pub fn bat_of(v: Option<&serde_json::Value>, d: &crate::sim::defs::OpDef, mul: b
 fn any_rule() -> crate::sim::queries::TargetRule { crate::sim::queries::TargetRule { can_hit_fly: true, ..Default::default() } }
 fn enemies_in6(b: &mut Battle, u: UId, keys: Option<Vec<i32>>) -> Vec<UId> { let k = keys.unwrap_or_else(|| b.units[u].range_keys.clone()); b.enemies_in_keys(&k, Some(u), Some(any_rule())) }
 
+// S3 LinkEnemy runs separately from the attack. Its two source-filtered
+// selectors share a limit and consider already linked enemies first.
+fn refresh_halo_links(b: &mut Battle, unit: UId, prev: &std::cell::RefCell<Vec<UId>>, limit: usize) {
+    let mut profile = (*crate::sim::ai::effective_profile(b, unit)).clone();
+    profile.skip_enemy = None; // link acquisition also accepts unlinked targets
+    profile.all_in_range = true;
+    let mut candidates = crate::sim::ai::acquire_targets(b, unit, &profile);
+    b.sort_enemy_targets(unit, &mut candidates, profile.priority.as_deref());
+    let mut locked = prev.borrow_mut();
+    candidates.sort_by_key(|id| !locked.contains(id));
+    candidates.truncate(limit);
+    *locked = candidates;
+}
+
 // ---------------------------------------------------------------- 6_16 halo2 (S3 default)
 pub fn halo2(b: &mut Battle, u: UId) -> Kit {
     let d = b.units[u].def.op_rc();
@@ -250,10 +264,35 @@ pub fn halo2(b: &mut Battle, u: UId) -> Kit {
     let grid = d.skill.as_ref().and_then(|s| s.range_grid.clone()).filter(|g| !g.is_empty());
     let locks: Rc<std::cell::RefCell<Vec<UId>>> = Rc::new(std::cell::RefCell::new(vec![]));
     let (l1, l2) = (locks.clone(), locks.clone());
-    let sk = SkillSpec { kind: Some("duration".into()), mods: Some(vec![("atkPct".into(), num(bb.get("atk"), 0.0)), ("batPct".into(), bat_of(bb.get("base_attack_time"), &d, false))]),
+    let periodic = is_def && crate::sim::windup::periodic_links();
+    let mut sk = SkillSpec { kind: Some("duration".into()), mods: Some(vec![("atkPct".into(), num(bb.get("atk"), 0.0)), ("batPct".into(), bat_of(bb.get("base_attack_time"), &d, false))]),
         targeting: Some(Targeting { max_targets: Some(n as f64), range_grid: grid, ..Default::default() }),
         on_start: Some(Rc::new(move |_bt: &mut Battle, _c: &mut SkillCtx| l1.borrow_mut().clear())),
         on_end: Some(Rc::new(move |_bt: &mut Battle, _c: &mut SkillCtx| l2.borrow_mut().clear())), ..Default::default() };
+    if periodic {
+        let remaining = Rc::new(std::cell::Cell::new(0.));
+        let (initial, timer, tick_links, filter) =
+            (locks.clone(), remaining.clone(), locks.clone(), locks.clone());
+        let interval = 0.1_f32 as f64;
+        sk.on_start = Some(Rc::new(move |b, c| {
+            initial.borrow_mut().clear();
+            refresh_halo_links(b, c.unit, &initial, n);
+            timer.set(interval);
+        }));
+        sk.on_tick = Some(Rc::new(move |b, c| {
+            let left = remaining.get() - c.dt;
+            if crate::sim::content::enemies::ready_now(left) {
+                refresh_halo_links(b, c.unit, &tick_links, n);
+                remaining.set(interval);
+            } else {
+                remaining.set(left);
+            }
+        }));
+        sk.attack = Some(ProfileOv {
+            skip_enemy: Some(Rc::new(move |_, t| !filter.borrow().contains(&t))),
+            ..Default::default()
+        });
+    }
     let skill = select_spec(b, u, Some(sk), vec![]);
     let sp = num(module.get("sp_recovery_per_sec"), 0.0);
     let (asp, max, full_atk) = (num(t0.get("attack_speed"), 0.0), crate::jsmath::max(1.0, num(t0.get("max_stack_cnt"), 18.0).floor()), num(module.get("atk"), 0.0));
@@ -266,7 +305,7 @@ pub fn halo2(b: &mut Battle, u: UId) -> Kit {
                 if !is_def { return; }
                 let (k1, k2) = (locks.clone(), locks.clone());
                 bt.on("beforeAttack", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
-                    if c.attacker != Some(unit) || !b2.units[unit].skill.as_ref().map(|s| s.active).unwrap_or(false) { return; }
+                    if periodic || c.attacker != Some(unit) || !b2.units[unit].skill.as_ref().map(|s| s.active).unwrap_or(false) { return; }
                     let keys = b2.units[unit].range_keys.clone();
                     let prev = k1.borrow().clone();
                     let mut keep: Vec<UId> = vec![];
@@ -277,16 +316,37 @@ pub fn halo2(b: &mut Battle, u: UId) -> Kit {
                     *k1.borrow_mut() = keep;
                 }), 0.0, Owner::Unit(unit), false);
                 let linking = Rc::new(std::cell::Cell::new(false));
-                bt.on("hit", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
+                let settled = crate::sim::windup::settled_links();
+                // halo2_s_3_link requires a sourced, non-cancelled magic hit.
+                // The pre-mitigation hit hook also sees evaded attacks.
+                bt.on(if settled { "damageApplied" } else { "hit" }, Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
+                    if settled && c.source.is_none() { return; }
                     let ls = k2.borrow().clone();
                     let d = match &c.info { Some(d) => d.clone(), None => return };
                     if !(share > 0.0) || !b2.units[unit].skill.as_ref().map(|s| s.active).unwrap_or(false) || ls.len() < 2 || d.borrow().typ != "arts" || d.borrow().tags.iter().any(|t| t == "link") { return; }
                     let t = match c.target { Some(t) => t, None => return };
                     if !ls.contains(&t) || linking.get() { return; }
+                    let recipients = if settled {
+                        let mut selector = (*crate::sim::ai::effective_profile(b2, unit)).clone();
+                        selector.all_in_range = true;
+                        let mut eligible = crate::sim::ai::acquire_targets(b2, unit, &selector);
+                        eligible.retain(|o| ls.contains(o));
+                        eligible
+                    } else { ls };
                     linking.set(true);
-                    let amt = d.borrow().amount * share;
+                    let amt = if settled { d.borrow().origin_amount.abs() } else { d.borrow().amount } * share;
                     let src = c.source.unwrap_or(unit);
-                    for o in ls { if o != t && b2.units[o].alive { b2.deal_damage(Some(src), o, crate::sim::attack::DmgOpts { amount: amt, typ: "arts".into(), can_dodge: Some(false), is_skill: true, tags: vec!["skill".into(), "link".into()], ..Default::default() }); } }
+                    for o in recipients {
+                        if o == t || !b2.units[o].alive { continue; }
+                        // FixedValueDamage(link_damage) has no modifier source.
+                        // Preserve internal credit without triggering the source's
+                        // on-damage talents again (including Oxi burn).
+                        b2.deal_damage(Some(src), o, crate::sim::attack::DmgOpts {
+                            amount: amt, typ: "arts".into(), can_dodge: Some(false),
+                            is_skill: !settled, sourceless: settled,
+                            tags: vec!["skill".into(), "link".into()], ..Default::default()
+                        });
+                    }
                     linking.set(false);
                 }), 0.0, Owner::Unit(unit), false);
             }),

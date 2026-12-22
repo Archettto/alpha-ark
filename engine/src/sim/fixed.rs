@@ -5,6 +5,14 @@ use crate::realfix;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct Q(i64);
+
+// Both fixed-seconds iterators divide by the floating-point delta converted
+// back to FP, then use MathUtil.RoundToInt (ties to even), with a one-tick floor.
+pub(super) fn wait_ticks(seconds: f32, dt: f64) -> u64 {
+    Q::from(seconds as f64)
+        .and_then(|s| s.div(Q::from(dt as f32 as f64)?))
+        .map_or(1, |x| x.value().round_ties_even().max(1.0) as u64)
+}
 impl Q {
     const ONE: Q = Q(1 << 32);
     const HUNDRED: Q = Q(100 << 32);

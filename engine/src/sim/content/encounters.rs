@@ -125,10 +125,115 @@ pub(super) fn lucien(b: &Battle, e: UId, ab: &EnemyAb, leader: bool) -> Vec<Abil
     list
 }
 
+// enemy_ubba_damage_resistance: DamageScale, PHYSICAL_AND_MAGICAL, one minus the talent.
+// enm_pfb_30 has a 1.7 tile CircleCollider2D. Resolve membership at damage application
+// so that a move, death or removal earlier in the same tick takes effect immediately.
+fn breadwinner(ab: &EnemyAb) -> Vec<Ability> {
+    let Some(resistance) = ab.t(&["Talent1.damage_resistance"]) else { return vec![] };
+    vec![Ability {
+        spawn: spawn_fn(move |b, e, _| {
+            b.on("damageApplying", Rc::new(move |bt, c| {
+                let (Some(t), Some(dmg)) = (c.target, c.info.as_ref()) else { return };
+                let owner = &bt.units[e];
+                if !owner.alive || !owner.deployed || owner.hidden || owner.removed
+                    || owner.mem.contains_key("carrier") { return; }
+                let target = &bt.units[t];
+                if target.side != Side::Enemy || !matches!(dmg.borrow().typ.as_str(), "phys" | "arts") {
+                    return;
+                }
+                if crate::detmath::hypot(target.x - owner.x, target.y - owner.y) <= 1.7 + 1e-9 {
+                    c.amount *= 1.0 - resistance;
+                }
+            }), 0.0, crate::sim::hooks::Owner::Unit(e), false);
+        }),
+        ..Default::default()
+    }]
+}
+
+// enemy_mmstck_t_listener[a/b], enemy_mmstck_t[trigger] and enemy_mmstck_t_atk.
+// Unlike a lancer this is magical, only hits the blocker and resets on the two
+// abnormal flags STUNNED / UNMOVABLE, not every state which prevents acting.
+fn knight(ab: &EnemyAb) -> Vec<Ability> {
+    let interval = ab.t(&["Rush.enemy_mmstck_t[trigger].interval"]).unwrap_or(0.);
+    let gain = ab.t(&["Rush.enemy_mmstck_t[trigger].move_speed"]).unwrap_or(0.);
+    let cap = ab.t(&["Rush.enemy_mmstck_t[trigger].trig_cnt"]).unwrap_or(0.);
+    let scale = ab.t(&["FirstAttack.atk_scale"]).unwrap_or(0.);
+    fn held(b: &Battle, e: UId) -> bool {
+        b.units[e].buffs.iter().any(|x| {
+            matches!(x.borrow().status.as_deref(), Some("stun" | "bind"))
+        })
+    }
+    fn reset(b: &mut Battle, e: UId, a: &Ability) {
+        a.set("rushing", false.into());
+        a.set("layers", 0.into());
+        a.set("elapsed", 0.into());
+        b.remove_buff_key(e, "mmstck:rush");
+    }
+    vec![Ability {
+        spawn: spawn_fn(|b, e, a| {
+            a.set("rushing", (b.units[e].blocked_by.is_none() && !held(b, e)).into());
+        }),
+        unblocked: ab_fn(|_, b, e, a| {
+            if !held(b, e) && !b.units[e].hidden { a.set("rushing", true.into()); }
+            false
+        }),
+        status: ab_fn(|_, b, e, a| {
+            if held(b, e) { reset(b, e, a); }
+            false
+        }),
+        tick: tick_fn(move |b, e, a, dt| {
+            if held(b, e) {
+                if a.getb("rushing") { reset(b, e, a); }
+                return;
+            }
+            if b.units[e].hidden || interval <= 0. { return; }
+            if !a.getb("rushing") {
+                if b.units[e].blocked_by.is_some() { return; }
+                a.set("rushing", true.into());
+            }
+            let n = a.getn("layers");
+            if n >= cap { return; }
+            let elapsed = a.getn("elapsed") + dt;
+            let steps = ((elapsed + 1e-9) / interval).floor().min(cap - n);
+            a.set("elapsed", (elapsed - steps * interval).into());
+            if steps < 1. { return; }
+            a.set("layers", (n + steps).into());
+            let mut buff = BuffSpec::new("mmstck:rush");
+            buff.persist = true;
+            buff.mods = Some(vec![("moveMul".into(), 1. + gain * (n + steps))]);
+            b.add_buff(e, buff);
+        }),
+        dealt: ab_fn(move |c, b, e, a| {
+            let Some(t) = c.target else { return false };
+            if !a.getb("rushing") || b.units[e].blocked_by != Some(t)
+                || c.info.as_ref().is_some_and(|d| d.borrow().is_skill) { return false; }
+            let amount = b.units[e].s().move_speed * scale;
+            reset(b, e, a);
+            if b.units[t].alive && b.units[t].hp > 0. && amount > 0. {
+                b.deal_damage(Some(e), t, crate::sim::attack::DmgOpts {
+                    amount, typ: "arts".into(), calculation: Some("precomputed".into()),
+                    attack_type: Some("NORMAL".into()), apply_way: Some("MELEE".into()),
+                    no_sp: true, can_dodge: Some(false),
+                    tags: vec!["enemyAbility".into(), "mmstckRush".into()],
+                    ..Default::default()
+                });
+            }
+            false
+        }),
+        ..Default::default()
+    }]
+}
+
 type Builder = fn(&EnemyAb) -> Vec<Ability>;
 pub(super) fn builder(key: &str) -> Option<Builder> {
     if key == "enemy_10147_nsbomb" && crate::realfix::on(crate::realfix::NSBOMB) {
         return Some(bomber);
+    }
+    if key == "enemy_1413_mmstck" && crate::realfix::on(crate::realfix::MMSTCK) {
+        return Some(knight);
+    }
+    if key == "enemy_10196_ubba" && crate::realfix::on(crate::realfix::UBBA) {
+        return Some(breadwinner);
     }
     if !crate::realfix::on(crate::realfix::ENCOUNTERS) {
         return None;

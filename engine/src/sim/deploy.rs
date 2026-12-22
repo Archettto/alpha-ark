@@ -26,7 +26,7 @@ impl Battle {
             let un = &mut self.units[u];
             un.alive = true; un.deployed = true; un.removed = false; un.hidden = false; un.body = None; un.countdown = None; un.down_at_home = false;
             un.x = if mobile { o.mobile_position.unwrap().0 } else { c0 as f64 }; un.y = if mobile { o.mobile_position.unwrap().1 } else { r0 as f64 }; un.tile_r = r0; un.tile_c = c0; un.blocking = vec![];
-            un.deploy_seq = ds; un.aggro_seq = o.pre_battle_aggro_seq.unwrap_or(ds as i64); un.deployed_at = time; un.atk_cd = 0.0;
+            un.deploy_seq = ds; un.aggro_seq = o.pre_battle_aggro_seq.unwrap_or(ds as i64); un.deployed_at = time; un.atk_cd = 0.0; un.ally_swing = None;
             un.last_attack_at = f64::NEG_INFINITY; un.elem = [0.0; 6]; un.ground = ground;
             un.mark_dirty();
             un.hp = un.s().max_hp;
@@ -130,7 +130,7 @@ impl Battle {
         self.cut_attack_stand(unit);
         let time = self.time;
         { let un = &mut self.units[unit]; un.alive = false; un.remove_reason = Some(reason.into()); un.deployed = false; un.death_at = time; un.removing = true; }
-        if self.units[unit].skill.as_ref().map(|s| s.active).unwrap_or(false) {
+        if self.units[unit].skill.as_ref().map(|s| s.active || s.in_intro()).unwrap_or(false) {
             self.skill_end(unit, "death");
             self.units[unit].skill.as_mut().unwrap().active = false;
         }

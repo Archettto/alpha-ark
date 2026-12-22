@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 mod ver;
 mod guards;
-mod specials;
+pub(super) mod specials;
 mod supports;
 
 /// the kit for `key` when this batch has it

@@ -328,6 +328,133 @@ fn same_enemy_uses_token_action_only_when_summoned() {
     }
 }
 
+fn empty_field(d: Rc<SimData>, kind: &str, mode: &str) -> Battle {
+    let mut b = Battle::new(
+        d,
+        &json!({"stageId":"act3autochess_m02","kind":kind,"modeId":mode,
+        "round":7,"players":[{"playerId":"ai_1","units":[]}]}),
+        1,
+        "ink",
+    );
+    b.start();
+    b
+}
+
+fn entrant(b: &mut Battle, enemy: &str, source: &str, time: f64) {
+    let r = b.rect.r0 + 1;
+    b.queue_spawn(
+        &json!({"enemyKey":enemy, "time":time, "sourcePlayerId":source,
+        "route":{"motion":"WALK","start":[r,5],"end":[r,0]}}),
+        true,
+    );
+    b.process_spawns();
+}
+
+#[test]
+fn ink_children_are_staggered_and_billed_only_on_their_home_field() {
+    let Some(d) = data() else { return };
+    for (kind, mode) in [
+        ("normal", "mode_single_20"),
+        ("normal", "mode_multi_abyss"),
+        ("unite", "mode_multi_abyss"),
+    ] {
+        let mut b = empty_field(d.clone(), kind, mode);
+        entrant(&mut b, "enemy_1197_sfshu_2", "ai_0", 0.);
+        let parent = *b.enemies.last().unwrap();
+        let (x, y) = (b.units[parent].x, b.units[parent].y);
+        b.kill(parent, None);
+        assert!(b.has_pending_enemy_schedules());
+        assert!(!b.units.iter().any(|u| u.def_id == "enemy_1198_msfshu_2"));
+        // Exercise removal of the parent, wave completion and actual callbacks.
+        for _ in 0..23 {
+            b.step();
+            assert!(!b.finished);
+        }
+        let children: Vec<_> = b
+            .enemies
+            .iter()
+            .copied()
+            .filter(|&i| b.units[i].def_id == "enemy_1198_msfshu_2")
+            .collect();
+        assert_eq!(children.len(), 3);
+        assert!(!b.has_pending_enemy_schedules());
+        assert!(b.units[children[0]].deployed_at < b.units[children[2]].deployed_at);
+        for i in children {
+            let child = &b.units[i];
+            assert!(child.deployed_at <= 0.7 + b.dt);
+            assert!((child.spawn_x - x).abs() <= 0.5 && (child.spawn_y - y).abs() <= 0.5);
+            assert!(child.counted && !child.in_total);
+            b.leak(i);
+        }
+        b.step();
+        let result = b.result.as_ref().unwrap();
+        let leaks = result["perPlayer"]["ai_1"]["leaked"].as_array().unwrap();
+        assert_eq!(leaks.len(), 3);
+        for l in leaks {
+            assert_eq!(l["sourcePlayerId"], "ai_0");
+            assert_eq!(l["counted"], true);
+            assert_eq!(l["uniteRuntime"] == true, kind == "unite");
+            assert_eq!(
+                l["isToken"] == true,
+                kind == "normal" && mode == "mode_multi_abyss"
+            );
+        }
+        if kind == "unite" {
+            assert_eq!(stronghold_rs::coop::count_unite_survivors(result), [0.; 4]);
+        }
+    }
+}
+
+#[test]
+fn assist_keeps_entering_tokens_and_reborn_units_but_ignores_new_children() {
+    let Some(d) = data() else { return };
+    let mut b = empty_field(d, "unite", "mode_multi_abyss");
+    entrant(&mut b, "enemy_1197_sfshu_2", "ai_0", 0.);
+    let parent = *b.enemies.last().unwrap();
+    b.kill(parent, None);
+    entrant(&mut b, "enemy_1198_msfshu_2", "ai_2", 0.);
+    let token = *b.enemies.last().unwrap();
+    b.leak(token);
+    entrant(&mut b, "enemy_9010_acpupp", "ai_3", 0.);
+    let regen = *b.enemies.last().unwrap();
+    b.kill(regen, None);
+    assert!(b.units[regen].alive);
+    assert_eq!(b.units[regen].hp, 15.);
+    for _ in 0..33 {
+        b.step();
+    }
+    b.force_end("timeout");
+    let result = b.result.as_ref().unwrap();
+    let leaks = result["perPlayer"]["ai_1"]["leaked"].as_array().unwrap();
+    assert_eq!(leaks.len(), 5);
+    assert_eq!(
+        leaks.iter().filter(|l| l["uniteRuntime"] == true).count(),
+        3
+    );
+    assert_eq!(
+        stronghold_rs::coop::count_unite_survivors(result),
+        [0., 0., 1., 1.]
+    );
+}
+
+#[test]
+fn assist_timeout_keeps_queued_entrants_separate_from_pending_children() {
+    let Some(d) = data() else { return };
+    let mut b = empty_field(d, "unite", "mode_multi_abyss");
+    entrant(&mut b, "enemy_1197_sfshu_2", "ai_0", 0.);
+    let parent = *b.enemies.last().unwrap();
+    b.kill(parent, None);
+    entrant(&mut b, "enemy_1198_msfshu", "ai_2", 5.);
+    b.force_end("timeout");
+    let result = b.result.as_ref().unwrap();
+    assert_eq!(result["unspawned"].as_array().unwrap().len(), 1);
+    assert_eq!(result["unspawned"][0]["sourcePlayerId"], "ai_2");
+    assert_eq!(
+        stronghold_rs::coop::count_unite_survivors(result),
+        [0., 0., 1., 0.]
+    );
+}
+
 #[test]
 fn only_original_entrants_count_towards_helper_loss() {
     let result = json!({"perPlayer":{"helper":{"leaked":[

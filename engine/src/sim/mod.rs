@@ -11,6 +11,7 @@ pub mod spawns;
 pub(crate) mod enemy_stats;
 pub mod lifecycle;
 pub mod ai;
+mod windup;
 pub mod fear;
 pub mod content;
 pub mod professions;

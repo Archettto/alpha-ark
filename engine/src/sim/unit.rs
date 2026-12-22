@@ -16,16 +16,16 @@ pub const ASPD_MAX: f64 = 600.0;
 
 // ---------------------------------------------------------------------------------------------------------------
 // flags (buffs.js FLAG_KEYS + `taunt` as a flag)
-pub const FLAG_KEYS: [&str; 39] = [
+pub const FLAG_KEYS: [&str; 40] = [
     "stun", "freeze", "sleep", "silence", "disarm", "stealth", "invulnerable", "unblockable", "levitate", "fear",
     "cold", "reveal", "bind", "noHeal", "untargetable", "blockFly", "noMove", "noSp", "burstLock", "hidden",
     "noBlock", "tremble", "hitCount", "hitCountArts", "attract", "float", "noDisplace", "isolated", "camou", "liftoff",
-    "selfBound", "healFree", "stealthOff", "groundbind", "taunt", "palsy", "resist", "noNewBlock", "undying",
+    "selfBound", "healFree", "stealthOff", "groundbind", "taunt", "palsy", "resist", "noNewBlock", "undying", "actionLock",
 ];
 /// the bit of a flag (FLAG_KEYS order); inlined so a constant name folds to a constant
 #[inline(always)]
 pub fn flag_bit(k: &str) -> u64 {
-    1u64 << match k { "stun" => 0, "freeze" => 1, "sleep" => 2, "silence" => 3, "disarm" => 4, "stealth" => 5, "invulnerable" => 6, "unblockable" => 7, "levitate" => 8, "fear" => 9, "cold" => 10, "reveal" => 11, "bind" => 12, "noHeal" => 13, "untargetable" => 14, "blockFly" => 15, "noMove" => 16, "noSp" => 17, "burstLock" => 18, "hidden" => 19, "noBlock" => 20, "tremble" => 21, "hitCount" => 22, "hitCountArts" => 23, "attract" => 24, "float" => 25, "noDisplace" => 26, "isolated" => 27, "camou" => 28, "liftoff" => 29, "selfBound" => 30, "healFree" => 31, "stealthOff" => 32, "groundbind" => 33, "taunt" => 34, "palsy" => 35, "resist" => 36, "noNewBlock" => 37, "undying" => 38, _ => panic!("unknown buff flag {}", k) }
+    1u64 << match k { "stun" => 0, "freeze" => 1, "sleep" => 2, "silence" => 3, "disarm" => 4, "stealth" => 5, "invulnerable" => 6, "unblockable" => 7, "levitate" => 8, "fear" => 9, "cold" => 10, "reveal" => 11, "bind" => 12, "noHeal" => 13, "untargetable" => 14, "blockFly" => 15, "noMove" => 16, "noSp" => 17, "burstLock" => 18, "hidden" => 19, "noBlock" => 20, "tremble" => 21, "hitCount" => 22, "hitCountArts" => 23, "attract" => 24, "float" => 25, "noDisplace" => 26, "isolated" => 27, "camou" => 28, "liftoff" => 29, "selfBound" => 30, "healFree" => 31, "stealthOff" => 32, "groundbind" => 33, "taunt" => 34, "palsy" => 35, "resist" => 36, "noNewBlock" => 37, "undying" => 38, "actionLock" => 39, _ => panic!("unknown buff flag {}", k) }
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Flags(pub u64);
@@ -240,6 +240,7 @@ pub struct Unit {
     pub home_r: i32, pub home_c: i32, pub body: Option<(i32, i32)>, pub dir: crate::game::Dir, pub base: Base, pub buffs: Vec<BuffRef>,
     pub dirty: bool, pub stats: Option<Stats>, pub stats_ver: u64, pub fly_cache: Option<(u64, String, bool)>,
     pub hp: f64, pub alive: bool, pub deployed: bool, pub removed: bool, pub blocking: Vec<UId>, pub blocked_by: Option<UId>, pub eb_multi: bool,
+    pub(super) ally_swing: Option<Box<super::windup::Swing>>,
     pub motion: String, pub atk_cd: f64, pub last_attack_at: f64, pub last_hit_at: f64, pub deployed_at: f64, pub death_at: f64, pub respawn_at: f64,
     pub deploy_seq: u64, pub aggro_seq: i64, pub spawn_seq: u64, pub elem: [f64; 6], pub burst_pending: Option<Value>, pub tags: Vec<String>,
     /// mem.lethaniaPursuit (only ever set to true), mirrored for the per-tick blocking scan
@@ -287,7 +288,7 @@ impl Unit {
             id, side, kind, def, def_id, name, owner_id: None, uid: None, skin: Value::Null, owner_unit: None, x, y, tile_r, tile_c,
             home_r: tile_r, home_c: tile_c, body: None, dir: crate::game::Dir::Right, base, buffs: vec![], dirty: true, stats: None, stats_ver: 0, fly_cache: None,
             hp: base.max_hp, alive: true, deployed: false, removed: false, blocking: vec![], blocked_by: None, eb_multi: false,
-            motion: "GROUND".into(), atk_cd: 0.0, last_attack_at: f64::NEG_INFINITY, last_hit_at: f64::NEG_INFINITY, deployed_at: f64::NEG_INFINITY,
+            ally_swing: None, motion: "GROUND".into(), atk_cd: 0.0, last_attack_at: f64::NEG_INFINITY, last_hit_at: f64::NEG_INFINITY, deployed_at: f64::NEG_INFINITY,
             death_at: f64::NEG_INFINITY, respawn_at: f64::INFINITY, deploy_seq: 0, aggro_seq: 0, spawn_seq: 0, elem: [0.0; 6], burst_pending: None,
             tags: vec![], leth_pursuit: false, mem: super::mem::Mem::new(), countdown: None, down_at_home: false, ustats: UStats::default(), hidden: false, moving: false, form: None,
             anim: 0.0, persist_redeploy_mul: 1.0, persist_free_redeploys: 0.0, is_boss: false, in_total: false, boss_pool: false, cultivate: None,
@@ -369,7 +370,11 @@ impl Unit {
         v
     }
     pub fn has_flag(&mut self, k: &str) -> bool { self.s().flags.has(k) }
-    pub fn can_act(&mut self) -> bool { self.alive && self.deployed && !self.hidden && !self.s().flags.has("stun") }
+    pub fn can_act(&mut self) -> bool {
+        if !self.alive || !self.deployed || self.hidden { return false; }
+        let flags = self.s().flags;
+        !flags.has("stun") && !flags.has("actionLock")
+    }
     pub fn hp_ratio(&mut self) -> f64 { let mh = self.s().max_hp; if mh > 0.0 { self.hp / mh } else { 0.0 } }
     pub fn find_buff(&self, key: &str) -> Option<BuffRef> { self.buffs.iter().find(|b| b.borrow().key == key).cloned() }
     pub fn has_buff(&self, key: &str) -> bool { self.buffs.iter().any(|b| b.borrow().key == key) }

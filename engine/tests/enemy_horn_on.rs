@@ -1,7 +1,7 @@
 // SH_REAL_FIXES=orchestra: 残党乐团圆号手 (enemy_1373_ltnhor) and 鼓手 (enemy_1376_ltndru) on a fixed field (two operators, the
 // enemy pinned at their midpoint): every third attack is the skill — the horn strikes a second ally only when one stands
 // within 1.5 of its target; the drummer's blast hits both operators (within 2.0) and its normal attacks one; a silenced horn
-// strikes one only (SH_DEV_FIXES unset: 0.4.1's silence rule, silenced attacks do not charge it)
+// strikes one only. The standard engine still charges while silenced.
 mod enemy_horn_common;
 use enemy_horn_common::*;
 
@@ -34,11 +34,18 @@ fn horn_silenced_strikes_one_target() {
     assert!(during.iter().all(|s| s.1 == 1), "no extra target while silenced: {:?}", v);
     let before: Vec<Strike> = v.iter().filter(|s| s.0 < 10.0).cloned().collect();
     cycle(&before);
-    // the silenced attacks do not count: after the silence the cycle goes on from where it stopped
     let after: Vec<_> = v.iter().filter(|s| !s.2 && s.0 > 22.0).collect();
-    let held = before.iter().rev().take_while(|s| s.1 == 1).count();
     let first2 = after.iter().position(|s| s.1 == 2).expect("the extra target is back after the silence");
-    assert_eq!(held + first2 + 1, 3, "count before ({}) + after ({}) the silence: {:?}", held, first2, v);
+    if cfg!(feature = "audit-switches") {
+        // The legacy 0.4.1 control explicitly turns off charging during silence.
+        let held = before.iter().rev().take_while(|s| s.1 == 1).count();
+        assert_eq!(held + first2 + 1, 3, "held cycle: {:?}", v);
+    } else {
+        assert_eq!(first2, 0, "charge capped during silence: {:?}", v);
+        for (i, hit) in after.iter().enumerate() {
+            assert_eq!(hit.1, if i % 3 == 0 { 2 } else { 1 }, "{:?}", v);
+        }
+    }
 }
 
 #[test]

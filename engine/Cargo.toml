@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 description = "Rust port of the battle-free 规程 economy environment (stronghold-rl/econ/full/env_full.mjs), bit-identical to the JS reference"
 
+[features]
+# Historical A/B runs only. Regular builds always use the corrected combat rules.
+audit-switches = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

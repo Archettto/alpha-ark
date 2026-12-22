@@ -208,8 +208,14 @@ impl Battle {
             if !pp.temp_layer_gains.is_empty() { o.insert("tempLayerGains".into(), Value::Object(pp.temp_layer_gains.clone())); }
             o.insert("resolved".into(), json!(pp.resolved)); o.insert("creditedKills".into(), json!(pp.credited_kills));
         }
-        json!({ "time": crate::jsmath::round(self.time * 1000.0) / 1000.0, "reason": self.reason, "perPlayer": per, "killed": self.killed, "total": self.total,
-            "resolved": self.total.min(self.killed_in_total + self.leaked_in_total), "errors": self.error_count })
+        let mut result = json!({ "time": crate::jsmath::round(self.time * 1000.0) / 1000.0, "reason": self.reason, "perPlayer": per, "killed": self.killed, "total": self.total,
+            "resolved": self.total.min(self.killed_in_total + self.leaked_in_total), "errors": self.error_count });
+        // Pending wave entries are not field leaks. The assist ledger still
+        // needs their source seats when the field times out before admission.
+        if !self.unspawned.is_empty() {
+            result["unspawned"] = Value::Array(self.unspawned.clone());
+        }
+        result
     }
     /// summons.js _spawnStageDevices(): platforms / mounds become obstacles, crates spawn as devices
     fn spawn_stage_devices(&mut self) {

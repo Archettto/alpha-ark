@@ -49,6 +49,9 @@ export SH_ITEM_ROW=${SH_ITEM_ROW:-1} ECON_ITEM_DESTROY=${ECON_ITEM_DESTROY:-0}
 # same with the inputs on or off) or run with both =0. SH_ITEM_W (more 拟态物质) is training-only and never set here.
 export ECON_OFFER_FEAT=${ECON_OFFER_FEAT:-1} ECON_MERGE_FEAT=${ECON_MERGE_FEAT:-1}
 unset SH_ITEM_W
+# SH_COCOON_FIX, SH_DEV_FIXES, SH_LIVE_LAYERS and SH_REAL_FIXES act only in a build with --features audit-switches; the standard
+# build fixes them all on. The solo wave speed is the one rule both builds switch: -solomove below (or SH_SOLO_MOVE=0 in the
+# standard build) keeps the ×1.3. The values are still exported for the metadata and for audit builds.
 # SH_COCOON_FIX=1 + SH_NO_AUTOSELL=1 (2026-12-13, stronghold-rs ≥ cf68978 / 42e0f65): 假想敌·茧's dodge only the first
 # time its HP falls below each threshold (upstream #1094; before, the dodge never ended once below 75 %: T5 i1099 A +1.2 / B +5.9
 # six-core with the fix), and no automatic sale of the weakest 整备区 piece when the 整备区 is full at the prep end (the real game
@@ -104,7 +107,7 @@ $PYS - "$OUT/meta.json" <<PYEOF
 import json, os, sys
 p = sys.argv[1]; m = json.load(open(p)) if os.path.exists(p) else {}
 sec = m.get('sec', {}); sec.update({${SECS}"stats": $SEC_STATS}); sec['total'] = sum(v for k, v in sec.items() if k in ('A', 'B', 'C', 'F', 'stats'))
-m.update({"tag": "$TAG", "where": "$WHERE", "host": "$(hostname -s)", "net": "$NET", "games": $GAMES, "jobs": $JOBS, "bin": "$SH_BIN", "gen": "$GENRS", "gen_normal": "${ECON_GEN_RS_NORMAL:-}", "scorer": "${ECON_GEN_SCORER:-}", "cocoon_fix": "${SH_COCOON_FIX:-}", "no_autosell": "${SH_NO_AUTOSELL:-}", "dev_fixes": "${SH_DEV_FIXES:-}", "offer_lock": "${SH_OFFER_LOCK:-}", "live_layers": "${SH_LIVE_LAYERS:-}", "hc_branch": "${SH_HC_BRANCH:-}", "scorer_k": "${ECON_GEN_SCORER_K:-}", "enemy_buffs": "${SH_ENEMY_BUFFS}", "infer_sock": "${ECON_INFER_SOCK:-}", "gen_search": "${ECON_GEN_SEARCH:-}", "gen_search_diy": "${ECON_GEN_SEARCH_DIY:-}", "diy_tiers": "${ECON_DIY_TIERS:-}", "item_row": "${SH_ITEM_ROW:-}", "item_destroy": "${ECON_ITEM_DESTROY:-}", "offer_feat": "${ECON_OFFER_FEAT:-}", "merge_feat": "${ECON_MERGE_FEAT:-}", "map_feat": "${SH_MAP_FEAT:-}", "real_fixes": "${SH_REAL_FIXES:-}", "rl": "$CODE", "date": "$(date '+%F %T')", "sec": sec})
+m.update({"tag": "$TAG", "where": "$WHERE", "host": "$(hostname -s)", "net": "$NET", "games": $GAMES, "jobs": $JOBS, "bin": "$SH_BIN", "gen": "$GENRS", "gen_normal": "${ECON_GEN_RS_NORMAL:-}", "scorer": "${ECON_GEN_SCORER:-}", "cocoon_fix": "${SH_COCOON_FIX:-}", "no_autosell": "${SH_NO_AUTOSELL:-}", "dev_fixes": "${SH_DEV_FIXES:-}", "offer_lock": "${SH_OFFER_LOCK:-}", "live_layers": "${SH_LIVE_LAYERS:-}", "hc_branch": "${SH_HC_BRANCH:-}", "scorer_k": "${ECON_GEN_SCORER_K:-}", "enemy_buffs": "${SH_ENEMY_BUFFS}", "infer_sock": "${ECON_INFER_SOCK:-}", "gen_search": "${ECON_GEN_SEARCH:-}", "gen_search_diy": "${ECON_GEN_SEARCH_DIY:-}", "diy_tiers": "${ECON_DIY_TIERS:-}", "item_row": "${SH_ITEM_ROW:-}", "item_destroy": "${ECON_ITEM_DESTROY:-}", "offer_feat": "${ECON_OFFER_FEAT:-}", "merge_feat": "${ECON_MERGE_FEAT:-}", "map_feat": "${SH_MAP_FEAT:-}", "real_fixes": "${SH_REAL_FIXES:-}", "solo_move": "${SH_SOLO_MOVE:-}", "rl": "$CODE", "date": "$(date '+%F %T')", "sec": sec})
 m.setdefault('runs', {}).update({k: "$(date '+%F %T')" for k in "$RUNS".split()})
 json.dump(m, open(p, 'w'), ensure_ascii=False); print(json.dumps(m, ensure_ascii=False))
 PYEOF
