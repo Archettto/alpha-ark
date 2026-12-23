@@ -11,7 +11,7 @@
 |---|---|
 | 本仓库自己编写的代码（`engine/`、`training/`、`scripts/` 中的源码） | GPL-3.0-or-later，见 [LICENSE](LICENSE) |
 | 模型权重（Releases）与评估报告 | CC BY-NC 4.0 |
-| 游戏数据及由其生成的数据：`data/` 下的模拟数据、装备与自选池、对上游数据的补丁，`engine/` 下的数据表，`training/econ/` 下的数值表，`training/econ/full/enemy_buffs_single20.json` 和 `enemy_buffs_multi_abyss.json`（按实机每回合敌人增益整理的数值） | 不适用以上任何许可，版权归原权利人 |
+| 游戏数据及由其生成的数据：`data/` 下的模拟数据、装备与自选池、对上游数据的补丁，`engine/` 下的数据表，`training/econ/` 下的数值表，`training/econ/full/enemy_buffs_single20.json`、`enemy_buffs_multi_abyss.json` 和 `enemy_buffs_multi_abyss_1212.json`（按实机每回合敌人增益整理的数值） | 不适用以上任何许可，版权归原权利人 |
 
 ## 上游项目
 

@@ -72,12 +72,14 @@ fn child_own_mods(b: &Battle, key: &str, mods: &mut Value) {
     let list = match crate::teach::real_effect_list(b.round) { Some(l) => l, None => return };
     let Some(effs) = b.data.raw.get("game").and_then(|g| g.get("effects")) else { return };
     let (hp, atk) = crate::sim::enemy_stats::product(effs, list, key);
-    let Value::Object(m) = mods else { *mods = json!({ "hpMul": hp, "atkMul": atk }); return; };
+    if !mods.is_object() { *mods = json!({}); }
+    let m = mods.as_object_mut().unwrap();
     let round_excluded = m.get("roundEnemyExcludeEffect").and_then(|x| x.as_str())
         .and_then(|id| effs.get(id)).and_then(|r| r.get("buffs")).and_then(|x| x.get(0)).map(|bf| crate::sim::enemy_stats::excludes(bf, key)).unwrap_or(false);
     m.remove("roundEnemyExcludeEffect"); m.remove("supplyHpMul");
     if round_excluded { m.remove("speedMul"); m.remove("aspdAdd"); }
     m.insert("hpMul".into(), json!(hp)); m.insert("atkMul".into(), json!(atk));
+    if let Some(mo) = crate::teach::real_motion(effs, b.mode_id.as_deref().unwrap_or(""), b.round, key) { crate::teach::set_motion(m, mo); }
 }
 /// setHits(e, n): a 频次 unit's hits (maxHp := hits, full)
 pub fn set_hits(b: &mut Battle, e: UId, n: f64) {

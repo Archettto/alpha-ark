@@ -29,7 +29,7 @@ English summary: [below](#english).
 - **用途**：PPO 每轮要打 1 万局完整对局（15 回合、真实战斗、站位生成器排兵、隐藏核心六个分支），JS 复刻版太慢，所以把对局逻辑和战斗模拟移植成 Rust。
 - **速度**：一组正式测试（1000 局，每局到隐藏核心回合时再分出 5 个分支打完）用 10 个线程约 150 秒，用 120 个线程约 25 秒。
 - **一致性**：经济规则与 JS 参考环境逐步对照（`engine/tools/` 里的对照工具）；同一个种子、同一个网络，结果逐局可复现，Linux 与 macOS 上的正式测试结果完全相同。
-- **难度**：`SH_ENEMY_BUFFS` 按实机「规程 20」每回合的敌人增益设置敌人属性（`training/econ/full/enemy_buffs_single20.json`），复刻版原表在第 13 回合的敌人血量只有实机的约 39%。
+- **难度**：`SH_ENEMY_BUFFS` 按实机「规程 20」每回合的敌人增益设置敌人属性（`training/econ/full/enemy_buffs_single20.json`），复刻版原表在第 13 回合的敌人血量只有实机的约 39%。联合模拟按终极模拟 2026-12-23 平衡补丁后的增益（`enemy_buffs_multi_abyss.json`，见[敌人属性系数（终极模拟）](#敌人属性系数终极模拟联合模拟)）。
 
 ## 与复刻版的差异
 
@@ -145,6 +145,35 @@ English summary: [below](#english).
 - 移动速度两边相同（第 3 回合起 ×1.3）。
 - 用实机系数重放 99 个实机回合，损失的总生命值是 88，实机是 86；用复刻版原表只有 31。
 - 增益列表在 `training/econ/full/enemy_buffs_single20.json`，数值取自游戏数据里的效果定义。
+
+### 敌人属性系数（终极模拟，联合模拟）
+
+2026-12-23 的平衡补丁调整了终极模拟的敌人数值，联合模拟现在用补丁后的增益（`training/econ/full/enemy_buffs_multi_abyss.json`）。表中是普通敌人的倍数，同一回合的增益相乘，攻速相加：
+
+| 回合 | 这一回合新增的增益 | 血量 / 攻击 | 攻速 | 移速 | 补丁前：血量 / 攻击 |
+|---|---|---|---|---|---|
+| 1 | 攻坚装备LXVIII（攻 +10%，血 +20%，攻速 +5） | ×1.20 / ×1.10 | +5 | ×1 | ×1.20 / ×1.10 |
+| 2 | 攻坚装备XIV（攻 +10%，血 +20%） | ×1.44 / ×1.21 | +5 | ×1 | ×1.44 / ×1.21 |
+| 3 | 攻坚装备LXIX（血 +5%，攻速 +5，移速 +15%） | ×1.51 / ×1.21 | +10 | ×1.15 | ×1.56 / ×1.21 |
+| 4 | 攻坚装备XIV | ×1.81 / ×1.33 | +10 | ×1.15 | ×1.87 / ×1.33 |
+| 5 | 攻坚装备LXI（血 +25%） | ×2.27 / ×1.33 | +10 | ×1.15 | ×2.24 / ×1.33 |
+| 6 | 攻坚装备XIV | ×2.72 / ×1.46 | +10 | ×1.15 | ×2.69 / ×1.46 |
+| 7 | 攻坚装备LXII（攻 +5%，血 +20%） | ×3.27 / ×1.54 | +10 | ×1.15 | ×3.22 / ×1.46 |
+| 8 | 攻坚装备LXX（攻 +5%，血 +15%） | ×3.76 / ×1.61 | +10 | ×1.15 | ×3.48 / ×1.46 |
+| 9 | 攻坚装备LXV（血 +20%） | ×4.51 / ×1.61 | +10 | ×1.15 | ×4.35 / ×1.46 |
+| 10 | 攻坚装备LXIII（攻 +5%，血 +30%） | ×5.86 / ×1.69 | +10 | ×1.15 | ×5.44 / ×1.61 |
+| 11 | 攻坚装备LXVIII | ×7.03 / ×1.86 | +15 | ×1.15 | ×6.53 / ×1.77 |
+| 12 | 攻坚装备XXXVII（血 +25%） | ×8.79 / ×1.86 | +15 | ×1.15 | ×7.84 / ×1.77 |
+| 13 | 攻坚装备LXXI（攻 +5%，血 +10%） | ×9.67 / ×1.96 | +15 | ×1.15 | ×9.01 / ×1.95 |
+| 14 首领战 | 攻坚装备LXXII（攻 +10%，血 +15%） | ×11.12 / ×2.15 | +15 | ×1.15 | ×10.36 / ×2.14 |
+| 15 隐藏核心 | 攻坚装备LXV | ×13.34 / ×2.15 | +15 | ×1.15 | ×11.19 / ×2.14 |
+
+- 「补丁前」一栏是补丁前的列表（`training/econ/full/enemy_buffs_multi_abyss_1212.json`），里面没有攻速和移速。引擎以前的移速和攻速按复刻版的表：第 3 回合起移速 ×1.3，首领战（第 14、15 回合）移速 ×1.3、攻速 +30。现在都按列表：第 3 回合起移速 ×1.15，攻速见上表，首领战也一样。
+- 新增增益的攻击、攻速、移速部分不作用于 5 个事件敌人，血量部分还不作用于 16 个器物类目标；首领战中途召唤的单位和死亡生成的子体按各自的排除名单。
+- 首领共享血池不变（`data/bossrules_mode_multi_abyss.json`），首领的攻击、攻速和移速按本回合的列表。
+- 补丁新增的 12 个增益（攻坚装备LXI … LXXII，终极模拟用到其中 9 个）`data/` 里还没有，写在列表文件自己的 `effects` 里；`"motion": "effects"` 表示移速和攻速也从列表取。没有这两个字段的列表行为不变，所以单人（规程 20）不受影响。
+- 要复现补丁前的联合模拟：`SH_ENEMY_BUFFS=$PWD/training/econ/full/enemy_buffs_multi_abyss_1212.json`。
+- 同一补丁修复了实机远见在首领回合作战中叠的层数不给资金的问题。引擎一直按修复后的规则给资金，不用改（`engine/tests/final_layer_funds.rs`）。
 
 ### 一致性
 
@@ -319,7 +348,10 @@ by Hypergryph or Yostar; non-commercial use only.**
 - v0.3.0 and v0.3.1 read map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it.
 - Co-op (联合模拟, 终极模拟 only): `ECON_MODE=mode_multi_abyss` runs a 4-seat match (`engine/src/coop.rs`, ported from
   the remake's 0.4.1 co-op: band draft with one skip, shared pools, 6-card SP draft, 联防, paired boss fields on one pool and the team LP,
-  the co-op hidden-core gate), writing one games[] entry per seat. Ported strategies: 复奏, 小贾斯汀 (`ECON_CMD_CAND=1` makes its command a
+  the co-op hidden-core gate), writing one games[] entry per seat. Enemy strength follows the official 终极模拟 buffs after the balance patch of
+  2026-12-23 (`training/econ/full/enemy_buffs_multi_abyss.json`: HP ×1.20 … ×13.34 and ATK ×1.10 … ×2.15 from R1 to R15, attack speed +5 / +10 / +15
+  from R1 / R3 / R11, move speed ×1.15 from R3, leader fights included, the shared leader pool unchanged); the list before the patch is
+  `enemy_buffs_multi_abyss_1212.json`. Solo is unchanged. Ported strategies: 复奏, 小贾斯汀 (`ECON_CMD_CAND=1` makes its command a
   candidate), 阿米娅, 华法琳. The four seats' prep decisions interleave one at a time (order reshuffled every cycle), so a buy leaves the
   shared pool before the next seat's next decision. On by default, =0 turns each off: `SH_COOP_TEAMCARD` (a team card reaches every living
   seat), `SH_COOP_BEACON` (信标 sends the operator it destroys to a teammate), `SH_COOP_ITEMPOOL` (one equipment stock for the four
