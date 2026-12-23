@@ -194,7 +194,7 @@ English summary: [below](#english).
 - `SH_STAGE_W`、`SH_ETYPE_W`：难图和难对付的敌人类型出现得更多（训练用 `m09:5,m12:5,m04:2` 和 `REBORN:3,FLY:2,TIMES:2,INVISIBLE:1.5`）。
 - `SH_ITEM_W`：拟态物质出现得更多（×3），让模型学会用它。
 
-**禁止装备**：`SH_EQUIP_BAN` 禁止把指定的装备装到指定的干员上（`装备编号前缀:干员编号前缀`，逗号分隔），也可以用来检查模型的装备习惯。`env.sh` 默认禁止装备投机骰子：实机上装备它会强制从 3 个指令中选 1 个换掉当前策略，而模型只训练了少数策略，还不会操作其他策略，特别是主动技能；引擎也不处理这个选择，在这里装上它没有效果。买下它仍然可以，只是不会装备。设为空（`SH_EQUIP_BAN=`）可以取消。上面 v0.3.1 和更早的成绩都是没有这条禁令时测的。**分析用**：`SH_REAL_TRACE` 记录 `SH_REAL_FIXES` 各项的触发情况。
+**禁止装备**：`SH_EQUIP_BAN` 禁止把指定的装备装到指定的干员上（`装备编号前缀:干员编号前缀`，逗号分隔），也可以用来检查模型的装备习惯。`env.sh` 默认禁止装备投机骰子：实机上装备它会强制从 3 个指令中选 1 个换掉当前策略，而模型只训练了少数策略，还不会操作其他策略，特别是主动技能；引擎也不处理这个选择，在这里装上它没有效果。买下它仍然可以，只是不会装备。设为空（`SH_EQUIP_BAN=`）可以取消。上面 v0.3.2 和 v0.3.1 在「现在的规则」下的成绩都是带这条禁令测的；v0.3.1 带不带禁令，1 万局里只有 19 局过程不同，结果完全相同。**分析用**：`SH_REAL_TRACE` 记录 `SH_REAL_FIXES` 各项的触发情况。
 
 **站位生成器**：placement-v0.2.0 比 v0.1.0 多了三样输入或能力，引擎内置的生成器（`engine/src/gen.rs`、`lpfeat.rs`）和 `serve_gen.py` 都支持：
 
@@ -206,20 +206,22 @@ English summary: [below](#english).
 
 ## 结果
 
-模型 v0.3.1（见 Releases）：经济模型 econ-v0.3.1（从 v0.3.0 起在新引擎和新站位下续训 30 轮，每轮 5000 局）加站位生成器 placement-v0.2.0。测试条件是单人难度 20（规程 20），实机敌人强度，规则开关用 `formal_test.sh` 的默认（`SH_REAL_FIXES=all,-solomove`，其余全开）加 `SH_MAP_FEAT=1`，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。四列用的是同一批种子，标准误 0.1–0.2 个点。
+模型 v0.3.2（见 Releases）：经济模型 econ-v0.3.2（从 v0.3.1 起在新引擎上续训 77 轮，每轮 1 万局，见「训练范围」）加站位生成器 placement-v0.2.0（和 v0.3.1 相同）。测试条件是单人难度 20（规程 20），实机敌人强度，规则开关用 `formal_test.sh` 的默认（`SH_REAL_FIXES=all,-solomove`，其余全开）加 `SH_MAP_FEAT=1`，`env.sh` 默认的禁止装备投机骰子，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。各列用的是同一批种子，标准误 0.1–0.2 个点。
 
-| 指标 | **v0.3.1，现在的规则** | v0.3.1，PR #12 的规则 | v0.3.1，发布时的规则 | v0.3.0，v0.3.1 发布时的规则 |
-|---|---|---|---|---|
-| 6 个隐藏核心的平均通过率（全部对局） | **97.7%** | 97.9% | 98.5% | 96.0% |
-| 突袭前阵亡 | 1.2% | 0.8% | 0.5% | 1.9% |
-| 突袭通过 | 98.6% | 98.9% | 99.3% | 97.6% |
-| 打到隐藏核心后，6 个全清 | 97.4% | 96.6% | 97.3% | 95.0% |
-| 胄，打到后 | 99.6% | 98.2% | 98.7% | 97.8% |
-| 铳，打到后 | 98.8% | 99.6% | 99.6% | — |
+| 指标 | **v0.3.2，现在的规则** | v0.3.1，现在的规则 | v0.3.1，PR #12 的规则 | v0.3.1，发布时的规则 | v0.3.0，v0.3.1 发布时的规则 |
+|---|---|---|---|---|---|
+| 6 个隐藏核心的平均通过率（全部对局） | **98.1%** | 97.7% | 97.9% | 98.5% | 96.0% |
+| 突袭前阵亡 | 1.1% | 1.2% | 0.8% | 0.5% | 1.9% |
+| 突袭通过 | 98.7% | 98.6% | 98.9% | 99.3% | 97.6% |
+| 打到隐藏核心后，6 个全清 | 98.3% | 97.4% | 96.6% | 97.3% | 95.0% |
+| 胄，打到后 | 99.7% | 99.6% | 98.2% | 98.7% | 97.8% |
+| 铳，打到后 | 99.1% | 98.8% | 99.6% | 99.6% | — |
 
+- **v0.3.2 比 v0.3.1 好一点**：同一批 1 万局逐局相减，6 个隐藏核心的平均通过率 97.69% → 98.07%（配对 +0.38 ± 0.35，95% 区间），突袭通过 +0.10 ± 0.31，突袭前阵亡 −0.09 ± 0.29（后两项在误差内）。提升来自经济模型：续训时的配对测试（5000 局）里，新经济模型配 placement-v0.2.0 和配续训后的站位生成器一样好，所以站位生成器不变。
 - **现在的规则更难一点**：v0.3.1 发布后新增的战斗修正（`SH_REAL_FIXES`，见上文）先让平均通过率降了 0.6 个点（PR #12，同种子配对 −0.59 ± 0.10）；PR #13 的攻击、技能和敌人时序又降了 0.2 个点（−0.23 ± 0.15）。变化主要是突袭前阵亡变多，「铳」变难，「胄」和「鳍」变容易（鳍 98.6% → 99.2%）。这一版的叠层特质和抵抗几乎不影响成绩：和 PR #13 同种子比，平均通过率 97.66% → 97.69%（配对 +0.03 ± 0.04），突袭通过 98.62% → 98.64%，突袭前阵亡不变；首领战里的叠层和用时在多数对局里变了，但 1 万局里只有 27 局的突袭或隐藏核心结果不同。模型没有在这些修正下训练过。v0.3.0（econ-v0.3.0 + placement-v0.1.0）没有在现在的规则下重测。
 - **v0.3.1 比 v0.3.0 的提升来自新的站位生成器**。两个经济模型都用 placement-v0.2.0 时，1000 局的成绩没有可测的差别（配对差 −0.2 ± 0.4 个点，v0.3.1 发布时的规则）。
 - v0.3.0 发布时的成绩是 96.6%，用的是当时的引擎规则。
+- v0.3.2 还没有在网页复刻版上用 placement-v0.2.0 测过，下面网页复刻版的成绩是 v0.3.1 的。
 
 **网页复刻版上的成绩**：在未修改的网页复刻版（上游 dev 分支 7c8cb5db，按它自己的规则，不含上面引擎里的修正；敌人血量和攻击与实机一致，移动速度不加成）上，v0.3.1 打 1000 局：突袭前阵亡 0.2%，突袭通过 99.7%，打过本局的隐藏核心 98.8%（95% 置信区间 97.9%–99.3%）。复刻版每局只打本局自己的隐藏核心（上表是 6 个都打）；站位是 placement-v0.2.0 的贪心站位，召唤物不上场。v0.3.0 当时在 8772b8fc 上的成绩是 98.6%，复刻版版本和站位方法都不同。复现方法见[在网页复刻版上复现](#在网页复刻版上复现)。
 
@@ -231,6 +233,7 @@ English summary: [below](#english).
 - **v0.3.1 起的配装变化**：空弦固定用 1 技能，霍尔海雅换成另一个模组（`uniequip_003_heyak`），其余不变。
 - **策略只训练了「复奏」**：其他策略模型没有见过，直接使用效果没有保证（引擎已移植复奏、小贾斯汀、阿米娅、华法琳，见「联合模拟」）。
 - **选择自编**：自选池只有莫菲丝和赤刃明霄陈，只开放 5 阶。
+- **v0.3.2 的续训**：从 v0.3.1 起续训 77 轮，每轮 1 万局。训练时打单人，但敌人用终极模拟的强度（2026-12-23 平衡补丁前的数值，第 3 回合起移速 ×1.3，首领和隐藏核心血量为规程 20 的 1.5 倍）；当时的引擎有 PR #12 的战斗修正，PR #13 起的攻击 / 技能 / 敌人时序、叠层特质和抵抗没有参加训练。
 - **规则是陆续加进训练的**：上面的规则开关和模型输入是在 T5（共 1399 轮）训练途中依次打开的，例如 `SH_REAL_FIXES` 和地图输入都从第 1336 轮起。v0.3.1 续训时已打开 `SH_REAL_FIXES` 的前 20 项，最后 5 项（`bossack`、`fpdamage`、`fpinterval`、`fpmove`、`childslot`）和发布之后新增的修正（`SH_REAL_FIXES` 的 14 项，以及攻击、技能和敌人的时序，叠层特质和抵抗等）都没有参加训练。
 
 ## 快速开始
@@ -240,8 +243,8 @@ English summary: [below](#english).
 ```bash
 scripts/fetch_upstream.sh                  # 上游复刻版 → third_party/，并打上 data/ 里的补丁
 (cd engine && cargo build --release --bin sh_env)
-# 从 Releases 下载 econ-v0.3.1、econ-v0.3.1.json、placement-v0.2.0.genrs 到 models/
-SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.1 v0.3.1 10000   # 结果在 runs/formal/v0.3.1/
+# 从 Releases 下载 econ-v0.3.2、econ-v0.3.2.json、placement-v0.2.0.genrs 到 models/
+SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.2 v0.3.2 10000   # 结果在 runs/formal/v0.3.2/
 ```
 
 用旧模型时要指定旧站位（默认已改成 placement-v0.2.0）：`GENRS=$PWD/models/placement-v0.1.0.genrs`。v0.2.0 要按它发布时的规则测，要用 `audit-switches` 构建，还要把新开关都关掉（不设 `SH_MAP_FEAT`）。死亡生成子体等几项没有开关（见上表），所以结果和当时不完全相同：
@@ -341,14 +344,14 @@ by Hypergryph or Yostar; non-commercial use only.**
   enemy scaling, the real game's equipment-row / reward-offer / shop-lock / bench rules, upstream's dev-branch fixes (`SH_COCOON_FIX`,
   `SH_DEV_FIXES`), and fixes for remake bugs upstream has not fixed yet (`SH_REAL_FIXES`: 39 combat fixes, 25 of them in v0.3.1, from the game's data tables, the PC client's resources and recorded real matches; attack, skill and enemy timing from the client's action events and the gun charge: `SH_STRIKE_PROFILE`, `SH_ENEMY_TIMING`, `SH_GUN_*`; `SH_LIVE_LAYERS`: two
   bond-layer traits). The standard build fixes the combat rules on and reads only the move-speed switch (`SH_SOLO_MOVE=0` or `-solomove` keeps the ×1.3); the other switches work in a build with `--features audit-switches`. Five changes have no switch: death-spawn children appear one by one with their own delay, co-op assist timeouts count the entrants still in the queue, and three layer-trait / resistance fixes from the client's buff templates (enemy-killed-in-range traits use the base attack range, 周围八格 stun / sleep traits count an enemy on the carrier's tile, resistance shortens only the statuses the client marks as resistable).
-- Results above: v0.3.1 (econ-v0.3.1 + placement-v0.2.0, release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules: 97.7% mean hidden-core clear rate over all six cores and all games, 1.2% eliminated before the Final Assault, 98.6% Final Assault wins (97.9% under PR #12's rules; PR #13's timing rules cost −0.23 ± 0.15 points, paired; this version's layer-trait and resistance fixes change it by +0.03 ± 0.04). Under the rules of the v0.3.1 release (25 combat fixes), same seeds: v0.3.1 98.5%, v0.3.0 (econ-v0.3.0 + placement-v0.1.0) 96.0% (96.6% under the rules of its own release). The gain comes from the new placement generator: with placement-v0.2.0 the two economy nets do not differ measurably (1,000 paired games, −0.2 ± 0.4 points). Skills are fixed by hand
+- Results above: v0.3.2 (econ-v0.3.2, the economy net trained 77 more iterations of 10,000 games on this engine, + placement-v0.2.0, release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules and the 投机骰子 ban: 98.1% mean hidden-core clear rate over all six cores and all games, 1.1% eliminated before the Final Assault, 98.7% Final Assault wins; paired against v0.3.1 on the same games +0.38 ± 0.35 points (95%). v0.3.1 with the same rules: 97.7% mean, 1.2% eliminated before the Final Assault, 98.6% Final Assault wins (97.9% under PR #12's rules; PR #13's timing rules cost −0.23 ± 0.15 points, paired; this version's layer-trait and resistance fixes change it by +0.03 ± 0.04). Under the rules of the v0.3.1 release (25 combat fixes), same seeds: v0.3.1 98.5%, v0.3.0 (econ-v0.3.0 + placement-v0.1.0) 96.0% (96.6% under the rules of its own release). The gain comes from the new placement generator: with placement-v0.2.0 the two economy nets do not differ measurably (1,000 paired games, −0.2 ± 0.4 points). Skills are fixed by hand
   per operator; only the 复奏 strategy was trained.
 - On the unmodified web remake (upstream dev 7c8cb5db, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with v0.3.1: 0.2% eliminated before the Final Assault, 99.7% Final Assault wins, 98.8% of games clear their own hidden core (95% CI 97.9–99.3%), with placement-v0.2.0's greedy layout and no fielded summons. To reproduce: `scripts/fetch_upstream.sh --dev` (upstream dev 7c8cb5db, unmodified), put econ-v0.3.1 (+ .json) and placement-v0.2.0.pt in `models/`, then
   `SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 1000 9700000 8` (needs Node.js 22+ and uv; results and `stats.md` in `runs/upeval/v0.3.1/`).
-- v0.3.0 and v0.3.1 read map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it.
+- v0.3.0, v0.3.1 and v0.3.2 read map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it. The web-remake result is v0.3.1's; v0.3.2 has not been run there with placement-v0.2.0.
 - `env.sh` never equips 投机骰子 (`SH_EQUIP_BAN=chess_item_5_06:chess_`; empty lifts it): in the official game it forces one of three 指令 to
   replace the strategy, and the nets have been trained on only a few strategies (they cannot play the others' active skills yet); the
-  engine does not answer that choice, so here the item did nothing. The results above were measured without the ban.
+  engine does not answer that choice, so here the item did nothing. The results above were measured with the ban (on v0.3.1 it changes 19 of 10,000 games and no result).
 - Co-op (联合模拟, 终极模拟 only): `ECON_MODE=mode_multi_abyss` runs a 4-seat match (`engine/src/coop.rs`, ported from
   the remake's 0.4.1 co-op: band draft with one skip, shared pools, 6-card SP draft, 联防, paired boss fields on one pool and the team LP,
   the co-op hidden-core gate), writing one games[] entry per seat. Enemy strength follows the official 终极模拟 buffs after the balance patch of
@@ -365,7 +368,7 @@ by Hypergryph or Yostar; non-commercial use only.**
   (its own damage to the Hidden Core ÷ the core's HP) (`ECON_COOP_RW_SCALE`). Training: `ppo_attn.py --mode multi_abyss --coop-nets
   models/econ-v0.3.0.pt runs/ppo_coop4 150 750 44` trains the four nets at once, each on its own band's seats (per-band checkpoints in
   `<run>/<band>/`).
-- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.3.1 release assets in `models/`, then
-  `SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.1 v0.3.1 10000`. placement-v0.2.0.genrs (`SHGENRS4`) needs this engine version; with older economy nets set `GENRS=$PWD/models/placement-v0.1.0.genrs`.
+- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.3.2 release assets in `models/`, then
+  `SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.2 v0.3.2 10000`. placement-v0.2.0.genrs (`SHGENRS4`) needs this engine version; with older economy nets set `GENRS=$PWD/models/placement-v0.1.0.genrs`.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its
   rights holders and is not covered by either licence.
