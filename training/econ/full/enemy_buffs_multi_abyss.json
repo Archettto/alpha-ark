@@ -1,155 +1,438 @@
 {
- "about": "终极模拟 (mode_multi_abyss) enemy buffs per round in the official game (a 4-player match of 2026-12-12): the 规程20 list (enemy_buffs_single20.json) plus one aceffect_enemy_2 (补给线, HP ×1.08) from R3 and another from R8, 15/15 rounds matched. Made 2026-12-13 for stronghold-rs ECON_GEN_LABEL_HARD (stronger enemies for labelling states the normal fight does not separate); one match only.",
+ "about": "终极模拟 (mode_multi_abyss) enemy effects per round in the official game after the balance patch of 2026-12-23. `effects` = the 12 definitions the patch added (aceffect_enemy_40 ... _51), which data/ does not have yet. `motion: effects` = the enemies' move speed (×1.15 from R3) and attack speed (+5 from R1, +10 from R3, +15 from R11) come from these effects, each with its own exclusions; solo with solomove off keeps the table's ×1.3. The list before the patch: enemy_buffs_multi_abyss_1212.json.",
+ "motion": "effects",
  "rounds": {
   "1": [
-   "aceffect_enemy_7"
+   "aceffect_enemy_47"
   ],
   "2": [
-   "aceffect_enemy_7",
+   "aceffect_enemy_47",
    "aceffect_enemy_7"
   ],
   "3": [
+   "aceffect_enemy_47",
    "aceffect_enemy_7",
-   "aceffect_enemy_7",
-   "aceffect_enemy_2"
+   "aceffect_enemy_48"
   ],
   "4": [
+   "aceffect_enemy_47",
    "aceffect_enemy_7",
-   "aceffect_enemy_7",
-   "aceffect_enemy_7",
-   "aceffect_enemy_2"
+   "aceffect_enemy_48",
+   "aceffect_enemy_7"
   ],
   "5": [
+   "aceffect_enemy_47",
    "aceffect_enemy_7",
+   "aceffect_enemy_48",
    "aceffect_enemy_7",
-   "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_2"
+   "aceffect_enemy_40"
   ],
   "6": [
+   "aceffect_enemy_47",
    "aceffect_enemy_7",
+   "aceffect_enemy_48",
    "aceffect_enemy_7",
-   "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_7",
-   "aceffect_enemy_2"
+   "aceffect_enemy_40",
+   "aceffect_enemy_7"
   ],
   "7": [
+   "aceffect_enemy_47",
    "aceffect_enemy_7",
+   "aceffect_enemy_48",
    "aceffect_enemy_7",
+   "aceffect_enemy_40",
    "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_7",
-   "aceffect_enemy_11",
-   "aceffect_enemy_2"
+   "aceffect_enemy_41"
   ],
   "8": [
+   "aceffect_enemy_47",
    "aceffect_enemy_7",
+   "aceffect_enemy_48",
    "aceffect_enemy_7",
+   "aceffect_enemy_40",
    "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_7",
-   "aceffect_enemy_11",
-   "aceffect_enemy_2",
-   "aceffect_enemy_2"
+   "aceffect_enemy_41",
+   "aceffect_enemy_49"
   ],
   "9": [
+   "aceffect_enemy_47",
    "aceffect_enemy_7",
+   "aceffect_enemy_48",
    "aceffect_enemy_7",
+   "aceffect_enemy_40",
    "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_7",
-   "aceffect_enemy_11",
-   "aceffect_enemy_16",
-   "aceffect_enemy_2",
-   "aceffect_enemy_2"
+   "aceffect_enemy_41",
+   "aceffect_enemy_49",
+   "aceffect_enemy_44"
   ],
   "10": [
+   "aceffect_enemy_47",
    "aceffect_enemy_7",
+   "aceffect_enemy_48",
    "aceffect_enemy_7",
+   "aceffect_enemy_40",
    "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_7",
-   "aceffect_enemy_11",
-   "aceffect_enemy_16",
-   "aceffect_enemy_38",
-   "aceffect_enemy_2",
-   "aceffect_enemy_2"
+   "aceffect_enemy_41",
+   "aceffect_enemy_49",
+   "aceffect_enemy_44",
+   "aceffect_enemy_42"
   ],
   "11": [
+   "aceffect_enemy_47",
    "aceffect_enemy_7",
+   "aceffect_enemy_48",
    "aceffect_enemy_7",
+   "aceffect_enemy_40",
    "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_7",
-   "aceffect_enemy_11",
-   "aceffect_enemy_16",
-   "aceffect_enemy_38",
-   "aceffect_enemy_7",
-   "aceffect_enemy_2",
-   "aceffect_enemy_2"
+   "aceffect_enemy_41",
+   "aceffect_enemy_49",
+   "aceffect_enemy_44",
+   "aceffect_enemy_42",
+   "aceffect_enemy_47"
   ],
   "12": [
+   "aceffect_enemy_47",
    "aceffect_enemy_7",
+   "aceffect_enemy_48",
    "aceffect_enemy_7",
+   "aceffect_enemy_40",
    "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_7",
-   "aceffect_enemy_11",
-   "aceffect_enemy_16",
-   "aceffect_enemy_38",
-   "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_2",
-   "aceffect_enemy_2"
+   "aceffect_enemy_41",
+   "aceffect_enemy_49",
+   "aceffect_enemy_44",
+   "aceffect_enemy_42",
+   "aceffect_enemy_47",
+   "aceffect_enemy_16"
   ],
   "13": [
+   "aceffect_enemy_47",
    "aceffect_enemy_7",
+   "aceffect_enemy_48",
    "aceffect_enemy_7",
+   "aceffect_enemy_40",
    "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_7",
-   "aceffect_enemy_11",
+   "aceffect_enemy_41",
+   "aceffect_enemy_49",
+   "aceffect_enemy_44",
+   "aceffect_enemy_42",
+   "aceffect_enemy_47",
    "aceffect_enemy_16",
-   "aceffect_enemy_38",
-   "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_27",
-   "aceffect_enemy_2",
-   "aceffect_enemy_2"
+   "aceffect_enemy_50"
   ],
   "14": [
+   "aceffect_enemy_47",
    "aceffect_enemy_7",
+   "aceffect_enemy_48",
    "aceffect_enemy_7",
+   "aceffect_enemy_40",
    "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_7",
-   "aceffect_enemy_11",
+   "aceffect_enemy_41",
+   "aceffect_enemy_49",
+   "aceffect_enemy_44",
+   "aceffect_enemy_42",
+   "aceffect_enemy_47",
    "aceffect_enemy_16",
-   "aceffect_enemy_38",
-   "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_27",
-   "aceffect_enemy_27",
-   "aceffect_enemy_2",
-   "aceffect_enemy_2"
+   "aceffect_enemy_50",
+   "aceffect_enemy_51"
   ],
   "15": [
+   "aceffect_enemy_47",
    "aceffect_enemy_7",
+   "aceffect_enemy_48",
    "aceffect_enemy_7",
+   "aceffect_enemy_40",
    "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_7",
-   "aceffect_enemy_11",
+   "aceffect_enemy_41",
+   "aceffect_enemy_49",
+   "aceffect_enemy_44",
+   "aceffect_enemy_42",
+   "aceffect_enemy_47",
    "aceffect_enemy_16",
-   "aceffect_enemy_38",
-   "aceffect_enemy_7",
-   "aceffect_enemy_2_3",
-   "aceffect_enemy_27",
-   "aceffect_enemy_27",
-   "aceffect_enemy_2",
-   "aceffect_enemy_2",
-   "aceffect_enemy_2"
+   "aceffect_enemy_50",
+   "aceffect_enemy_51",
+   "aceffect_enemy_44"
   ]
+ },
+ "effects": {
+  "aceffect_enemy_40": {
+   "name": "攻坚装备LXI",
+   "desc": "所有敌人最大生命值+25%",
+   "buffs": [
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "max_hp": 1.25
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_1196_msfyin|enemy_1196_msfyin_2|enemy_1198_msfshu|enemy_1198_msfshu_2|enemy_1200_msfjin|enemy_1200_msfjin_2|enemy_1202_msfzhi|enemy_1202_msfzhi_2|enemy_1204_msfhu|enemy_1204_msfhu_2|enemy_1208_msfji|enemy_1208_msfji_2|enemy_1210_msfden|enemy_1210_msfden_2|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest|enemy_9016_acstmr|enemy_9023_acdums"
+     }
+    }
+   ]
+  },
+  "aceffect_enemy_41": {
+   "name": "攻坚装备LXII",
+   "desc": "所有敌人攻击力+5%，最大生命值+20%",
+   "buffs": [
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "atk": 1.05
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest"
+     }
+    },
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "max_hp": 1.2
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_1196_msfyin|enemy_1196_msfyin_2|enemy_1198_msfshu|enemy_1198_msfshu_2|enemy_1200_msfjin|enemy_1200_msfjin_2|enemy_1202_msfzhi|enemy_1202_msfzhi_2|enemy_1204_msfhu|enemy_1204_msfhu_2|enemy_1208_msfji|enemy_1208_msfji_2|enemy_1210_msfden|enemy_1210_msfden_2|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest|enemy_9016_acstmr|enemy_9023_acdums"
+     }
+    }
+   ]
+  },
+  "aceffect_enemy_42": {
+   "name": "攻坚装备LXIII",
+   "desc": "所有敌人攻击力+5%，最大生命值+30%",
+   "buffs": [
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "atk": 1.05
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest"
+     }
+    },
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "max_hp": 1.3
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_1196_msfyin|enemy_1196_msfyin_2|enemy_1198_msfshu|enemy_1198_msfshu_2|enemy_1200_msfjin|enemy_1200_msfjin_2|enemy_1202_msfzhi|enemy_1202_msfzhi_2|enemy_1204_msfhu|enemy_1204_msfhu_2|enemy_1208_msfji|enemy_1208_msfji_2|enemy_1210_msfden|enemy_1210_msfden_2|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest|enemy_9016_acstmr|enemy_9023_acdums"
+     }
+    }
+   ]
+  },
+  "aceffect_enemy_43": {
+   "name": "攻坚装备LXIV",
+   "desc": "所有敌人攻击力+10%，最大生命值+20%",
+   "buffs": [
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "atk": 1.1
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest"
+     }
+    },
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "max_hp": 1.2
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_1196_msfyin|enemy_1196_msfyin_2|enemy_1198_msfshu|enemy_1198_msfshu_2|enemy_1200_msfjin|enemy_1200_msfjin_2|enemy_1202_msfzhi|enemy_1202_msfzhi_2|enemy_1204_msfhu|enemy_1204_msfhu_2|enemy_1208_msfji|enemy_1208_msfji_2|enemy_1210_msfden|enemy_1210_msfden_2|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest|enemy_9016_acstmr|enemy_9023_acdums"
+     }
+    }
+   ]
+  },
+  "aceffect_enemy_44": {
+   "name": "攻坚装备LXV",
+   "desc": "所有敌人最大生命值+20%",
+   "buffs": [
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "max_hp": 1.2
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_1196_msfyin|enemy_1196_msfyin_2|enemy_1198_msfshu|enemy_1198_msfshu_2|enemy_1200_msfjin|enemy_1200_msfjin_2|enemy_1202_msfzhi|enemy_1202_msfzhi_2|enemy_1204_msfhu|enemy_1204_msfhu_2|enemy_1208_msfji|enemy_1208_msfji_2|enemy_1210_msfden|enemy_1210_msfden_2|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest|enemy_9016_acstmr|enemy_9023_acdums"
+     }
+    }
+   ]
+  },
+  "aceffect_enemy_45": {
+   "name": "攻坚装备LXVI",
+   "desc": "所有敌人攻击力+10%，最大生命值+10%",
+   "buffs": [
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "atk": 1.1
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest"
+     }
+    },
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "max_hp": 1.1
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_1196_msfyin|enemy_1196_msfyin_2|enemy_1198_msfshu|enemy_1198_msfshu_2|enemy_1200_msfjin|enemy_1200_msfjin_2|enemy_1202_msfzhi|enemy_1202_msfzhi_2|enemy_1204_msfhu|enemy_1204_msfhu_2|enemy_1208_msfji|enemy_1208_msfji_2|enemy_1210_msfden|enemy_1210_msfden_2|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest|enemy_9016_acstmr|enemy_9023_acdums"
+     }
+    }
+   ]
+  },
+  "aceffect_enemy_46": {
+   "name": "攻坚装备LXVII",
+   "desc": "所有敌人最大生命值+7%",
+   "buffs": [
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "max_hp": 1.07
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_1196_msfyin|enemy_1196_msfyin_2|enemy_1198_msfshu|enemy_1198_msfshu_2|enemy_1200_msfjin|enemy_1200_msfjin_2|enemy_1202_msfzhi|enemy_1202_msfzhi_2|enemy_1204_msfhu|enemy_1204_msfhu_2|enemy_1208_msfji|enemy_1208_msfji_2|enemy_1210_msfden|enemy_1210_msfden_2|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest|enemy_9016_acstmr|enemy_9023_acdums"
+     }
+    }
+   ]
+  },
+  "aceffect_enemy_47": {
+   "name": "攻坚装备LXVIII",
+   "desc": "所有敌人攻击力+10%，最大生命值+20%，攻击速度+5",
+   "buffs": [
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "atk": 1.1
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest"
+     }
+    },
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "max_hp": 1.2
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_1196_msfyin|enemy_1196_msfyin_2|enemy_1198_msfshu|enemy_1198_msfshu_2|enemy_1200_msfjin|enemy_1200_msfjin_2|enemy_1202_msfzhi|enemy_1202_msfzhi_2|enemy_1204_msfhu|enemy_1204_msfhu_2|enemy_1208_msfji|enemy_1208_msfji_2|enemy_1210_msfden|enemy_1210_msfden_2|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest|enemy_9016_acstmr|enemy_9023_acdums"
+     }
+    },
+    {
+     "key": "enemy_attribute_add",
+     "bb": {
+      "attack_speed": 5.0
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest"
+     }
+    }
+   ]
+  },
+  "aceffect_enemy_48": {
+   "name": "攻坚装备LXIX",
+   "desc": "所有敌人最大生命值+5%，攻击速度+5，移动速度+15%",
+   "buffs": [
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "max_hp": 1.05
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_1196_msfyin|enemy_1196_msfyin_2|enemy_1198_msfshu|enemy_1198_msfshu_2|enemy_1200_msfjin|enemy_1200_msfjin_2|enemy_1202_msfzhi|enemy_1202_msfzhi_2|enemy_1204_msfhu|enemy_1204_msfhu_2|enemy_1208_msfji|enemy_1208_msfji_2|enemy_1210_msfden|enemy_1210_msfden_2|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest|enemy_9016_acstmr|enemy_9023_acdums"
+     }
+    },
+    {
+     "key": "env_gbuff_new",
+     "bb": {
+      "move_speed": 0.15
+     },
+     "bbStr": {
+      "key": "enemy_move_speed_mul",
+      "enemy_exclude": "enemy_9012_acloon|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest"
+     }
+    },
+    {
+     "key": "enemy_attribute_add",
+     "bb": {
+      "attack_speed": 5.0
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest"
+     }
+    }
+   ]
+  },
+  "aceffect_enemy_49": {
+   "name": "攻坚装备LXX",
+   "desc": "所有敌人攻击力+5%，最大生命值+15%",
+   "buffs": [
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "atk": 1.05
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest"
+     }
+    },
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "max_hp": 1.15
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_1196_msfyin|enemy_1196_msfyin_2|enemy_1198_msfshu|enemy_1198_msfshu_2|enemy_1200_msfjin|enemy_1200_msfjin_2|enemy_1202_msfzhi|enemy_1202_msfzhi_2|enemy_1204_msfhu|enemy_1204_msfhu_2|enemy_1208_msfji|enemy_1208_msfji_2|enemy_1210_msfden|enemy_1210_msfden_2|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest|enemy_9016_acstmr|enemy_9023_acdums"
+     }
+    }
+   ]
+  },
+  "aceffect_enemy_50": {
+   "name": "攻坚装备LXXI",
+   "desc": "所有敌人攻击力+5%，最大生命值+10%",
+   "buffs": [
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "atk": 1.05
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest"
+     }
+    },
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "max_hp": 1.1
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_1196_msfyin|enemy_1196_msfyin_2|enemy_1198_msfshu|enemy_1198_msfshu_2|enemy_1200_msfjin|enemy_1200_msfjin_2|enemy_1202_msfzhi|enemy_1202_msfzhi_2|enemy_1204_msfhu|enemy_1204_msfhu_2|enemy_1208_msfji|enemy_1208_msfji_2|enemy_1210_msfden|enemy_1210_msfden_2|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest|enemy_9016_acstmr|enemy_9023_acdums"
+     }
+    }
+   ]
+  },
+  "aceffect_enemy_51": {
+   "name": "攻坚装备LXXII",
+   "desc": "所有敌人攻击力+10%，最大生命值+15%",
+   "buffs": [
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "atk": 1.1
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest"
+     }
+    },
+    {
+     "key": "enemy_attribute_mul",
+     "bb": {
+      "max_hp": 1.15
+     },
+     "bbStr": {
+      "enemy_exclude": "enemy_9012_acloon|enemy_1196_msfyin|enemy_1196_msfyin_2|enemy_1198_msfshu|enemy_1198_msfshu_2|enemy_1200_msfjin|enemy_1200_msfjin_2|enemy_1202_msfzhi|enemy_1202_msfzhi_2|enemy_1204_msfhu|enemy_1204_msfhu_2|enemy_1208_msfji|enemy_1208_msfji_2|enemy_1210_msfden|enemy_1210_msfden_2|enemy_9024_acsgnt|enemy_9025_aclts|enemy_9026_acltm|enemy_9038_achest|enemy_9016_acstmr|enemy_9023_acdums"
+     }
+    }
+   ]
+  }
  }
 }

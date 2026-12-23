@@ -262,7 +262,9 @@ pub(super) fn summon_mods(b: &Battle, hp_ratio: Option<f64>, key: &str) -> Value
     let mut m: Map<String, Value> = s.as_object().cloned().unwrap_or_default();
     m.insert("hpMul".into(), json!(hm * hr));
     if crate::realfix::on(crate::realfix::SUMMONEXCL) { m.remove("byKey"); }
-    if let Some(a) = own.and_then(|o| o.get("atkMul")).filter(|x| x.is_number()) { m.insert("atkMul".into(), a.clone()); }
+    for k in ["atkMul", "speedMul", "aspdAdd"] {
+        if let Some(a) = own.and_then(|o| o.get(k)).filter(|x| x.is_number()) { m.insert(k.into(), a.clone()); }
+    }
     Value::Object(m)
 }
 
