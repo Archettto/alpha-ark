@@ -194,7 +194,7 @@ English summary: [below](#english).
 - `SH_STAGE_W`、`SH_ETYPE_W`：难图和难对付的敌人类型出现得更多（训练用 `m09:5,m12:5,m04:2` 和 `REBORN:3,FLY:2,TIMES:2,INVISIBLE:1.5`）。
 - `SH_ITEM_W`：拟态物质出现得更多（×3），让模型学会用它。
 
-**分析用**：`SH_EQUIP_BAN` 禁止把指定的装备装到指定的干员上，用来检查模型的装备习惯；`SH_REAL_TRACE` 记录 `SH_REAL_FIXES` 各项的触发情况。
+**禁止装备**：`SH_EQUIP_BAN` 禁止把指定的装备装到指定的干员上（`装备编号前缀:干员编号前缀`，逗号分隔），也可以用来检查模型的装备习惯。`env.sh` 默认禁止装备投机骰子：实机上装备它会强制从 3 个指令中选 1 个换掉当前策略，而模型只训练了少数策略，还不会操作其他策略，特别是主动技能；引擎也不处理这个选择，在这里装上它没有效果。买下它仍然可以，只是不会装备。设为空（`SH_EQUIP_BAN=`）可以取消。上面 v0.3.1 和更早的成绩都是没有这条禁令时测的。**分析用**：`SH_REAL_TRACE` 记录 `SH_REAL_FIXES` 各项的触发情况。
 
 **站位生成器**：placement-v0.2.0 比 v0.1.0 多了三样输入或能力，引擎内置的生成器（`engine/src/gen.rs`、`lpfeat.rs`）和 `serve_gen.py` 都支持：
 
@@ -346,6 +346,9 @@ by Hypergryph or Yostar; non-commercial use only.**
 - On the unmodified web remake (upstream dev 7c8cb5db, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with v0.3.1: 0.2% eliminated before the Final Assault, 99.7% Final Assault wins, 98.8% of games clear their own hidden core (95% CI 97.9–99.3%), with placement-v0.2.0's greedy layout and no fielded summons. To reproduce: `scripts/fetch_upstream.sh --dev` (upstream dev 7c8cb5db, unmodified), put econ-v0.3.1 (+ .json) and placement-v0.2.0.pt in `models/`, then
   `SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 1000 9700000 8` (needs Node.js 22+ and uv; results and `stats.md` in `runs/upeval/v0.3.1/`).
 - v0.3.0 and v0.3.1 read map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it.
+- `env.sh` never equips 投机骰子 (`SH_EQUIP_BAN=chess_item_5_06:chess_`; empty lifts it): in the official game it forces one of three 指令 to
+  replace the strategy, and the nets have been trained on only a few strategies (they cannot play the others' active skills yet); the
+  engine does not answer that choice, so here the item did nothing. The results above were measured without the ban.
 - Co-op (联合模拟, 终极模拟 only): `ECON_MODE=mode_multi_abyss` runs a 4-seat match (`engine/src/coop.rs`, ported from
   the remake's 0.4.1 co-op: band draft with one skip, shared pools, 6-card SP draft, 联防, paired boss fields on one pool and the team LP,
   the co-op hidden-core gate), writing one games[] entry per seat. Enemy strength follows the official 终极模拟 buffs after the balance patch of

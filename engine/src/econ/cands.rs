@@ -53,7 +53,7 @@ pub fn offer_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::O
 /// ACTIVE NO_TARGET command whose use is ported (Game::command_usable_no_target). Off (default): never offered — the nets
 /// trained so far have 12 / 13 candidate types.
 pub fn cmd_cand() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_CMD_CAND").ok().as_deref() == Some("1")) }
-/// SH_EQUIP_BAN (2026-12-15, analysis only — does the net's 伊比利亚骨刺刀 on 薇薇安娜 habit still pay?): a comma list
+/// SH_EQUIP_BAN (2026-12-15; env.sh bans 投机骰子 for every operator since 2026-12-23, before that analysis only): a comma list
 /// of `item:chess` id prefixes (e.g. `chess_item_3_14:chess_char_5_11`); no equip candidate puts a matching item on a matching
 /// operator. Unset (the default): no change.
 pub fn equip_ban() -> &'static [(String, String)] {
