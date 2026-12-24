@@ -72,6 +72,46 @@ fn battle_roster(key: &str, units: Vec<serde_json::Value>, bonds: serde_json::Va
     assert_eq!(b.error_count, 0, "{:?}", b.errors);
     (b, e, us)
 }
+
+#[test]
+fn tombstone_does_not_apply_isw_df_stage_penalties() {
+    let (mut b, e, us) = battle("enemy_2008_flking", 1);
+    let u = us[0];
+    let before = b.units[u].s().clone();
+    let dp = b.players[0].dp;
+    for _ in 0..30 {
+        b.step();
+    }
+    assert!(b.units[e].alive && b.units[u].deployed);
+    let after = b.units[u].s();
+    let expected = dp + 30. * b.dt * b.flags.dp_per_sec;
+    let actual = b.players[0].dp;
+    assert!((actual - expected).abs() < 1e-8, "DP after 30 steps: {actual} vs {expected}");
+    assert_eq!(
+        (after.atk, after.def, after.redeploy_mul),
+        (before.atk, before.def, before.redeploy_mul)
+    );
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
+}
+
+#[test]
+fn tombstone_still_refreshes_its_own_shield() {
+    let (mut b, e, us) = battle("enemy_2008_flking", 1);
+    b.units[e].base.move_speed = 0.;
+    b.units[e].mark_dirty();
+    b.units[us[0]].base.atk = 0.;
+    b.units[us[0]].mark_dirty();
+    for _ in 0..360 {
+        b.step();
+        if b.units[e].s().shield > 0. {
+            break;
+        }
+    }
+    let stats = b.units[e].s();
+    assert!((stats.shield - 0.1 * stats.max_hp).abs() < 1e-8);
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
+}
+
 #[test]
 fn arcane_res_reduction_does_not_create_vulnerability() {
     // Isolate the enemy-side effect from attack riders by using sourceless hits.

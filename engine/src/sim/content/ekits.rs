@@ -3414,20 +3414,25 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
                     if let Some(l) = last { if bt.time - l >= delay { a.st.borrow_mut().remove("last"); bt.remove_buff_key(e2, "ab:axeStack"); } }
                 }), ..Default::default() }]
         }
-        "enemy_2008_flking" => { // leaders.js “墓碑”: no air targets; splash 3×3; operators' ATK / DEF halved and redeploy doubled; DP drains; a shield skill
+        "enemy_2008_flking" => { // leaders.js “墓碑”: no air targets, 3×3 splash and a periodic shield
             let s = ab.sk.get("refreshshield").cloned();
             let hr = skb(s.as_ref(), "hp_ratio", 0.0);
             let mut out = vec![
                 Ability { spawn: spawn_fn(|bt, e, _a| { bt.units[e].mem.insert("_canTarget".into(), "noFly".into()); }), ..Default::default() },
                 splash_attack(ab.t(&["atkdown.atk_scale"]).unwrap_or(1.0), 1.0, true, 1, 0.0, false, false),
-                Ability { iv: 0.5, tick: tick_fn(|bt, _e2, _a, _dt| {
-                    for u in allies_all(bt) {
-                        let mut bs = BuffSpec::new("ab:tombstone"); bs.duration = Some(0.5 + 0.1); bs.refresh = Some(Refresh::Replace); bs.mods = Some(vec![("atkMul".into(), 0.5), ("defMul".into(), 0.5)]); bs.visible = true; bt.add_buff(u, bs);
-                        let mut r = BuffSpec::new("ab:tombRedeploy"); r.duration = Some(0.6); r.refresh = Some(Refresh::Replace); r.persist = true; r.mods = Some(vec![("redeployMul".into(), 2.0)]); bt.add_buff(u, r);
-                    }
-                }), ..Default::default() },
-                Ability { tick: tick_fn(|bt, _e2, _a, dt| { let pids: Vec<String> = bt.players.iter().map(|p| p.player_id.clone()).collect(); let v = -0.5 * bt.flags.dp_per_sec * dt; for p in pids { bt.add_dp(Some(&p), v); } }), ..Default::default() },
             ];
+            // The ATK, DEF, redeployment and DP penalties belong to ISW-DF (险路勿近).
+            if !crate::realfix::on(crate::realfix::TOMBSTONE) {
+                out.extend([
+                    Ability { iv: 0.5, tick: tick_fn(|bt, _e2, _a, _dt| {
+                        for u in allies_all(bt) {
+                            let mut bs = BuffSpec::new("ab:tombstone"); bs.duration = Some(0.5 + 0.1); bs.refresh = Some(Refresh::Replace); bs.mods = Some(vec![("atkMul".into(), 0.5), ("defMul".into(), 0.5)]); bs.visible = true; bt.add_buff(u, bs);
+                            let mut r = BuffSpec::new("ab:tombRedeploy"); r.duration = Some(0.6); r.refresh = Some(Refresh::Replace); r.persist = true; r.mods = Some(vec![("redeployMul".into(), 2.0)]); bt.add_buff(u, r);
+                        }
+                    }), ..Default::default() },
+                    Ability { tick: tick_fn(|bt, _e2, _a, dt| { let pids: Vec<String> = bt.players.iter().map(|p| p.player_id.clone()).collect(); let v = -0.5 * bt.flags.dp_per_sec * dt; for p in pids { bt.add_dp(Some(&p), v); } }), ..Default::default() },
+                ]);
+            }
             if let Some(a) = cd_skill(s.as_ref(), Rc::new(move |bt: &mut Battle, e2: UId, _a: &Rc<Ability>| { let sh = bt.units[e2].s().max_hp * hr; let mut bs = BuffSpec::new("ab:tombShield"); bs.shield = Some(sh); bs.persist = true; bt.add_buff(e2, bs); }), false, None) { out.push(a); }
             out
         }

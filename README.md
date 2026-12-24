@@ -65,6 +65,7 @@ English summary: [below](#english).
 **普通战和首领战的其他修正**（`SH_REAL_FIXES`，v0.3.1 起；依据游戏数据表和实机对局记录）
 
 - **敌人增益**：敌人召唤或分裂出的单位按自己的排除名单计算增益，不再沿用母体的血量和攻击倍数（`childexcl`）；每个增益相乘后血量和攻击取整（`buffround`）。
+- **悬赏「墓碑」**出场时，己方攻击力、防御力、再部署时间和部署费用自然回复速度保持原值。这四项惩罚属于[险路勿近](https://prts.wiki/w/险路勿近)的关卡效果（`tombstone`）。
 - **首领血池**：开场血池比复刻版多单份的 1%，向下取整（`poolextra`，35 场实机首领战全部一致）。
 - **首领战的时间和结算**：单人首领战倒计时按每秒 1.5 倍战斗时间走，复刻版是 2 倍（`bossclock`，由实机记录推算）；首领战每秒 20 步（`bossstep`）；每次命中转成单精度再向上取整后扣血池（`hitround`），同一步的命中一起结算（`bossack`）。
 - **补上的敌人技能**：残党 / 巫王乐团的圆号手和鼓手（`orchestra`），卢西恩、聆风猎手、破城者、暴走食人花等悬赏敌人（`encounters`）；遮天面包机没被阻挡时每 2.5 秒投一颗炸弹，复刻版里它整场没有伤害（`nsbomb`）。
@@ -114,7 +115,7 @@ English summary: [below](#english).
 | `SH_NO_AUTOSELL` | 整备区满时，休整期结束不再自动卖掉最弱的一张（原来的训练环境沿用复刻版机器人的做法），和游戏一致。 |
 | `ECON_DIY_TIERS` | 选择自编只开放 5 阶。 |
 | `SH_COCOON_FIX`、`SH_DEV_FIXES=all` | 跟进上游 dev 分支已经修复的问题：茧的闪避只在血量第一次跌破 75% / 50% / 25% 时各触发一次（上游 #1094；原来跌破 75% 后闪避一直不结束），以及另外 28 项修正（敌人技能、盟约、装备、自选干员、商店冻结等，`engine/src/devfix.rs` 逐项列出上游提交）。移动速度仍按第 3 回合起 ×1.3。 |
-| `SH_REAL_FIXES=all` | 上一节的全部战斗修正，共 39 项（v0.3.1 发布时是 25 项，PR #12 是 33 项）；正式测试默认是 `all,-solomove`；另外，实机敌人强度下首领战中途召唤的单位（刺胄之弹、余音等）按自己的排除名单计算增益，和波次里的敌人一样。可以用 `all,-<名字>` 单独关掉某一项，名字列在 `engine/src/realfix.rs`。在 `audit-switches` 构建里，PR #13 的规则就是所有开关都打开（`all,-solomove`，时序开关全开）；恢复 PR #12 的规则：`all,-solomove,-mitmpiece,-ubba,-mmstck,-robrtapiece,-skillintro,-strikeclip`，时序开关都不设；v0.3.1 发布时的规则再加 `-nsbomb,-mhslim,-mhslimclip,-mirrortarget,-arcaneres,-arcanehp,-snowtarget`；v0.3.0 发布时的规则：`storm,chaindecay,chargereset,beast,shellzone,summonexcl`。死亡生成子体、联防超时、叠层特质和抵抗这几项没有开关，所以结果和当时的引擎不再逐局相同。 |
+| `SH_REAL_FIXES=all` | 上一节的全部战斗修正，共 40 项（v0.3.1 发布时是 25 项，PR #12 是 33 项）；正式测试默认是 `all,-solomove`；另外，实机敌人强度下首领战中途召唤的单位（刺胄之弹、余音等）按自己的排除名单计算增益，和波次里的敌人一样。可以用 `all,-<名字>` 单独关掉某一项，名字列在 `engine/src/realfix.rs`。在 `audit-switches` 构建里，复现 PR #13 和 v0.3.2 时用 `all,-solomove,-tombstone`，时序开关全开；恢复 PR #12 的规则：`all,-solomove,-mitmpiece,-ubba,-mmstck,-robrtapiece,-skillintro,-strikeclip,-tombstone`，时序开关都不设；v0.3.1 发布时的规则再加 `-nsbomb,-mhslim,-mhslimclip,-mirrortarget,-arcaneres,-arcanehp,-snowtarget`；v0.3.0 发布时的规则：`storm,chaindecay,chargereset,beast,shellzone,summonexcl`。死亡生成子体、联防超时、叠层特质和抵抗这几项没有开关，所以结果和当时的引擎不再逐局相同。 |
 | `SH_STRIKE_PROFILE=all`、`SH_ENEMY_TIMING=all`、`SH_GUN_BLOCK=1`、`SH_GUN_TRACE=1`、`SH_GUN_COLLIDERS=1` | 上一节的攻击时序、敌人时序和「铳」的修正。只有 `audit-switches` 构建有这些开关，不设就是关；标准构建全部打开。 |
 | `SH_SOLO_MOVE` | 标准构建里的移动速度开关：`0` 保留单人战斗第 3 回合起的 ×1.3，普通波次、首领和中途召唤的单位都一样（训练和正式测试的设置），`1` 去掉。不设时看 `SH_REAL_FIXES` 里最后写的是 `solomove` 还是 `-solomove`，都没写就是 `1`。 |
 | `SH_LIVE_LAYERS=all` | 上一节的两项经济修正。 |
