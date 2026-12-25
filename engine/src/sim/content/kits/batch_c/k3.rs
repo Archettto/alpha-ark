@@ -472,7 +472,7 @@ pub fn kjera(b: &mut Battle, u: UId) -> Kit {
     let (prob, cold) = (n3(bb.get("attack@prob"), 0.0), n3(bb.get("attack@cold"), 0.0));
     let st: Rc<std::cell::RefCell<Option<Rc<std::cell::RefCell<Rel>>>>> = Rc::new(std::cell::RefCell::new(None));
     let (s1, s2, s3, s4) = (st.clone(), st.clone(), st.clone(), st);
-    let sk = SkillSpec {
+    let mut sk = SkillSpec {
         kind: Some("duration".into()), mods: Some(vec![("atkPct".into(), n3(bb.get("atk"), 0.0))]),
         on_start: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
             let unit = c.unit;
@@ -519,18 +519,23 @@ pub fn kjera(b: &mut Battle, u: UId) -> Kit {
         })),
         ..Default::default()
     };
+    let released = crate::realfix::on(crate::realfix::DRONELOCK);
+    if released { super::super::released::attach(&mut sk, n, DRONE_TAG, "cold", prob, cold); }
     let skill = select_spec(b, u, Some(sk), vec![]);
     let (cnt, atk_hi, atk_lo) = (n3(t0.get("cnt"), 2.0), n3(t0.get("kjera_t_1[high].atk"), n3(t0.get("atk"), 0.0)), n3(t0.get("atk"), 0.0));
     Kit {
         skill,
-        trait_: Some(ProfileOv { funnel_mul_fn: Some(Rc::new(super::super::chess3::funnel_map)), ..Default::default() }),
+        trait_: if released { None } else { Some(ProfileOv { funnel_mul_fn: Some(Rc::new(super::super::chess3::funnel_map)), ..Default::default() }) },
         install: Some(Rc::new(move |bt: &mut Battle, unit: UId| {
-            super::super::chess3::install_funnel_prune(bt, unit);
+            if !released { super::super::chess3::install_funnel_prune(bt, unit); }
             let s4 = s4.clone();
             bt.on("damaged", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
                 let t = match c.target { Some(t) => t, None => return };
                 let d = match &c.info { Some(d) => d.clone(), None => return };
-                if s4.borrow().is_none() || c.source != Some(unit) || !b2.units[t].alive { return; }
+                if c.source != Some(unit) || !b2.units[t].alive { return; }
+                if released {
+                    if !b2.units[unit].skill.as_ref().is_some_and(|s| s.active) { return; }
+                } else if s4.borrow().is_none() { return; }
                 let d = d.borrow();
                 if !d.is_attack || d.is_skill { return; }
                 if d.tags.iter().any(|x| x == "addition" || x == "funnel" || x == DRONE_TAG) { return; }

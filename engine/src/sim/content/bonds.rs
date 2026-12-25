@@ -130,12 +130,24 @@ pub fn install(b: &mut Battle) {
             if members.is_empty() { continue; }
             let eff = bond_record(b, id).and_then(|r| r.get("effectId").and_then(|x| x.as_str()).map(|s| s.to_string())).unwrap_or_default();
             // playerBondRecord: a 规程 指令 may swap the effect (input.bondEffectOverrides[effectId])
-            if b.players.iter().find(|p| &p.player_id == pid).and_then(|p| p.input.get("bondEffectOverrides").and_then(|o| o.get(&eff)).cloned()).map(|x| crate::jsv::truthy(Some(&x))).unwrap_or(false) { todo!("bondEffectOverrides (playerBondRecord)"); }
+            let selected = b.players.iter().find(|p| &p.player_id == pid)
+                .and_then(|p| p.input.get("bondEffectOverrides")?.get(&eff)).cloned();
+            let eff = if crate::realfix::on(crate::realfix::RELIEF) && id == "egirShip"
+                && selected.as_ref().and_then(|x| x.as_str().or_else(|| x.get("effectId")?.as_str())) == Some("bondeffect_egir_2") {
+                "bondeffect_egir_2".to_string()
+            } else {
+                if crate::jsv::truthy(selected.as_ref()) { todo!("bondEffectOverrides (playerBondRecord)"); }
+                eff
+            };
             match eff.as_str() {
                 "bondeffect_sargon_2" => install_sargon2(b, pid, &eff, members),
                 "bondeffect_kjerag_2" => install_kjerag2(b, pid, &eff, members),
                 "bondeffect_yan_2" => install_yan2(b, pid, &eff, members),
                 "bondeffect_siracusa_2" => install_siracusa2(b, pid, &eff, members),
+                "bondeffect_egir_2" if crate::realfix::on(crate::realfix::RELIEF) => {
+                    let bb = bb_of(b, id, &eff, "act3autochess_bond_eff_egir");
+                    install_egir_switch(b,pid,bb,members);
+                }
                 "bondeffect_kazimierz_2" => install_kazimierz2(b, pid, &eff, members),
                 _ if id == "egirShip" && eff != "bondeffect_egir_2" => {
                     // core.js install: the bond record's 盟约 buff, else the effect record's (key act1autochess_bond_eff_egir)
@@ -897,13 +909,23 @@ fn install_siracusa2(b: &mut Battle, pid: &str, eff: &str, members: Vec<usize>) 
 
 /// core.js installKazimierz(battle, pid, bb, members): every deployment of one of the player's operators (initial ones
 /// included) → members ATK +atk_when_born, total ≤ base_max_atk_when_born + max_atk_when_born_per_stack·L
+fn current_members(b: &Battle, pid: &str, bond: &str, original: &[usize]) -> Vec<usize> {
+    if !crate::realfix::on(crate::realfix::RELIEF) { return original.to_vec(); }
+    b.ally_units.iter().copied().filter(|&u| {
+        let x = &b.units[u];
+        x.owner_id.as_deref() == Some(pid) && x.kind == Kind::Op && !x.removed && is_member(b,u,bond)
+    }).collect()
+}
+
 fn install_kazimierz_core(b: &mut Battle, pid: &str, bb: &serde_json::Map<String, Value>, members: &Rc<Vec<usize>>) {
     let deploys = Rc::new(std::cell::Cell::new(0.0f64));
     let apply: Rc<dyn Fn(&mut Battle)> = { let (p, m, bb, d) = (pid.to_string(), members.clone(), bb.clone(), deploys.clone()); Rc::new(move |bt: &mut Battle| {
         let cap = nb(&bb, "base_max_atk_when_born") + nb(&bb, "max_atk_when_born_per_stack") * bond_layers(bt, &p, "kazimierzShip");
         let bonus = crate::jsmath::max(0.0, crate::jsmath::min(cap, d.get() * nb(&bb, "atk_when_born")));
         if !(bonus > 0.0) { return; }
-        for &u in m.iter() { passive_buff(bt, u, "bond:kazimierz", direct_mods(bonus, 0.0, 0.0)); }
+        for u in current_members(bt,&p,"kazimierzShip",&m) {
+            passive_buff(bt, u, "bond:kazimierz", direct_mods(bonus, 0.0, 0.0));
+        }
     }) };
     { let (p, d, a) = (pid.to_string(), deploys.clone(), apply.clone());
       b.on("deploy", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
@@ -965,10 +987,11 @@ fn install_kazimierz2(b: &mut Battle, pid: &str, eff: &str, members: Vec<usize>)
     let ops: Vec<usize> = members.iter().copied().filter(|&u| is_ground_op(b, u)).collect();
     b.on("death", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
         let u = match c.unit { Some(u) => u, None => return };
-        if c.reason.as_deref() != Some("killed") || revived_by(c) || !ops.contains(&u) || bt.units[u].alive || bt.units[u].removed { return; }
+        let eligible = if crate::realfix::on(crate::realfix::RELIEF) { member(bt,u) } else { ops.contains(&u) };
+        if c.reason.as_deref() != Some("killed") || revived_by(c) || !eligible || bt.units[u].alive || bt.units[u].removed { return; }
         if !is_ground_op(bt, u) { return; }
         // 不屈 (priority 10) and 阿戈尔's free redeploy (11) run first; a unit still down is replaced from the bench
-        hand_switch(bt, u, "kazimierzShip", true, f64::INFINITY, None, None);
+        hand_switch(bt, u, "kazimierzShip", !crate::realfix::on(crate::realfix::RELIEF), f64::INFINITY, None, None);
     }), 0.0, Owner::None, false);
 }
 
@@ -1011,7 +1034,9 @@ fn hand_switch(b: &mut Battle, dead: usize, bond: &str, melee_only: bool, cap: f
         let uid = hand_piece_uid(b, &pid, &p);
         if let Some(uid) = uid { if b.ally_units.iter().any(|&a| b.units[a].uid == Some(uid)) { st.borrow_mut().taken.push(slot_key); continue; } }
         b.units[dead].removed = true;
-        let spawned = spawn_operator(b, &pid, &id_of(&p), r, c, uid);
+        let spawned = if crate::realfix::on(crate::realfix::RELIEF) {
+            spawn_reserve(b, &pid, dead, &p, uid, bond)
+        } else { spawn_operator(b, &pid, &id_of(&p), r, c, uid) };
         let spawned = match spawned { Some(s) => s, None => { b.units[dead].removed = false; continue; } };
         st.borrow_mut().taken.push(slot_key);
         *st.borrow_mut().n.entry(key).or_insert(0.0) += 1.0;
@@ -1020,6 +1045,46 @@ fn hand_switch(b: &mut Battle, dead: usize, bond: &str, melee_only: bool, cap: f
     }
     false
 }
+// Use the actual hand slot, including the selected skill, module, DIY pick and
+// item progress. The defeated operator supplies only the tile and direction.
+fn spawn_reserve(b: &mut Battle, pid: &str, dead: usize, piece: &Value, uid: Option<i64>, bond: &str) -> Option<usize> {
+    let pi = b.player_index(Some(pid))?;
+    let (r,c) = (b.units[dead].tile_r,b.units[dead].tile_c);
+    if !b.grid.in_rect(r,c) || unit_at_k(b,r,c).is_some() || b.down_on(r,c,None) { return None; }
+    let id = piece.get("id")?.as_str()?;
+    let mut input = b.players[pi].input.get("bench").and_then(Value::as_array)
+        .and_then(|bench| bench.iter().find(|x| x.get("chessId").and_then(Value::as_str)==Some(id)
+            && match uid { Some(n) => x.get("uid").and_then(Value::as_i64)==Some(n), None => x.get("idx")==piece.get("slot") }))
+        .cloned().unwrap_or_else(|| piece.clone());
+    input["chessId"] = id.into();
+    input["kind"] = "chess".into();
+    input["row"] = r.into();
+    input["col"] = c.into();
+    input["abs"] = true.into();
+    input["dir"] = b.units[dead].dir.as_str().into();
+    if let Some(n) = uid { input["uid"] = n.into(); }
+    let u = b.create_ally_from_input(pi,&input)?;
+    b.setup_unit(u);
+    super::items::install_arrival(b,u);
+    super::garrisons::install_late(b,u);
+    if bond == "egirShip" {
+        let bb = bb_of(b,bond,"bondeffect_egir_2","act3autochess_bond_eff_egir");
+        let hp = nb(&bb,"base_max_hp") + nb(&bb,"max_hp_per_stack") * bond_layers(b,pid,bond);
+        passive_buff(b,u,"bond:egir",direct_mods(0.,0.,hp));
+        let stolen = b.units[dead].find_buff("bond:egir:devour").and_then(|bf| bf.borrow().mods.clone());
+        if let Some(mut mods) = stolen {
+            mods.retain(|(k,v)| matches!(k.as_str(),"atkFinal"|"blockCnt"|"hpFlat") && *v > 0.);
+            if !mods.is_empty() { passive_buff(b,u,"bond:egir:devour",mods); }
+        }
+    }
+    if !b.deploy(u,crate::sim::deploy::DeployOpts::default()) {
+        b.units[u].removed = true;
+        b.off_owner(&Owner::Unit(u));
+        return None;
+    }
+    Some(u)
+}
+
 /// battle/players.js spawnOperator(playerId, chessId, row, col): field an operator that was not on the board (the per-battle
 /// data view: the loadout another unit of that chess id has in the inputs, else the record's default)
 fn spawn_operator(b: &mut Battle, pid: &str, chess_id: &str, row: i32, col: i32, uid: Option<i64>) -> Option<usize> {
@@ -1153,11 +1218,29 @@ fn devour(b: &mut Battle, pid: &str, bb: &serde_json::Map<String, Value>, member
 /// core.js installEgir(battle, pid, bb, members): members max HP +(base + per·L); the battle-start devour; 6: the first
 /// knock-out of up to max_free_respawn_cnt members redeploys them at once (the devour's knock-outs by board position once
 /// every pass is over)
+fn install_egir_switch(b: &mut Battle, pid: &str, mut bb: serde_json::Map<String,Value>, members: Vec<usize>) {
+    let cap = nb(&bb,"switch_cnt_max").floor().clamp(0.,3.);
+    let powered = reached(b,pid,"egirShip",nb(&bb,"power_bond_char_cnt"));
+    bb.remove("max_free_respawn_cnt");
+    install_egir(b,pid,bb,members);
+    if !powered || cap <= 0. { return; }
+    let owner = pid.to_owned();
+    let fallen = std::cell::RefCell::new(std::collections::HashSet::new());
+    b.on("death", Rc::new(move |bt,c| {
+        let Some(u) = c.unit else { return };
+        let x = &bt.units[u];
+        if c.reason.as_deref() != Some("killed") || revived_by(c) || x.alive || x.removed
+            || x.kind != Kind::Op || x.owner_id.as_deref() != Some(&owner)
+            || !is_member(bt,u,"egirShip") || !fallen.borrow_mut().insert(u) { return; }
+        hand_switch(bt,u,"egirShip",false,cap,Some("egir2"),None);
+    }),0.,Owner::None,false);
+}
+
 fn install_egir(b: &mut Battle, pid: &str, bb: serde_json::Map<String, Value>, members: Vec<usize>) {
     let members = Rc::new(members);
     let apply: Rc<dyn Fn(&mut Battle)> = { let (p, m, bb) = (pid.to_string(), members.clone(), bb.clone()); Rc::new(move |bt: &mut Battle| {
         let mods = direct_mods(0.0, 0.0, nb(&bb, "base_max_hp") + nb(&bb, "max_hp_per_stack") * bond_layers(bt, &p, "egirShip"));
-        for &u in m.iter() { passive_buff(bt, u, "bond:egir", mods.clone()); }
+        for u in current_members(bt,&p,"egirShip",&m) { passive_buff(bt, u, "bond:egir", mods.clone()); }
     }) };
     apply(b);
     on_layers(b, pid, "egirShip", apply);

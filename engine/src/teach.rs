@@ -628,7 +628,10 @@ pub fn battle_input(g: &Game, seat: &SeatTables, board: &Board, bonds: &[Option<
     // regulationBench(ps): the hand chess the switch garrisons may summon, when a board piece carries one
     let switch = |gid: &String| g.d.garrison(gid).map(|x| x.effect_key == "act3autochess_gar_effect_switchcharinhand[trigger]" || x.effect_key == "act3autochess_gar_effect_switchhand_triggergar").unwrap_or(false);
     let needs = board.order().into_iter().any(|k| { let p = board.get(k).unwrap(); p.kind == Kind::Chess && g.d.ch(p.id).garrisons.iter().any(|x| switch(x)) });
-    if needs {
+    let relief = crate::realfix::on(crate::realfix::RELIEF) && ["kazimierzShip", "egirShip"].iter().any(|id| {
+        g.d.bid(id).and_then(|i| bonds[i as usize]).is_some_and(|s| s.active && (s.count >= 6. || s.tier >= 2))
+    });
+    if needs || relief {
         let mut bench = vec![];
         for (i, p) in g.hand.iter().enumerate() {
             let p = match p { Some(p) if p.kind == Kind::Chess => p, _ => continue };

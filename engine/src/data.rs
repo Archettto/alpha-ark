@@ -369,7 +369,11 @@ impl Data {
         let ov = self.economy.get("poolCopiesOverrides").and_then(|o| jsv::int_of(o.get(&self.ch(base).id)));
         let v = match ov { Some(x) if x >= 0 => Some(x), _ => jsv::int_of(self.economy.get("poolCopies").and_then(|p| p.get(tier.to_string()))) };
         let dflt = match tier { 1 => 12, 2 => 14, 3 => 18, 4 => 16, 5 => 8, 6 => 5, _ => 10 };
-        let base_n = match v { Some(x) if x >= 0 => x, _ => dflt };
+        let mut base_n = match v { Some(x) if x >= 0 => x, _ => dflt };
+        // Per-base-card adjustment before the co-op multiplier. Preserve custom pools.
+        if crate::realfix::on(crate::realfix::POOL128) && self.ch(base).id == "chess_char_6_19_a" && base_n == 5 {
+            base_n = 4;
+        }
         let mult = if self.is_solo() { 1 } else { jsv::pos_int_or(self.economy.get("coopPoolMultiplier"), 1) };
         base_n * mult
     }
@@ -380,7 +384,8 @@ impl Data {
         if !rec.shop { return None; }
         let ov = self.economy.get("itemPoolCopiesOverrides").and_then(|o| o.get(&rec.id));
         let v = match ov { Some(x) if !x.is_null() => jsv::int_of(Some(x)), _ => jsv::int_of(self.economy.get("itemPoolCopies").and_then(|p| p.get(rec.tier.unwrap_or(1).to_string()))) };
-        match v { Some(x) if x >= 0 => Some(x), _ => None }
+        let n = v.filter(|n| *n >= 0)?;
+        Some(if crate::realfix::on(crate::realfix::POOL128) { revised_item_count(&rec.id, n) } else { n })
     }
     /// copies needed to merge (0 = never: golden)
     pub fn merge_count(&self, c: CId) -> i64 {
@@ -475,4 +480,23 @@ fn merge_into(dst: &mut Value, src: &Value) {
         (Some(d), Some(s)) => { for (k, v) in s { match d.get_mut(k) { Some(x) if x.is_object() && v.is_object() => merge_into(x, v), _ => { d.insert(k.clone(), v.clone()); } } } }
         _ => *dst = src.clone(),
     }
+}
+
+/// [web r127, §37.551] Corrected pool survey, keyed by the base item. Never change other items in the tier.
+fn revised_item_count(id: &str, previous: i64) -> i64 {
+    match (id, previous) {
+        ("chess_item_3_15_e_a" | "chess_item_5_06_e_a" | "chess_item_5_09_e_a"
+          | "chess_item_5_11_e_a" | "chess_item_5_12_e_a", 7) => 5,
+        ("chess_item_3_16_e_a" | "chess_item_5_05_e_a", 7) => 6,
+        ("chess_item_6_01_e_a" | "chess_item_6_07_e_a" | "chess_item_6_09_e_a", 3) => 5,
+        _ => previous,
+    }
+}
+#[test]
+fn surveyed_items_preserve_other_tiers_and_custom_counts() {
+    assert_eq!(revised_item_count("chess_item_5_06_e_a", 7), 5);
+    assert_eq!(revised_item_count("chess_item_3_16_e_a", 7), 6);
+    assert_eq!(revised_item_count("chess_item_6_01_e_a", 3), 5);
+    assert_eq!(revised_item_count("chess_item_6_07_e_a", 0), 0);
+    assert_eq!(revised_item_count("chess_item_6_08_e_a", 3), 3);
 }

@@ -3,6 +3,8 @@
 // tactic card on a new four-seat match, for tests/coop_beacon_*.rs: 信标's gift and for tests/coop_item_pool_*.rs: the shared equipment stock in generated four-seat scenes, computed by the remake itself (SP_REPO, default third_party/Stronghold-Protocol) for
 // mode_multi_abyss.
 //   node tools/coop_ref.mjs tests/data/coop_ref.json --version act3autochess@V3_1_1
+//   SP_REPO at 296bcc21 (r110, including the communicator fix) for the updated stock fixture
+//   node tools/coop_ref.mjs tests/data/coop_ref_pool127.json --version act3autochess@V3_1_1 --pool127
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -18,8 +20,21 @@ const { createRng, deriveSeed } = await import(R('server/sim/rng.js'));
 const { applyCard, tacticCard, cardTargetBonds, generateDraft } = await import(R('server/match/choices.js'));
 const { itemKey } = await import(R('server/match/gamedata.js'));
 const { pieceBonds: bondsOfPiece } = await import(R('server/match/bondsMeta.js'));
-const data = getData({ log: { warn() {}, error() {}, info() {} } });
-const out = process.argv.slice(2).find((x, i, a) => !x.startsWith('--') && a[i - 1] !== '--version') || 'coop_ref.json';
+// --pool127 records the revised copy counts in memory only. Keep the original
+// data checkout and the historical fixture available for audit-switches.
+const revised = process.argv.includes('--pool127');
+let data = getData({ log: { warn() {}, error() {}, info() {} } });
+if (revised) {
+  const old = data.config.economy;
+  const poolCopiesOverrides = { ...old.poolCopiesOverrides, chess_char_6_19_a: 4 };
+  const itemPoolCopiesOverrides = { ...old.itemPoolCopiesOverrides,
+    chess_item_3_15_e_a: 5, chess_item_3_16_e_a: 6, chess_item_5_05_e_a: 6,
+    chess_item_5_06_e_a: 5, chess_item_5_09_e_a: 5, chess_item_5_11_e_a: 5,
+    chess_item_5_12_e_a: 5, chess_item_6_01_e_a: 5, chess_item_6_07_e_a: 5, chess_item_6_09_e_a: 5,
+  };
+  data = { ...data, config: { ...data.config, economy: { ...old, poolCopiesOverrides, itemPoolCopiesOverrides } } };
+}
+const out = process.argv.slice(2).find((x, i, a) => !x.startsWith('--') && a[i - 1] !== '--version') || (revised ? 'coop_ref_pool127.json' : 'coop_ref.json');
 const SEATS = [0, 1, 2, 3].map((i) => ({ seat: i, playerId: `ai_${i}`, name: `AI${i}`, isBot: true, connected: true }));
 const newMatch = (seed) => new Match({ roomCode: 'EF', mode: 'coop', difficulty: 'ABYSS', modeId: 'mode_multi_abyss', seats: SEATS, seed, data,
   log: { info() {}, debug() {}, warn() {}, error() {} }, scheduler: new VirtualScheduler(), botRehearsal: 0, send: () => true, broadcast: () => {}, onEnd: () => {} });
@@ -131,7 +146,9 @@ for (let s = 1; s <= 60; s++) {
 // step the stock left (a digit per item), what is owed, the streams and the acting seat; at the end every seat
 const stockIds = Object.keys(data.items).filter((id) => Number.isInteger(m.itemPool.cap(id)) && !gd.isGolden(id)).sort();
 const stock = [];
-for (let s = 1; s <= 14; s++) {
+// More generous six-cost stock reduces refused gains. Exercise more seeds to
+// retain the same minimum numbers of refusals and outstanding copies.
+for (let s = 1; s <= (revised ? 24 : 14); s++) {
   const x = newMatch(500 + s), rnd = createRng(9000 + s), steps = [], ps = x.order;
   x.round = 11; x.phase = 'PREP';
   const few = rnd.shuffle(stockIds.filter((id) => x.itemPool.cap(id) <= 5)).slice(0, 5);
@@ -155,5 +172,8 @@ for (let s = 1; s <= 14; s++) {
   }
   stock.push({ seed: 500 + s, steps, end: ps.map(seat) });
 }
-fs.writeFileSync(out, JSON.stringify({ mode: 'mode_multi_abyss', pairs, unite, cards, beacon, stock: { ids: stockIds, scenes: stock } }));
+// Only the beacon and equipment scenes depend on stock. Keep a separate reference
+// for those two test suites so that the original capture stays byte-identical.
+const fixture = { mode: 'mode_multi_abyss', ...(revised ? {} : {pairs, unite, cards}), beacon, stock: { ids: stockIds, scenes: stock } };
+fs.writeFileSync(out, JSON.stringify(fixture));
 console.log(`wrote ${out}: ${pairs.length} pair draws, ${unite.length} unite waves (${walk.length} walkers, ${fly.length} flyers, ${tok.length} token), ${cards.length} tactic card cases, ${beacon.length} 信标 scenes, ${stock.length} equipment stock scenes`);

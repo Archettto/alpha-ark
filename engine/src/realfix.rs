@@ -4,7 +4,7 @@
 //! where an empty mask selects the old behavior.
 
 /// short names, in bit order
-const NAMES: &[&str] = &["storm", "chaindecay", "chargereset", "beast", "shellzone", "summonexcl", "childexcl", "poolextra", "bossclock", "orchestra", "bossstep", "hitround", "buffround", "speedfloor", "zerostats", "fixedstep", "stalkertaunt", "encounters", "statusimmune", "skillclock", "bossack", "fpdamage", "fpinterval", "fpmove", "childslot", "nsbomb", "mhslim", "mirrortarget", "mhslimclip", "arcaneres", "arcanehp", "solomove", "snowtarget", "mitmpiece", "ubba", "mmstck", "robrtapiece", "skillintro", "strikeclip", "tombstone"];
+const NAMES: &[&str] = &["storm", "chaindecay", "chargereset", "beast", "shellzone", "summonexcl", "childexcl", "poolextra", "bossclock", "orchestra", "bossstep", "hitround", "buffround", "speedfloor", "zerostats", "fixedstep", "stalkertaunt", "encounters", "statusimmune", "skillclock", "bossack", "fpdamage", "fpinterval", "fpmove", "childslot", "nsbomb", "mhslim", "mirrortarget", "mhslimclip", "arcaneres", "arcanehp", "solomove", "snowtarget", "mitmpiece", "ubba", "mmstck", "robrtapiece", "skillintro", "strikeclip", "tombstone", "miraroll", "dronelock", "blockclip", "castclip", "skilllead", "epmedic", "pool128", "spore", "styler", "relief"];
 
 /// `storm`: hidden 假想敌：鳍's 雷暴天气 ("周期性雷击站位密集的我方单位", Weather.interval 30) strikes the densest 3×3 of our
 /// units (Weather.atk_scale arts + Weather.ep_damage_ratio neural on each), not only a tile two units share — sim/content/regbosses.rs
@@ -107,6 +107,36 @@ pub const SKILLINTRO: u64 = 1 << 37;
 pub const STRIKECLIP: u64 = 1 << 38;
 /// ISW-DF stage penalties do not follow Tombstone into a Stronghold bounty.
 pub const TOMBSTONE: u64 = 1 << 39;
+// [web] = the rule follows a change of the web remake (sganggs/Stronghold-Protocol dev, r120-r128; § = its docs/history/0.4.0.md).
+// Individually reversible in audit builds.
+/// [web r128, PR #1121, §37.554] `miraroll`: 奇迹 also rolls its free refresh when a round start restocks the shop — not with a frozen
+/// shop or a free refresh left, and not counted as a refresh.
+pub const MIRAROLL: u64 = 1 << 40;
+/// [web r121, PR #1115, §37.539] `dronelock`: 卡达 S2 / 耶拉 S2 send their drones with her own attack; a drone whose target is gone or
+/// cannot be selected waits for her next attack; one damage ramp per drone.
+pub const DRONELOCK: u64 = 1 << 41;
+/// [web r123, §37.545] `blockclip`: the attack of an operator that blocks has its own clip (拉普兰德, 霜叶, 烈夏: the three of the web's
+/// eight that are in this season).
+pub const BLOCKCLIP: u64 = 1 << 42;
+/// [web r124, §37.547-548] `castclip`: skills without a duration play a clip of their own, the effect on its strike frame (11 skills, the
+/// web's frames). The web's r129 squeezes a clip longer than the attack interval; four skills here still cut it (`fit_cast`).
+pub const CASTCLIP: u64 = 1 << 43;
+/// [web r126, §37.550, in part] `skilllead`: no attack before the skill's opening clip ends. 35 of the 45 openings are the web's; the web
+/// holds no opening for the other ten (`measured_lead`). In the web the whole skill starts after the clip, here its effects start at once.
+pub const SKILLLEAD: u64 = 1 << 44;
+/// [web r121, PR #1114 / #1116, §37.537-538] `epmedic`: 褐果 S1 is a 28-frame cast on the heaviest element damage, never without a
+/// patient; 行医 heals order equal HP ratios by element damage.
+pub const EPMEDIC: u64 = 1 << 45;
+/// [web r127, §37.551] `pool128`: 缪尔赛思 has 4 copies (8 in co-op), ten items other stocks.
+pub const POOL128: u64 = 1 << 46;
+/// [web r120, PR #1113, §37.535] `spore`: 波登可 S2 throws at frame 21 and the cloud hits each enemy on contact, then every second.
+pub const SPORE: u64 = 1 << 47;
+/// [web r120, PR #1102, §37.536] `styler`: 罗比菈塔's 造型仪 only from the board, 25 s on the field, two shield layers held by the device.
+pub const STYLER: u64 = 1 << 48;
+/// [web r128, PR #1119, §37.552 / §37.555, in part] `relief`: operators 卡西米尔 (6) and 阿戈尔 (second direction) bring in from the bench keep
+/// their own skill, module and items, get these two bonds' bonuses and can be replaced in turn. The web gives them every bond's and
+/// strategy's bonus.
+pub const RELIEF: u64 = 1 << 49;
 
 #[cfg(feature = "audit-switches")]
 fn mask() -> u64 {
@@ -185,9 +215,9 @@ mod tests {
     #[test]
     fn all_includes_training_fixes_with_individual_opt_out() {
         let all = parse("all");
-        assert_eq!(all, STORM | CHAINDECAY | CHARGERESET | BEAST | SHELLZONE | SUMMONEXCL | CHILDEXCL | POOLEXTRA | BOSSCLOCK | ORCHESTRA | BOSSSTEP | HITROUND | BUFFROUND | SPEEDFLOOR | ZEROSTATS | FIXEDSTEP | STALKERTAUNT | ENCOUNTERS | STATUSIMMUNE | SKILLCLOCK | BOSSACK | FPDAMAGE | FPINTERVAL | FPMOVE | CHILDSLOT | NSBOMB | MHSLIM | MIRRORTARGET | MHSLIMCLIP | ARCANERES | ARCANEHP | SOLOMOVE | SNOWTARGET | MITMPIECE | UBBA | MMSTCK | ROBRTAPIECE | SKILLINTRO | STRIKECLIP | TOMBSTONE);
+        assert_eq!(all, STORM | CHAINDECAY | CHARGERESET | BEAST | SHELLZONE | SUMMONEXCL | CHILDEXCL | POOLEXTRA | BOSSCLOCK | ORCHESTRA | BOSSSTEP | HITROUND | BUFFROUND | SPEEDFLOOR | ZEROSTATS | FIXEDSTEP | STALKERTAUNT | ENCOUNTERS | STATUSIMMUNE | SKILLCLOCK | BOSSACK | FPDAMAGE | FPINTERVAL | FPMOVE | CHILDSLOT | NSBOMB | MHSLIM | MIRRORTARGET | MHSLIMCLIP | ARCANERES | ARCANEHP | SOLOMOVE | SNOWTARGET | MITMPIECE | UBBA | MMSTCK | ROBRTAPIECE | SKILLINTRO | STRIKECLIP | TOMBSTONE | MIRAROLL | DRONELOCK | BLOCKCLIP | CASTCLIP | SKILLLEAD | EPMEDIC | POOL128 | SPORE | STYLER | RELIEF);
         // every constant is its own name's bit
-        for (n, bit) in [("childslot", CHILDSLOT), ("nsbomb", NSBOMB), ("mhslim", MHSLIM), ("mirrortarget", MIRRORTARGET), ("mhslimclip", MHSLIMCLIP), ("arcaneres", ARCANERES), ("arcanehp", ARCANEHP), ("solomove", SOLOMOVE), ("snowtarget", SNOWTARGET), ("mitmpiece", MITMPIECE), ("ubba", UBBA), ("mmstck", MMSTCK), ("robrtapiece", ROBRTAPIECE), ("skillintro", SKILLINTRO), ("strikeclip", STRIKECLIP), ("tombstone", TOMBSTONE)] {
+        for (n, bit) in [("childslot", CHILDSLOT), ("nsbomb", NSBOMB), ("mhslim", MHSLIM), ("mirrortarget", MIRRORTARGET), ("mhslimclip", MHSLIMCLIP), ("arcaneres", ARCANERES), ("arcanehp", ARCANEHP), ("solomove", SOLOMOVE), ("snowtarget", SNOWTARGET), ("mitmpiece", MITMPIECE), ("ubba", UBBA), ("mmstck", MMSTCK), ("robrtapiece", ROBRTAPIECE), ("skillintro", SKILLINTRO), ("strikeclip", STRIKECLIP), ("tombstone", TOMBSTONE), ("miraroll", MIRAROLL), ("dronelock", DRONELOCK), ("blockclip", BLOCKCLIP), ("castclip", CASTCLIP), ("skilllead", SKILLLEAD), ("epmedic", EPMEDIC), ("pool128", POOL128), ("spore", SPORE), ("styler", STYLER), ("relief", RELIEF)] {
             assert_eq!(parse(n), bit, "{n}");
         }
         assert_eq!(all.count_ones() as usize, NAMES.len());
@@ -202,6 +232,6 @@ mod tests {
         assert_eq!(parse("all,-solomove"), all & !SOLOMOVE);
         assert_eq!(parse("all,-arcanehp"), all & !ARCANEHP);
         assert_eq!(parse("all,-arcaneres"), all & !ARCANERES);
-        assert_eq!(parse("all,-orchestra,-bossclock,-bossstep,-hitround,-buffround,-speedfloor,-zerostats,-fixedstep,-stalkertaunt,-encounters,-statusimmune,-skillclock,-bossack,-fpdamage,-fpinterval,-fpmove,-childslot,-nsbomb,-mhslim,-mirrortarget,-mhslimclip,-arcaneres,-arcanehp,-solomove,-snowtarget,-mitmpiece,-ubba,-mmstck,-robrtapiece,-skillintro,-strikeclip,-tombstone"), (1 << 8) - 1);
+        assert_eq!(parse("all,-orchestra,-bossclock,-bossstep,-hitround,-buffround,-speedfloor,-zerostats,-fixedstep,-stalkertaunt,-encounters,-statusimmune,-skillclock,-bossack,-fpdamage,-fpinterval,-fpmove,-childslot,-nsbomb,-mhslim,-mirrortarget,-mhslimclip,-arcaneres,-arcanehp,-solomove,-snowtarget,-mitmpiece,-ubba,-mmstck,-robrtapiece,-skillintro,-strikeclip,-tombstone,-miraroll,-dronelock,-blockclip,-castclip,-skilllead,-epmedic,-pool128,-spore,-styler,-relief"), (1 << 8) - 1);
     }
 }

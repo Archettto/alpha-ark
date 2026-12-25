@@ -204,6 +204,12 @@ pub fn install(b: &mut Battle) {
     }
 }
 
+pub(super) fn install_arrival(b: &mut Battle, u: UId) {
+    let mut own = Vec::new();
+    let mut seq = 0;
+    for id in b.units[u].items.clone() { install_item(b,u,&id,&mut own,&mut seq); }
+}
+
 fn install_item(b: &mut Battle, u: UId, id: &str, own: &mut Vec<String>, copy_seq: &mut u64) {
     let rec = match item_record(b, id) { Some(r) => r, None => return };
     if !has_battle_effect(b, &rec, id) { return; }

@@ -238,7 +238,7 @@ fn branch_spawn(b: &mut Battle, tpl: &Tpl, name: &str, phase_idx: usize, mods: &
         let mut i = 0.0;
         while i < cap {
             i += 1.0;
-            if b.enemies.len() >= crate::sim::MAX_ALIVE_ENEMIES { todo!("branchSpawn at MAX_ALIVE_ENEMIES"); }
+            if b.enemies_full() { break; }
             let (r, pos) = match (&route, at) { (Some(r), _) => (r.clone(), None), (None, Some((x, y))) => (to_goal(b, x, y), Some((y, x))), (None, None) => (Value::Null, None) };
             let tag = s.get("tag").and_then(|x| x.as_str()).map(|x| x.to_string());
             let cit = if s.get("unharmful").map(|x| crate::jsv::truthy(Some(x))).unwrap_or(false) { Some(false) } else { None };

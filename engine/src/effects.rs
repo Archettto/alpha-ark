@@ -770,6 +770,9 @@ impl<'d> Game<'d> {
                 } }
             }
         }
+        self.mira_free_roll(b);
+    }
+    pub(crate) fn mira_free_roll(&mut self, b: BId) {
         if self.grant_free_refresh(0.0) > 0 { return; }
         let p = self.bond_buff(b, "bond_refresh_shop_next_free").unwrap_or_default();
         let chance = 0f64.max(1f64.min(bnum_n(p.get("baseprob"), 0.0) + bnum_n(p.get("prob"), 0.0) * self.layers_of(b)));

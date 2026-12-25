@@ -64,11 +64,16 @@ impl Battle {
         let half = if t.1 >= 11.0 { 'R' } else { 'L' };
         Some(self.players.iter().find(|p| p.half == half).unwrap_or(&self.players[0]).player_id.clone())
     }
+    /// [web] spawnEnemy's refusal: MAX_ALIVE_ENEMIES living enemies (the list keeps the dead until the next compaction, so its length alone
+    /// says nothing: a 联防 where 伞兵 keep replacing the killed reached 600 entries). The spawn is refused; the match goes on.
+    pub(crate) fn enemies_full(&self) -> bool {
+        self.enemies.len() >= MAX_ALIVE_ENEMIES && self.enemies.iter().filter(|&&e| self.units[e].alive).count() >= MAX_ALIVE_ENEMIES
+    }
     /// spawnEnemy(key, opts) for a queued spawn (`_scheduled`)
     pub fn spawn_enemy(&mut self, key: &str, p: &Pending, scheduled: bool) -> Option<UId> { self.spawn_enemy_def(key, p, scheduled, None) }
     /// spawnEnemy(key, { def, … }): `inline` = opts.def, an inline record for a key absent from the data (normalizeEnemy)
     pub fn spawn_enemy_def(&mut self, key: &str, p: &Pending, scheduled: bool, inline: Option<&Value>) -> Option<UId> {
-        if self.enemies.len() >= MAX_ALIVE_ENEMIES { todo!("MAX_ALIVE_ENEMIES"); }
+        if self.enemies_full() { return None; }
         let def = match inline.filter(|d| d.is_object()).map(|d| std::rc::Rc::new(super::defs::normalize_enemy(key, d))).or_else(|| self.data.get_enemy(key)) { Some(d) => d, None => todo!("unknown enemy {}", key) };
         let ov = self.enemy_overrides.get(&def.key).or_else(|| self.enemy_overrides.get(key)).cloned();
         let def = if let Some(st) = ov.as_ref().and_then(|o| o.get("stats")).filter(|x| x.is_object()) {

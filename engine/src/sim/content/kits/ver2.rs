@@ -420,7 +420,30 @@ pub fn chnut(b: &mut Battle, u: UId) -> Kit {
     let ts = num(sbb.get("trait_scale"), 1.0);
     let direct = Rc::new(std::cell::Cell::new(false));
     let d1 = direct.clone();
-    let s1 = SkillSpec { kind: Some(super::charge_kind(rec.as_ref())), on_start: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
+    let s1 = if crate::realfix::on(crate::realfix::EPMEDIC) {
+        let target = Rc::new(std::cell::Cell::new(None));
+        let aim = target.clone();
+        SkillSpec {
+            kind: Some(super::charge_kind(rec.as_ref())),
+            cast: Some((28. / 30., 14. / 30.)),
+            on_start: Some(Rc::new(move |bt,c| {
+                aim.set(bt.chnut_patient(c.unit).map(|p| (p,bt.units[p].deploy_seq)));
+            })),
+            on_cast: Some(Rc::new(move |bt,c| {
+                let Some((p,seq)) = target.take() else { return };
+                let x = &bt.units[p];
+                if !x.alive || !x.deployed || x.deploy_seq != seq { return; }
+                let bonus = if x.ground { gscale } else { 1. };
+                d1.set(true);
+                let atk = bt.units[c.unit].s().atk;
+                bt.heal(c.unit,p,atk,HealOpts::default());
+                let ep = bt.units[c.unit].s().atk * ratio * ts * bonus;
+                bt.heal_element(p,ep,None);
+                d1.set(false);
+            })),
+            ..Default::default()
+        }
+    } else { SkillSpec { kind: Some(super::charge_kind(rec.as_ref())), on_start: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
         let unit = c.unit;
         let keys = bt.units[unit].range_keys.clone();
         let mut list: Vec<UId> = bt.ally_units.iter().copied().filter(|&a| { let x = &bt.units[a]; x.alive && x.deployed && !x.hidden && x.kind != Kind::Device && keys.contains(&(x.tile_r * COLS + x.tile_c)) }).collect();
@@ -438,7 +461,7 @@ pub fn chnut(b: &mut Battle, u: UId) -> Kit {
         // 「回复量提升至」 multiplies the trait's base ep_heal_ratio, then the ground-unit talent
         bt.heal_element(p, atk * ratio * ts * ground, None);
         d1.set(false);
-    })), ..Default::default() };
+    })), ..Default::default() } };
     let skill = super::select_spec(b, u, Some(s1), vec![]);
     let install = Rc::new(move |b: &mut Battle, unit: UId| {
         let d2 = direct.clone();
@@ -446,7 +469,8 @@ pub fn chnut(b: &mut Battle, u: UId) -> Kit {
             let t = match c.target { Some(t) => t, None => return };
             if c.source != Some(unit) || crate::jsv::truthy(c.extra.get("regen")) || d2.get() { return; }
             let applied = bt.units[unit].s().atk * ratio;
-            let ground = if bt.units[t].is_flying() { 1.0 } else { gscale };
+            let low = if crate::realfix::on(crate::realfix::EPMEDIC) { bt.units[t].ground } else { !bt.units[t].is_flying() };
+            let ground = if low { gscale } else { 1.0 };
             let extra = applied * ground - applied;
             if extra > 0.0 { bt.heal_element(t, extra, None); }
         }), 0.0, Owner::Unit(unit), false);

@@ -223,6 +223,10 @@ impl Battle {
         false
     }
     /// injuredAlliesInKeys(keys, healer, includeElement)
+    pub fn element_load(&self, a: UId) -> f64 {
+        // A bursting element remains full until the lock expires (resolve_burst).
+        self.units[a].elem.iter().copied().fold(0.0, f64::max)
+    }
     pub fn injured_allies_in_keys(&mut self, keys: &[i32], healer: UId, include_element: bool) -> Vec<UId> {
         let mut out = vec![];
         for i in 0..self.ally_units.len() {
@@ -239,8 +243,19 @@ impl Battle {
             if injured || elem { out.push(a); }
         }
         let mut keyed: Vec<(UId, f64, f64)> = out.iter().map(|&a| (a, self.units[a].hp_ratio(), self.units[a].deploy_seq as f64)).collect();
-        keyed.sort_by(|a, b| js_chain(&[a.1 - b.1, a.2 - b.2]));
+        if include_element && crate::realfix::on(crate::realfix::EPMEDIC) {
+            keyed.sort_by(|a,b| js_chain(&[a.1 - b.1, self.element_load(b.0) - self.element_load(a.0), a.2 - b.2]));
+        } else {
+            keyed.sort_by(|a, b| js_chain(&[a.1 - b.1, a.2 - b.2]));
+        }
         keyed.into_iter().map(|k| k.0).collect()
+    }
+
+    pub fn chnut_patient(&mut self, healer: UId) -> Option<UId> {
+        let keys = self.units[healer].range_keys.clone();
+        // The ordinary list is already ordered by HP ratio and deployment order.
+        self.injured_allies_in_keys(&keys, healer, true).into_iter()
+            .min_by(|&a,&b| self.element_load(b).total_cmp(&self.element_load(a)))
     }
     /// enemiesInRadius(x, y, r, centre)
     pub fn enemies_in_radius(&mut self, x: f64, y: f64, r: f64, centre: bool) -> Vec<UId> {
