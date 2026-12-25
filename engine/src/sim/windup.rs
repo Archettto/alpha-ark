@@ -82,6 +82,23 @@ struct Clips {
     rules: HashMap<String, Rule>,
 }
 
+// [web r123, §37.545] Clips of the attack on a blocked enemy, in 30 Hz spine frames.
+fn blocked_clip(id: &str, key: &str) -> Option<Clip> {
+    match (id, key) {
+        ("char_193_frostl", "base") => Some([35, 15]),
+        ("char_194_leto", "base") => Some([39, 14]),
+        ("char_140_whitew", "base" | "1") => Some([35, 14]),
+        _ => None,
+    }
+}
+
+#[test]
+fn combat_is_not_a_global_speedup() {
+    assert_eq!(blocked_clip("char_140_whitew", "1"), Some([35, 14]));
+    assert_eq!(blocked_clip("char_194_leto", "base"), Some([39, 14]));
+    assert_eq!(blocked_clip("char_194_leto", "1"), None);
+}
+
 fn clip(unit: &Unit) -> Option<(Clip, Rule)> {
     static TABLE: OnceLock<HashMap<String, Clips>> = OnceLock::new();
     let Def::Op(d) = &unit.def else { return None };
@@ -111,6 +128,10 @@ fn clip(unit: &Unit) -> Option<(Clip, Rule)> {
     // Explicit null means this skill has its own cadence. A fallback animation
     // does not prove that an unclassified skill shares the default selector.
     let event = (*row.frames.get(key)?)?;
+    // The decision belongs to the beginning of the swing, not to the hit tick.
+    let event = if crate::realfix::on(crate::realfix::BLOCKCLIP) && !unit.blocking.is_empty() {
+        blocked_clip(d.char_id.as_deref().unwrap_or(&d.id), key).unwrap_or(event)
+    } else { event };
     let rule = if !(active && key == "base") {
         row.rules.get(key).copied().unwrap_or_default()
     } else {
@@ -165,7 +186,7 @@ pub(super) struct Swing {
     at: u64,
     seq: u64,
     targets: Vec<UId>,
-    profile: Rc<Profile>,
+    pub(super) profile: Rc<Profile>,
     detach: bool,
     reselect: Reselect,
 }
@@ -240,7 +261,7 @@ pub(super) fn blocked(unit: &mut Unit, p: &Profile) -> bool {
         || unit.skill.as_ref().is_some_and(|s| s.cast.is_some())
 }
 
-fn selectable(b: &mut Battle, u: UId, p: &Profile, t: UId) -> bool {
+pub(super) fn selectable(b: &mut Battle, u: UId, p: &Profile, t: UId) -> bool {
     if !b.units[t].alive {
         return false;
     }

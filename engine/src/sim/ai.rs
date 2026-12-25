@@ -217,7 +217,7 @@ pub fn attack_countdown(cd: f64, dt: f64) -> f64 { let l = cd - dt; if l > 1e-9 
     let mut targets = acquire_targets(b, u, &prof);
     // a DEFAULT charged heal can replace this attack with an eligible ally even when no enemy exists (#406)
     if targets.is_empty() && b.skill_trigger_allies(u) && b.skill_on_about_to_attack(u) {
-        if b.units[u].skill.as_ref().map(|s| s.cast.is_some()).unwrap_or(false) { return; }
+        if b.units[u].skill.as_ref().is_some_and(|s| s.cast.is_some() || s.holds_attack(b.time)) { return; }
         prof = effective_profile(b, u);
         if prof.no_attack || !b.units[u].alive { return; }
         targets = acquire_targets(b, u, &prof);
@@ -227,7 +227,7 @@ pub fn attack_countdown(cd: f64, dt: f64) -> f64 { let l = cd - dt; if l > 1e-9 
     b.units[u].mem.insert("_hadTarget".into(), true.into());
     if b.units[u].skill.is_some() && b.skill_on_about_to_attack(u) {
         // a cast clip replaces this attack: the unit attacks when the clip has ended
-        if b.units[u].skill.as_ref().map(|s| s.cast.is_some()).unwrap_or(false) { return; }
+        if b.units[u].skill.as_ref().is_some_and(|s| s.cast.is_some() || s.holds_attack(b.time)) { return; }
         prof = effective_profile(b, u);
         if prof.no_attack || !b.units[u].alive { return; }
         targets = acquire_targets(b, u, &prof);

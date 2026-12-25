@@ -54,7 +54,8 @@ pub fn snhunt(b: &mut Battle, u: UId) -> Kit {
     let charges = crate::jsmath::max(1.0, d.skill.as_ref().map(|s| s.max_charges).filter(|x| x.is_finite()).unwrap_or(num(bb.get("ct"), 1.0)).floor());
     let shots = combo_count(&d.skill.as_ref().map(|s| s.description.clone()).unwrap_or_default(), 2.0);
     let extra = num(tb.get("extra_add"), 0.0);
-    let skill = SkillSpec {
+    let split = crate::realfix::on(crate::realfix::CASTCLIP);
+    let mut skill = SkillSpec {
         kind: Some(if charges > 1.0 { "charges" } else { "instant" }.into()),
         on_start: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
             let unit = c.unit;
@@ -67,7 +68,8 @@ pub fn snhunt(b: &mut Battle, u: UId) -> Kit {
                     let still = { let e = &b2.units[tg]; e.blocked_by.is_some() || !e.moving } || { let f = b2.units[tg].s().flags; f.has("stun") || f.has("noMove") };
                     let sc = if still { s2 } else { s1 };
                     let mut i = 0.0;
-                    while i < shots && b2.units[tg].alive {
+                    let count = if split { 1.0 } else { shots };
+                    while i < count && b2.units[tg].alive {
                         let atk = b2.units[unit].s().atk;
                         b2.deal_damage(Some(unit), tg, DmgOpts { amount: atk * sc, typ: "phys".into(), is_skill: true, tags: vec!["skill".into(), "snhunt".into()], ..Default::default() });
                         i += 1.0;
@@ -76,6 +78,15 @@ pub fn snhunt(b: &mut Battle, u: UId) -> Kit {
         })),
         ..Default::default()
     };
+    if split {
+        // 5 frame opener, 20 frame loop. Reselect separately at both impacts.
+        skill.cast = Some((25./30.,6./30.));
+        skill.on_cast = skill.on_start.take();
+        skill.on_start = Some(Rc::new(|bt,c| {
+            let t = first_target(bt,c.unit);
+            bt.units[c.unit].mem.insert("snTarget".into(), t.map(|x| Value::from(x as u64)).unwrap_or(Value::Null));
+        }));
+    }
     let (beast, cold) = (num(t0.get("atk_scale"), 1.0), num(t0.get("cold"), 3.0));
     let talent: crate::sim::content::InstallFn = Rc::new(move |bt: &mut Battle, unit: UId| { // 裂云一击
         bt.on("skillStart", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {

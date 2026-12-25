@@ -50,6 +50,65 @@ pub fn on_default_skill(chess: &Value) -> bool {
     match (d, sel) { (None, _) | (_, None) => true, (Some(d), Some(s)) => d.get("skillId") == s.get("skillId") }
 }
 
+fn spore_cast(duration: f64, scale: f64) -> SkillSpec {
+    use crate::sim::projectiles::{ProjHit, ProjSpec};
+    let target = Rc::new(Cell::new(None));
+    let aim = target.clone();
+    SkillSpec {
+        kind: Some("instant".into()), cast: Some((33. / 30., 21. / 30.)),
+        on_start: Some(Rc::new(move |b,c| {
+            aim.set(enemies_in_grid(b,c.unit,None,1,None,true,false).first().map(|&t| {
+                let v = &b.units[t];
+                (t,v.deploy_seq,v.x,v.y)
+            }));
+        })),
+        on_cast: Some(Rc::new(move |b,c| {
+            let Some((t,target_seq,x,y)) = target.take() else { return };
+            let u = c.unit;
+            let seq = b.units[u].deploy_seq;
+            let cached = b.units[u].s().atk;
+            let land: ProjHit = Rc::new(move |bt,_,x,y| {
+                let end = bt.time + duration;
+                let contacts = RefCell::new(std::collections::HashMap::<UId,(f64,u64,Vec<BuffRef>)>::new());
+                bt.every(bt.dt, Rc::new(move |battle,sc| {
+                    if battle.time + 1e-9 >= end { sc.borrow_mut().cancelled = true; return; }
+                    let tick = battle.tick_count;
+                    let dt = battle.dt;
+                    for e in crate::sim::content::lethania::foes_in_collider_radius(battle,x-0.03,y+0.02,0.9) {
+                        if !battle.units[e].alive { continue; }
+                        if let Some((next,seen,buffs)) = contacts.borrow_mut().get_mut(&e) {
+                            if *seen + 1 == tick {
+                                *seen = tick;
+                                for buff in buffs.iter() {
+                                    let mut state = buff.borrow_mut();
+                                    state.time_left = state.time_left.max(2. * dt);
+                                }
+                            }
+                            if battle.time + 1e-9 < *next { continue; }
+                        }
+                        let mut buffs = vec![];
+                        for key in ["sluggish","silence"] {
+                            if battle.apply_status(e,key,StatusOpts {duration:Some(2.*dt),source:Some(u),resist_applied:true,..Default::default()}) {
+                                if let Some(buff) = battle.units[e].find_buff(key) { buffs.push(buff); }
+                            }
+                        }
+                        contacts.borrow_mut().insert(e,(battle.time+1.,tick,buffs));
+                        let atk = if up(battle,u) && battle.units[u].deploy_seq == seq { battle.units[u].s().atk } else { cached };
+                        battle.deal_damage(Some(u), e, DmgOpts { amount:atk*scale,typ:"arts".into(),is_skill:true,
+                            can_dodge:Some(false),tags:vec!["dot".into(),"zone".into()],..Default::default() });
+                    }
+                }),Owner::None,false);
+            });
+            if b.units[t].alive && !b.units[t].hidden && b.units[t].deploy_seq == target_seq {
+                b.add_projectile(ProjSpec { from:u,from_xy:None,target:t,speed:10.,source:Some(u),hit_dead:true,visual:"bomb",on_hit:land });
+            } else {
+                b.add_point_projectile(u,(x,y),10.,Some(u),"bomb",land);
+            }
+        })),
+        ..Default::default()
+    }
+}
+
 /// 1_13 波登可: 孢子扩散 spore cloud (alt S1 花香疗法 heal), 园丁 aura on 【辅助】, module SP/s with an enemy in range
 pub fn podego(b: &mut Battle, u: UId) -> Kit {
     const SPORE_RADIUS: f64 = 0.9;
@@ -62,7 +121,7 @@ pub fn podego(b: &mut Battle, u: UId) -> Kit {
     let scale = num(bb.get("atk_scale"), 0.0);
     let s1 = SkillSpec { kind: Some("duration".into()), heal: Some(true), mods: Some(vec![("atkPct".into(), num(rec_bb(skill_rec(&chess, S1).as_ref()).get("atk"), 0.0))]),
         attack: Some(ProfileOv { dmg_type: Some("heal".into()), heal: Some(Some(crate::sim::professions::Heal { mode: "single".into(), ..Default::default() })), ..Default::default() }), ..Default::default() };
-    let sk = SkillSpec {
+    let sk = if crate::realfix::on(crate::realfix::SPORE) { spore_cast(dur_s, scale) } else { SkillSpec {
         kind: Some("instant".into()),
         on_start: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
             let unit = c.unit;
@@ -80,7 +139,7 @@ pub fn podego(b: &mut Battle, u: UId) -> Kit {
             }));
         })),
         ..Default::default()
-    };
+    } };
     let skill = select_spec(b, u, Some(sk), vec![(S1, s1)]);
     let v = num(t.get("atk"), 0.0);
     Kit {

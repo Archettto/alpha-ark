@@ -26,14 +26,13 @@ pub struct SkillSpec {
     pub mods: Option<Mods>, pub flags: Option<Flags>, pub targeting: Option<Targeting>, pub attack: Option<ProfileOv>, pub heal: Option<bool>,
     pub ally_targets: Option<bool>, pub activate_on_deploy: bool,
     pub on_start: Option<SkillFn>, pub on_end: Option<SkillFn>, pub on_hit: Option<SkillFn>, pub on_attack: Option<SkillFn>, pub on_tick: Option<SkillFn>,
-    /// upstream dev's SkillSpec `cast` { time, hit } (r111 9c69c82b, DESIGN §37.511; only SH_DEV_FIXES=mephis's 莫菲丝 S1 sets
-    /// it): an instant / charge skill with no attack of its own becomes a cast clip — on for `time` s (no attack, no other
-    /// cast, no SP of any kind), `on_cast` at `hit` s, lost when the unit cannot act then. None = 0.4.1's moment.
+    /// Standalone action (length, first impact), in seconds. An interrupted
+    /// impact is lost, without cancelling any later markers of the same cast.
     pub cast: Option<(f64, f64)>, pub on_cast: Option<SkillFn>,
 }
 /// a running cast clip (SkillRuntime.cast): battle times of the hit and of the end, and whether the hit was made
 #[derive(Clone, Copy, PartialEq)]
-pub struct CastClip { pub hit_at: f64, pub until: f64, pub hit: bool }
+pub struct CastClip { pub hit_at: f64, pub until: f64, pub hit: bool, pub follow_up: Option<f64> }
 
 /// a content trigger range entry (an addTriggerRange fn's list items): an ally unit (its current range while it is on the
 /// field), absolute tile keys (any targetable enemy, flyers included), or tile keys with the enemy profile the effect
@@ -56,6 +55,80 @@ fn intro_frames(id: &str) -> u32 {
     }
 }
 
+// [web r126, §37.550] Opening clips with no internal hit event, checked across the facings of the models. The frames equal the web's but for ten
+// skills the web starts at once: pianst_2, robrta_2, alga_2, dusk_2, brigid_2, christ_2, whitw2_2, phatm2_3, oxi_3, cetsyr_2.
+// Keep impact-bearing intros and dedicated channels on their own kit timelines.
+fn measured_lead(id: &str) -> u32 {
+    match id {
+        "skchr_vigil_3" => 1,
+        "skchr_kichi_2" => 3,
+        "skchr_swllow_2" | "skchr_mitm_2" | "skchr_pianst_2" | "skchr_udflow_2"
+        | "skchr_robrta_2" | "skchr_alga_2" | "skchr_veen_3" | "skchr_f12yin_3"
+        | "skchr_logos_3" | "skchr_dusk_2" | "skchr_mlyss_3" => 5,
+        "skchr_brigid_2" | "skchr_ebnhlz_1" => 6,
+        "skchr_christ_2" | "skchr_halo2_3" | "skchr_monstr_2" | "skchr_whitw2_2"
+        | "skchr_haruka_2" | "skchr_mcnist_3" | "skchr_lemuen_3" => 8,
+        "skchr_varkis_2" | "skchr_harold_2" | "skchr_rosesa_2" | "skchr_highmo_2"
+        | "skchr_lumen_3" | "skchr_mlynar_3" | "skchr_jesca2_3" | "skchr_pepe_3"
+        | "skchr_sbell2_3" | "skchr_etlchi_3" | "skchr_phatm2_3" | "skchr_mantra_3" => 10,
+        "skchr_agoat2_3" | "skchr_siege2_3" | "skchr_blaze2_3" => 12,
+        "skchr_cathy_2" => 13,
+        "skchr_caledo_2" | "skchr_closur_3" => 15,
+        "skchr_cammou_2" => 17,
+        "skchr_surtr_3" | "skchr_oxi_3" => 18,
+        "skchr_quercu_2" => 20,
+        "skchr_cetsyr_2" => 30,
+        _ => 0,
+    }
+}
+
+// [web r124, §37.548] (full length, impact) in source frames, all equal to the web's. Only standalone callbacks: never
+// replay an attack replacement here, which would apply its damage twice.
+fn standalone_cast(id: &str) -> Option<(u32,u32)> {
+    Some(match id {
+        "skchr_liesel_2" => (45,8),
+        "skchr_greyy2_2" => (38,24),
+        "skchr_tinman_2" => (45,17),
+        "skchr_turdus_2" => (45,18),
+        "skchr_hbound_2" => (40,13),
+        "skchr_weedy_3" => (35,10),
+        "skchr_gnosis_2" => (35,13),
+        "skchr_cqbw_2" => (84,8),
+        "skchr_svash2_2" => (42,12),
+        "skchr_thorn2_2" => (45,17),
+        _ => return None,
+    })
+}
+
+// Follow-animation skills ignore attack speed. Interval-bound casts either
+// truncate or squeeze the entire action to fit before the next attack (the web's r129 squeezes all of them).
+fn fit_cast(id: &str, time: f64, hit: f64, iv: f64) -> (f64,f64) {
+    if !(iv > 0. && iv < time) { return (time,hit); }
+    match id {
+        "skchr_tinman_2" | "skchr_hbound_2" | "skchr_svash2_2" | "skchr_thorn2_2" => (iv,hit.min(iv)),
+        "skchr_gnosis_2" | "skchr_snhunt_2" => (iv,((hit*30.).round()*iv/time+1e-6).floor()/30.),
+        _ => (time,hit),
+    }
+}
+
+fn snap_to_step(seconds: f64, dt: f64) -> f64 {
+    ((seconds * dt.recip().round()) - 1e-9).ceil().max(0.) * dt
+}
+
+#[test]
+fn cast_markers_use_the_battle_clock() {
+    let dt = 0.033333_f64;
+    assert_eq!(snap_to_step(14./30.,dt),14.*dt);
+    assert_eq!(snap_to_step(28./30.,dt),28.*dt);
+    assert_eq!(fit_cast("skchr_tinman_2",1.5,0.5,0.4),(0.4,0.4));
+    assert_eq!(fit_cast("skchr_gnosis_2",1.,0.4,0.5),(0.5,0.2));
+    assert_eq!(fit_cast("skchr_liesel_2",1.5,0.4,0.5),(1.5,0.4));
+    assert_eq!(standalone_cast("skchr_turdus_2"),Some((45,18)));
+    assert_eq!(standalone_cast("skchr_halo_1"),None);
+    assert_eq!(measured_lead("skchr_cammou_2"),17);
+    assert_eq!(measured_lead("skchr_podego_2"),0);
+}
+
 pub struct SkillRuntime {
     pub def: Option<SkillDef>, pub spec: Option<Rc<SkillSpec>>, pub bb: Bb, pub id: String, pub kind: String, pub duration: f64, pub ammo: f64,
     pub base_sp_cost: f64, pub init_sp: f64, pub max_charges: f64, pub sp_type: String, pub rule: String, pub trigger_grid: Option<Grid>,
@@ -70,6 +143,7 @@ pub struct SkillRuntime {
     pub activate_guard: Option<Rc<dyn Fn(&mut Battle, UId) -> bool>>,
     /// A running instant cast or the introduction to a timed skill.
     intro_reason: Option<String>,
+    attack_hold_until: f64,
     pub cast: Option<CastClip>,
 }
 impl SkillRuntime {
@@ -97,15 +171,26 @@ impl SkillRuntime {
         let manual = dd.as_ref().map(|d| d.skill_type.to_uppercase()).unwrap_or_else(|| "MANUAL".into()) == "MANUAL";
         if kind == "passive" { base = 0.0; }
         let id = s.id.clone().or(dd.as_ref().map(|d| d.id.clone())).unwrap_or_else(|| "skill".into());
+        let mut spec = spec;
+        if crate::realfix::on(crate::realfix::CASTCLIP) && matches!(kind.as_str(),"instant"|"charges")
+            && s.cast.is_none() && s.attack.is_none() && s.on_start.is_some() && s.on_cast.is_none() {
+            if let Some((duration,hit)) = standalone_cast(&id) {
+                let mut clip = (*s).clone();
+                clip.cast = Some((duration as f64 / 30.,hit as f64 / 30.));
+                clip.on_cast = clip.on_start.take();
+                spec = Some(Rc::new(clip));
+            }
+        }
         SkillRuntime {
             def, no_skill: spec.is_none(), spec, bb, id, kind, duration, ammo: crate::jsmath::max(0.0, s.ammo.floor()), base_sp_cost: base, init_sp, max_charges,
             sp_type, rule, trigger_grid: grid, trigger_allies: allies, trigger_enemies: s.trigger_enemies,
             trigger_hp_at_most: s.trigger_hp_at_most.filter(|x| *x > 0.0).unwrap_or(1.0), heal_skill, manual, op_ready_at: f64::NEG_INFINITY,
             next_cast_at: f64::NEG_INFINITY, sp_cost_mul: 1.0, sp: 0.0, charges: 0.0, active: false, time_left: 0.0, ammo_left: 0.0, ammo_max: 0.0,
             pending: false, activations: 0, last_start: f64::NEG_INFINITY, buff_key: format!("skill:{}", b.units[u].id), trig_keys: None,
-            trigger_ranges: vec![], trigger_range_seq: 0, before_attack: false, activate_guard: None, cast: None, intro_reason: None,
+            trigger_ranges: vec![], trigger_range_seq: 0, before_attack: false, activate_guard: None, cast: None, intro_reason: None, attack_hold_until: f64::NEG_INFINITY,
         }
     }
+    pub(super) fn holds_attack(&self, time: f64) -> bool { self.attack_hold_until > time + 1e-9 }
     pub(super) fn in_intro(&self) -> bool { self.intro_reason.is_some() }
     pub fn is_timed(&self) -> bool { self.kind == "duration" || self.kind == "ammo" || self.kind == "toggle" }
     pub fn ready(&self) -> bool { !self.no_skill && self.kind != "passive" && self.charges >= 1.0 }
@@ -146,7 +231,7 @@ impl Battle {
     }
     /// reset(carry)
     pub fn skill_reset(&mut self, u: UId, carry: Option<serde_json::Value>) {
-        { let s = sk(self, u); s.active = false; s.pending = false; s.cast = None; s.intro_reason = None; s.time_left = 0.0; s.ammo_left = 0.0; s.ammo_max = 0.0; s.charges = 0.0; s.sp = 0.0;
+        { let s = sk(self, u); s.active = false; s.pending = false; s.cast = None; s.intro_reason = None; s.attack_hold_until = f64::NEG_INFINITY; s.time_left = 0.0; s.ammo_left = 0.0; s.ammo_max = 0.0; s.charges = 0.0; s.sp = 0.0;
           s.trig_keys = None; s.op_ready_at = f64::NEG_INFINITY; s.next_cast_at = f64::NEG_INFINITY; if s.no_skill { return; } }
         if sk(self, u).kind == "passive" { self.skill_start_passive(u); return; }
         sk(self, u).sp = 0.0;
@@ -216,6 +301,7 @@ impl Battle {
         if sk(self, u).no_skill { return; }
         let cost = self.skill_sp_cost(u);
         if sk(self, u).kind != "passive" && sk(self, u).sp > cost { self.skill_normalize(u); }
+        let casting = sk(self,u).cast.is_some();
         if let Some(clip) = sk(self, u).cast {
             if sk(self, u).in_intro() {
                 if self.time + 1e-9 < clip.until { return; }
@@ -243,7 +329,7 @@ impl Battle {
             if f.is_some() { self.skill_call(u, f, SkillCtx { dt, ..Default::default() }); }
         }
         let timed_active = { let s = sk(self, u); (s.active && s.is_timed()) || s.cast.is_some() };
-        if sk(self, u).sp_type == "time" && !timed_active && !self.units[u].s().flags.has("noSp") && self.units[u].alive && self.units[u].deployed && !self.units[u].hidden {
+        if !(casting && crate::realfix::on(crate::realfix::CASTCLIP)) && sk(self, u).sp_type == "time" && !timed_active && !self.units[u].s().flags.has("noSp") && self.units[u].alive && self.units[u].deployed && !self.units[u].hidden {
             let rate = self.units[u].s().sp_recovery;
             if rate > 0.0 { self.skill_gain_sp(u, rate * dt, "time", false, false); }
         }
@@ -408,6 +494,8 @@ impl Battle {
         if let Some(g) = sk(self, u).activate_guard.clone() { if !g(self, u) { return false; } }
         { let s = sk(self, u); if s.no_skill || s.kind == "passive" { return false; } if !free && !s.ready() { return false; } if (s.active && s.is_timed()) || s.cast.is_some() { return false; } }
         if !self.units[u].alive || !self.units[u].deployed { return false; }
+        if crate::realfix::on(crate::realfix::EPMEDIC) && sk(self,u).id == "skchr_chnut_1" && self.chnut_patient(u).is_none() { return false; }
+        if crate::realfix::on(crate::realfix::SPORE) && sk(self,u).id == "skchr_podego_2" && !self.skill_default_condition(u,None) { return false; }
         if !free { if let Some(l) = self.ext.get("layercap:log").cloned() { let c = self.skill_sp_cost(u); crate::layercap::note_cost(&l, u, c); } }
         let t = self.time;
         { let s = sk(self, u);
@@ -423,7 +511,7 @@ impl Battle {
                 let until = t + steps * self.dt;
                 let s = sk(self, u);
                 s.intro_reason = Some(reason.into());
-                s.cast = Some(CastClip { hit_at: t, until, hit: true });
+                s.cast = Some(CastClip { hit_at: t, until, hit: true, follow_up: None });
                 return true;
             }
         }
@@ -440,6 +528,16 @@ impl Battle {
             s.ammo_left = if s.kind == "ammo" { crate::jsmath::max(1.0, s.ammo) } else { 0.0 };
             s.ammo_max = s.ammo_left;
             self.skill_apply_mods(u);
+            // The mode and its buffs are live during an opening without a hit
+            // event. Only the next attack waits. Never shorten a prior cooldown.
+            if crate::realfix::on(crate::realfix::SKILLLEAD) {
+                let lead = measured_lead(&sk(self,u).id);
+                let wait = snap_to_step(lead as f64 / 30., self.dt);
+                if wait > self.units[u].atk_cd && lead > 0 {
+                    self.units[u].atk_cd = wait;
+                    sk(self,u).attack_hold_until = t + wait;
+                }
+            }
         } else {
             let spec = sk(self, u).spec();
             if spec.cast.is_some() && spec.attack.is_none() { super::windup::enter_cast(&mut self.units[u]); }
@@ -447,7 +545,21 @@ impl Battle {
             s.active = true; s.pending = spec.attack.is_some();
             if spec.mods.is_some() || spec.flags.is_some() || spec.targeting.is_some() { self.skill_apply_mods(u); }
             // a cast clip (SkillSpec `cast`): the skill stays on until the clip ends, its effect at the hit (skill_cast_tick)
-            if let Some((time, hit)) = spec.cast { let s = sk(self, u); if !s.pending { s.cast = Some(CastClip { hit_at: t + crate::jsmath::max(0.0, hit), until: t + crate::jsmath::max(0.0, time), hit: false }); } }
+            if let Some((time, hit)) = spec.cast {
+                let dt = self.dt;
+                let iv = self.units[u].s().interval;
+                let s = sk(self, u);
+                if !s.pending {
+                    let follow_up = (s.id == "skchr_snhunt_2").then(|| {
+                        let (_,marker) = fit_cast(&s.id,time,11./30.,iv);
+                        t + snap_to_step(marker,dt)
+                    });
+                    let (time,hit) = fit_cast(&s.id,time,hit,iv);
+                    let measured = standalone_cast(&s.id).is_some() || matches!(s.id.as_str(), "skchr_chnut_1" | "skchr_podego_2" | "skchr_snhunt_2");
+                    let delay = |v: f64| if measured { snap_to_step(v,dt) } else { v.max(0.) };
+                    s.cast = Some(CastClip { hit_at:t+delay(hit), until:t+delay(time), hit:false, follow_up });
+                }
+            }
         }
         let f = sk(self, u).spec().on_start.clone();
         self.skill_call(u, f, SkillCtx { reason: reason.into(), ..Default::default() });
@@ -489,9 +601,17 @@ impl Battle {
     fn skill_cast_tick(&mut self, u: UId) {
         let c = match sk(self, u).cast { Some(c) => c, None => return };
         let now = self.time;
-        if !c.hit && now + 1e-9 >= c.hit_at {
-            if let Some(x) = sk(self, u).cast.as_mut() { x.hit = true; }
-            if self.units[u].alive && self.units[u].can_act() { let f = sk(self, u).spec().on_cast.clone(); self.skill_call(u, f, SkillCtx::default()); }
+        let generation = sk(self,u).activations;
+        for (i,at) in [(!c.hit).then_some(c.hit_at), c.follow_up].into_iter().enumerate() {
+            if !at.is_some_and(|v| now + 1e-9 >= v) { continue; }
+            if let Some(x) = sk(self,u).cast.as_mut() {
+                if i == 0 { x.hit = true; } else { x.follow_up = None; }
+            }
+            if self.units[u].alive && self.units[u].can_act() {
+                let f = sk(self,u).spec().on_cast.clone();
+                self.skill_call(u,f,SkillCtx::default());
+            }
+            if sk(self,u).cast.is_none() || sk(self,u).activations != generation { return; }
         }
         let same = sk(self, u).cast.map(|x| x.hit_at == c.hit_at && x.until == c.until).unwrap_or(false);
         if same && self.time + 1e-9 >= c.until { sk(self, u).cast = None; self.skill_end(u, "instant"); }
@@ -500,7 +620,12 @@ impl Battle {
     pub fn skill_end(&mut self, u: UId, reason: &str) {
         if sk(self, u).intro_reason.take().is_some() { sk(self, u).cast = None; return; }
         { let s = sk(self, u); if !s.active || (s.kind == "passive" && reason != "death") { return; } }
-        if sk(self, u).is_timed() { super::windup::leave_mode(&mut self.units[u]); }
+        if sk(self, u).is_timed() {
+            let remaining = sk(self,u).attack_hold_until - self.time;
+            if remaining > 0. && self.units[u].atk_cd <= remaining + self.dt + 1e-9 { self.units[u].atk_cd = 0.; }
+            sk(self,u).attack_hold_until = f64::NEG_INFINITY;
+            super::windup::leave_mode(&mut self.units[u]);
+        }
         { let s = sk(self, u); s.active = false; s.pending = false; s.cast = None; s.time_left = 0.0; s.ammo_left = 0.0; s.ammo_max = 0.0; }
         let n = sk(self, u).activations;
         let f = sk(self, u).spec().on_end.clone();

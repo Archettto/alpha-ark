@@ -2,6 +2,7 @@
 //! shared helpers (kits/shared/tier1.js, version.js). selectSkillSpec picks `skills[selected skill id]`.
 pub mod varkis;
 pub mod cammou;
+mod released;
 pub mod swllow;
 pub mod frncat;
 pub mod jaksel;

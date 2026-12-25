@@ -41,6 +41,95 @@ fn device_tile(b: &Battle, unit: UId) -> Option<(i32, i32)> {
     None
 }
 
+// A machine owns its remaining shields. Moving a beneficiary or swapping a
+// defeated unit cannot reset the count. Each new device deployment resets it.
+#[derive(Default)]
+struct Styler {
+    left: f64,
+    held: Option<(UId,BuffRef)>,
+    defended: Option<UId>,
+}
+impl Styler {
+    fn sync(&mut self, b: &mut Battle, dev: UId, def_pct: f64) {
+        let x = &b.units[dev];
+        let (r,c) = offset_tile(x.tile_r,x.tile_c,0,1,x.dir);
+        let occupant = if up(b,dev) && b.grid.blockable(r,c) {
+            unit_at(b,r,c).filter(|&a| {
+                let t = &b.units[a];
+                t.side == Side::Ally && t.deployed && !t.hidden && matches!(t.kind,Kind::Op | Kind::Token)
+            })
+        } else { None };
+        if let Some(a) = self.defended {
+            if Some(a) != occupant {
+                if let Some(buff) = b.units[a].find_buff("robrta:def") {
+                    if buff.borrow().source == Some(dev) { b.remove_buff(a,&buff); }
+                }
+                self.defended = None;
+            }
+        }
+        if let Some((a,shield)) = self.held.take() {
+            self.left = self.left.min(shield.borrow().shield_hits);
+            if self.left > 0. && Some(a) == occupant && b.units[a].buffs.iter().any(|bf| Rc::ptr_eq(bf,&shield)) {
+                self.held = Some((a,shield));
+            } else { b.remove_buff(a,&shield); }
+        }
+        let Some(a) = occupant else { return };
+        if def_pct > 0. && b.units[a].find_buff("robrta:def").is_none() {
+            let mut bs = BuffSpec::new("robrta:def");
+            bs.source = Some(dev);
+            bs.mods = Some(mods(&[("defPct",def_pct)]));
+            b.add_buff(a,bs);
+            self.defended = Some(a);
+        }
+        if self.left > 0. && self.held.is_none() {
+            let mut bs = BuffSpec::new("robrta:shield");
+            bs.refresh = Some(Refresh::Independent);
+            bs.source = Some(dev);
+            bs.visible = true;
+            bs.shield_hits = self.left;
+            bs.injury_priority = 1000.;
+            if let Some(shield) = b.add_buff(a,bs) { self.held = Some((a,shield)); }
+        }
+    }
+}
+
+fn board_machine() -> Kit {
+    Kit {
+        trait_: Some(ProfileOv { no_attack:Some(true), no_heal:Some(true), ..Default::default() }),
+        install: Some(Rc::new(|b,dev| {
+            let value = |key:&str| b.units[dev].def.op().talents.iter()
+                .find_map(|t| t.bb.get(key).and_then(|v| v.as_f64())).unwrap_or(0.);
+            let (def_pct,duration) = (value("def"),value("duration"));
+            let mut bs = BuffSpec::new("robrta:machine");
+            bs.persist = true;
+            bs.allow_dead = true;
+            bs.flags = Some(Flags::of(&["invulnerable","noHeal","untargetable"]));
+            b.add_buff(dev,bs);
+            let state = Rc::new(std::cell::RefCell::new(Styler::default()));
+            let start = state.clone();
+            b.on("deploy",Rc::new(move |bt,c| {
+                if c.unit == Some(dev) {
+                    start.borrow_mut().left = 2.;
+                    let seq = bt.units[dev].deploy_seq;
+                    if duration > 0. {
+                        bt.after(duration,Rc::new(move |bt,_| {
+                            if up(bt,dev) && bt.units[dev].deploy_seq == seq {
+                                bt.retreat(dev,"expired",false,false);
+                            }
+                        }),Owner::Unit(dev),false);
+                    }
+                }
+                start.borrow_mut().sync(bt,dev,def_pct);
+            }),0.,Owner::Unit(dev),false);
+            for hook in ["tick","death"] {
+                let s = state.clone();
+                b.on(hook,Rc::new(move |bt,_| s.borrow_mut().sync(bt,dev,def_pct)),0.,Owner::Unit(dev),false);
+            }
+        })),
+        ..Default::default()
+    }
+}
+
 /// machineKit(owner): no attack; on its deployment, DEF + shield layers on the melee operator in front of it
 fn machine_kit(owner: UId) -> Kit {
     Kit {
@@ -77,7 +166,7 @@ fn machine_kit(owner: UId) -> Kit {
 
 /// placeDevice(battle, unit)
 fn place_device(b: &mut Battle, unit: UId, st: &DevState) -> Option<UId> {
-    if crate::jsv::truthy(b.units[unit].mem.get("robrtaBoard")) { return None; }
+    if crate::realfix::on(crate::realfix::STYLER) || crate::jsv::truthy(b.units[unit].mem.get("robrtaBoard")) { return None; }
     let (stock, cap) = st.stock.get();
     let field = b.units[unit].mem.get("robrtaField").and_then(|x| x.as_f64()).filter(|x| *x != 0.0).unwrap_or(1.0);
     if stock <= 0.0 || devices_up(b, st).len() as f64 >= field { return None; }
@@ -118,14 +207,14 @@ pub fn robrta(b: &mut Battle, u: UId) -> Kit {
             let lim = td.as_ref().and_then(|d| d.v.get("stats").and_then(|s| s.get("deployLimit")).filter(|x| !x.is_null()).or(d.v.get("deployLimit")).cloned());
             let field = crate::jsmath::max(1.0, num(lim.as_ref(), 3.0).floor());
             bt.units[unit].mem.insert("robrtaField".into(), serde_json::json!(field));
-            if crate::realfix::on(crate::realfix::ROBRTAPIECE) {
+            if crate::realfix::on(crate::realfix::ROBRTAPIECE) || crate::realfix::on(crate::realfix::STYLER) {
                 for i in 0..bt.ally_units.len() {
                     let t = bt.ally_units[i];
                     let x = &bt.units[t];
                     if x.kind != Kind::Token || x.def_id != TOKEN || x.owner_unit != Some(unit)
                         || x.uid.is_none() || x.alive || x.deployed || crate::jsv::truthy(x.mem.get("isClone")) { continue; }
                     if x.kit.is_some() { bt.off_owner(&Owner::Unit(t)); }
-                    bt.setup_unit_with(t, Some(machine_kit(unit)));
+                    bt.setup_unit_with(t, Some(if crate::realfix::on(crate::realfix::STYLER) { board_machine() } else { machine_kit(unit) }));
                     device_return(bt, t, unit, st.clone(), Rc::new(|_, _| {}));
                     st.devices.borrow_mut().push(t);
                 }
@@ -134,6 +223,7 @@ pub fn robrta(b: &mut Battle, u: UId) -> Kit {
             if board_count > 0 { bt.units[unit].mem.insert("robrtaBoard".into(), true.into()); }
             { let st = st.clone(); bt.on("deploy", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
                 if c.unit != Some(unit) { return; }
+                if crate::realfix::on(crate::realfix::STYLER) { st.stock.set((stock_cap,stock_cap)); return; }
                 if devices_up(b2, &st).is_empty() {
                     let used = if c.initial { board_count as f64 } else { 0. };
                     st.stock.set(((stock_cap - used).max(0.), stock_cap));

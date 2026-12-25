@@ -1,4 +1,4 @@
-// shared by tests/coop_item_pool_{on,off}.rs: the equipment stock scenes of tests/data/coop_ref.json (tools/coop_ref.mjs, played in the
+// shared by tests/coop_item_pool_{on,off}.rs: the equipment stock scenes of tests/data/coop_ref*.json (tools/coop_ref.mjs, played in the
 // remake) replayed step by step on crate::coop, each recorded state handed to `check`. None when the data is missing.
 #![allow(dead_code)]
 use serde_json::{json, Value};
@@ -12,7 +12,9 @@ pub fn load() -> Option<Scenes> {
     let dir = stronghold_rs::data::version_dir();
     if !std::path::Path::new(&dir).exists() { eprintln!("skip: no data at {}", dir); return None; }
     let d: &'static Data = Box::leak(Box::new(Data::load(&dir, "mode_multi_abyss")));
-    let r: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/coop_ref.json")).unwrap()).unwrap();
+    let file = if stronghold_rs::realfix::on(stronghold_rs::realfix::POOL128) { "coop_ref_pool127.json" } else { "coop_ref.json" };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(file);
+    let r: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let ids = r["stock"]["ids"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
     Some(Scenes { d, ids, scenes: r["stock"]["scenes"].as_array().unwrap().clone() })
 }

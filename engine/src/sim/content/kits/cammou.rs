@@ -37,6 +37,16 @@ pub fn kit(b: &mut Battle, u: UId) -> Kit {
         if id == S1 { return SkillSpec { id: Some(id.into()), kind: Some("duration".into()), duration: pos_dur(rec.as_ref()), mods: Some(vec![("atkPct".into(), num(sbb.get("atk"), 0.0))]), ..Default::default() }; }
         if id == S2 {
             let g = grid_of(rec.as_ref());
+            if crate::realfix::on(crate::realfix::DRONELOCK) {
+                let mut skill = SkillSpec {
+                    id: Some(id.into()), kind: Some("duration".into()), duration: pos_dur(rec.as_ref()),
+                    mods: Some(vec![("atkPct".into(), num(sbb.get("atk"), 0.0))]),
+                    targeting: g.map(|g| Targeting { range_grid: Some(g), ..Default::default() }),
+                    ..Default::default()
+                };
+                super::released::attach(&mut skill, 1, DRONE, "stun", prob, stun);
+                return skill;
+            }
             let rel: Rc<RefCell<Option<Rel>>> = Rc::new(RefCell::new(None));
             let (r1, r2, r3) = (rel.clone(), rel.clone(), rel);
             return SkillSpec {

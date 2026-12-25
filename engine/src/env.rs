@@ -203,7 +203,14 @@ impl<'d> Game<'d> {
         self.ready = false;
         let owners: Vec<u32> = self.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.uid).collect();
         for u in owners { self.grant_tokens_for(u); }
+        let unfrozen = !self.shop.frozen;
         self.roll_shop(true);
+        if crate::realfix::on(crate::realfix::MIRAROLL) && unfrozen {
+            // The automatic shop change is not a paid refresh or a refresh-count event.
+            if let Some(b) = self.d.bid("miraShip") {
+                if self.bond_active(b) { self.mira_free_roll(b); }
+            }
+        }
         self.shop.frozen = false;
         for s in self.shop.slots.iter_mut().flatten() { s.frozen = false; }
         self.recompute();
@@ -1294,4 +1301,27 @@ fn dyn_ban_cfg() -> &'static Option<(f64, Vec<(String, f64)>)> {
         w.sort_by(|a, b| a.0.cmp(&b.0));
         Some((p, w))
     })
+}
+
+#[cfg(all(test,not(feature="audit-switches")))]
+#[test]
+fn automatic_shop_roll_does_not_count_as_a_manual_refresh() {
+    use crate::game::BondState;
+    let dir = crate::data::version_dir();
+    if !std::path::Path::new(&dir).exists() { return; }
+    let d = Data::load(&dir,"mode_single_20");
+    let bond = d.bid("miraShip").unwrap();
+    for (frozen,active,stored,want) in [(false,true,0,1),(true,true,0,0),(false,false,0,0),(false,true,1,1)] {
+        let mut g = Game::new(&d,44);
+        g.round = 2;
+        g.shop.frozen = frozen;
+        g.shop.free_refreshes = stored;
+        // Saturate the chance to make the test independent of the PRNG seed.
+        g.layers.push((bond,999.));
+        g.bonds[bond as usize] = Some(BondState {count:2.,tier:1,active,layers:999.,harmony:0.});
+        g.ps_start_round(2);
+        assert_eq!(g.shop.free_refreshes,want);
+        assert_eq!(g.rc.refreshes,0);
+        assert!(!g.shop.frozen);
+    }
 }
