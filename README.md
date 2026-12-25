@@ -94,6 +94,23 @@ English summary: [below](#english).
 - **抵抗**：只缩短客户端标记为可抵抗的状态。停顿、沉默、缴械和沉睡不再被缩短，瞌睡改为会被缩短。例如矩兽 80% 的抵抗原来把 0.8 秒的停顿缩成 0.16 秒。
 - 重放这批实机首领战，首领战里永久叠层的误差平均每场从 11.1 层降到 6.2 层（移动速度按实机，即 `solomove`）。按 3 个种子多数表决的胜负判断，对上的场次从 197/201 变成 196/201。
 
+**跟进网页复刻版的改动**（这一版新增，`SH_REAL_FIXES` 第 41–50 项；来源都是上游 dev 分支的 r120–r128，§ 是上游 `docs/history/0.4.0.md` 的章节。代码里用 `[web rNNN]` 标出）
+
+| 名称 | 改动 | 网页版来源 | 和网页版的差别 |
+|---|---|---|---|
+| `miraroll` | 【奇迹】：回合开始自动换货时也判定一次「下次刷新免费」。商店冻结或还有免费刷新时不判定，不算主动刷新 | r128，PR #1121，§37.554 | 无 |
+| `pool128` | 牌库份数：缪尔赛思 5 → 4（联合模拟 8）；定期存折、投机骰子、人事部记录、驱逐者瓦斯、不退者力场 7 → 5；不退者之盾、天马之盔 7 → 6；天马之枪、动能加速器、汲取者之心 3 → 5 | r127，§37.551 | 无 |
+| `dronelock` | 卡达、耶拉 2 技能：浮游单元随本体的攻击派出，目标离场或不能选中时收回，等下一次攻击再派出；每个单元各自累计倍率 | r121，PR #1115，§37.539 | 耶拉的 15 帧起手没有加 |
+| `epmedic` | 褐果 1 技能是 28 帧的施放动作，第 14 帧治疗元素损伤最重的人，没有伤员不释放；行医的普通治疗在生命比例相同时先治元素损伤最重的人 | r121，PR #1114、#1116，§37.537–§37.538 | 无 |
+| `spore` | 波登可 2 技能：第 21 帧投出，落地后敌人一接触就受伤，之后每秒一次 | r120，PR #1113，§37.535 | 无 |
+| `styler` | 罗比菈塔的造型仪只有手摆的才有，25 秒后退场，再过 15 秒花费用和 1 个持有数回场；2 层护盾记在装置上 | r120，PR #1102，§37.536 | 无 |
+| `blockclip` | 拉普兰德、霜叶、烈夏阻挡敌人时用近身动作的出手帧 | r123，§37.545 | 只加了本期有的 3 名干员 |
+| `castclip` | 复奏、承曦格雷伊、锡人、乌啾、旅骨、温蒂、灵知、W、凛御银灰、引星棘刺、雪猎的瞬发技能有自己的施放动作，效果落在出手帧 | r124，§37.547–§37.548 | 帧数相同；攻击间隔比动作短时，锡人、旅骨、凛御银灰、引星棘刺按切断动作算，网页版 r129 改成了加速 |
+| `skilllead` | 45 个持续技能的起手动作放完才能攻击 | r126，§37.550，部分跟进 | 35 个和网页版帧数相同，另外 10 个网页版没有起手限制；网页版连技能效果和持续时间也等起手放完，这里技能效果立即生效 |
+| `relief` | 【卡西米尔】6 人、【阿戈尔】第二方向：从整备区接替上场的干员带自己的技能、模组和装备，有这两个盟约的加成，倒下后还能再被接替 | r128，PR #1119，§37.552、§37.555，部分跟进 | 网页版还补上其他盟约和策略的加成 |
+
+另外，场上活着的敌人满 600 只时，不再刷出新的敌人，对局继续（没有开关，和网页版一致）；原来会报错，整局作废。矩兽【非命】的阻挡数（`beast`），上游 r128（PR #1120）也改成了同样的规则。上游 r129（攻击、弹道和引导技能改用客户端时钟）还没有跟进。
+
 这些修正让模拟更接近实机，但还不完全一致：同一批实机对局重放，普通回合的漏怪数和首领战胜负仍有一部分对不上，其中几项（如 `thunder`）在个别对局上还有反例。
 
 **经济**（`SH_LIVE_LAYERS`，逐步重放 22 局实机对局的 3074 个休整期操作和 269 次休整期结束时发现）
@@ -115,7 +132,7 @@ English summary: [below](#english).
 | `SH_NO_AUTOSELL` | 整备区满时，休整期结束不再自动卖掉最弱的一张（原来的训练环境沿用复刻版机器人的做法），和游戏一致。 |
 | `ECON_DIY_TIERS` | 选择自编只开放 5 阶。 |
 | `SH_COCOON_FIX`、`SH_DEV_FIXES=all` | 跟进上游 dev 分支已经修复的问题：茧的闪避只在血量第一次跌破 75% / 50% / 25% 时各触发一次（上游 #1094；原来跌破 75% 后闪避一直不结束），以及另外 28 项修正（敌人技能、盟约、装备、自选干员、商店冻结等，`engine/src/devfix.rs` 逐项列出上游提交）。移动速度仍按第 3 回合起 ×1.3。 |
-| `SH_REAL_FIXES=all` | 上一节的全部战斗修正，共 40 项（v0.3.1 发布时是 25 项，PR #12 是 33 项）；正式测试默认是 `all,-solomove`；另外，实机敌人强度下首领战中途召唤的单位（刺胄之弹、余音等）按自己的排除名单计算增益，和波次里的敌人一样。可以用 `all,-<名字>` 单独关掉某一项，名字列在 `engine/src/realfix.rs`。在 `audit-switches` 构建里，复现 PR #13 和 v0.3.2 时用 `all,-solomove,-tombstone`，时序开关全开；恢复 PR #12 的规则：`all,-solomove,-mitmpiece,-ubba,-mmstck,-robrtapiece,-skillintro,-strikeclip,-tombstone`，时序开关都不设；v0.3.1 发布时的规则再加 `-nsbomb,-mhslim,-mhslimclip,-mirrortarget,-arcaneres,-arcanehp,-snowtarget`；v0.3.0 发布时的规则：`storm,chaindecay,chargereset,beast,shellzone,summonexcl`。死亡生成子体、联防超时、叠层特质和抵抗这几项没有开关，所以结果和当时的引擎不再逐局相同。 |
+| `SH_REAL_FIXES=all` | 上一节的全部战斗修正，共 50 项（v0.3.1 发布时是 25 项，PR #12 是 33 项，PR #19 是 40 项）；正式测试默认是 `all,-solomove`；另外，实机敌人强度下首领战中途召唤的单位（刺胄之弹、余音等）按自己的排除名单计算增益，和波次里的敌人一样。可以用 `all,-<名字>` 单独关掉某一项，名字列在 `engine/src/realfix.rs`。在 `audit-switches` 构建里，先去掉这一版新增的十项（`-miraroll,-dronelock,-blockclip,-castclip,-skilllead,-epmedic,-pool128,-spore,-styler,-relief`，下面几条都要加上）；复现 PR #13 和 v0.3.2 时用 `all,-solomove,-tombstone`，时序开关全开；恢复 PR #12 的规则：`all,-solomove,-mitmpiece,-ubba,-mmstck,-robrtapiece,-skillintro,-strikeclip,-tombstone`，时序开关都不设；v0.3.1 发布时的规则再加 `-nsbomb,-mhslim,-mhslimclip,-mirrortarget,-arcaneres,-arcanehp,-snowtarget`；v0.3.0 发布时的规则：`storm,chaindecay,chargereset,beast,shellzone,summonexcl`。死亡生成子体、联防超时、叠层特质和抵抗这几项没有开关，所以结果和当时的引擎不再逐局相同。 |
 | `SH_STRIKE_PROFILE=all`、`SH_ENEMY_TIMING=all`、`SH_GUN_BLOCK=1`、`SH_GUN_TRACE=1`、`SH_GUN_COLLIDERS=1` | 上一节的攻击时序、敌人时序和「铳」的修正。只有 `audit-switches` 构建有这些开关，不设就是关；标准构建全部打开。 |
 | `SH_SOLO_MOVE` | 标准构建里的移动速度开关：`0` 保留单人战斗第 3 回合起的 ×1.3，普通波次、首领和中途召唤的单位都一样（训练和正式测试的设置），`1` 去掉。不设时看 `SH_REAL_FIXES` 里最后写的是 `solomove` 还是 `-solomove`，都没写就是 `1`。 |
 | `SH_LIVE_LAYERS=all` | 上一节的两项经济修正。 |
@@ -149,7 +166,7 @@ English summary: [below](#english).
 
 ### 敌人属性系数（终极模拟，联合模拟）
 
-2026-12-23 的平衡补丁调整了终极模拟的敌人数值，联合模拟现在用补丁后的增益（`training/econ/full/enemy_buffs_multi_abyss.json`）。表中是普通敌人的倍数，同一回合的增益相乘，攻速相加：
+2026-12-23 的平衡补丁调整了终极模拟的敌人数值，联合模拟现在用补丁后的增益（`training/econ/full/enemy_buffs_multi_abyss.json`）。表中是普通敌人的倍数，同一回合的增益相乘，攻速相加；15 个回合都和网页复刻版 r127 的「规程 3.1.2」逐项一致：
 
 | 回合 | 这一回合新增的增益 | 血量 / 攻击 | 攻速 | 移速 | 补丁前：血量 / 攻击 |
 |---|---|---|---|---|---|
@@ -222,6 +239,7 @@ English summary: [below](#english).
 - **现在的规则更难一点**：v0.3.1 发布后新增的战斗修正（`SH_REAL_FIXES`，见上文）先让平均通过率降了 0.6 个点（PR #12，同种子配对 −0.59 ± 0.10）；PR #13 的攻击、技能和敌人时序又降了 0.2 个点（−0.23 ± 0.15）。变化主要是突袭前阵亡变多，「铳」变难，「胄」和「鳍」变容易（鳍 98.6% → 99.2%）。这一版的叠层特质和抵抗几乎不影响成绩：和 PR #13 同种子比，平均通过率 97.66% → 97.69%（配对 +0.03 ± 0.04），突袭通过 98.62% → 98.64%，突袭前阵亡不变；首领战里的叠层和用时在多数对局里变了，但 1 万局里只有 27 局的突袭或隐藏核心结果不同。模型没有在这些修正下训练过。v0.3.0（econ-v0.3.0 + placement-v0.1.0）没有在现在的规则下重测。
 - **v0.3.1 比 v0.3.0 的提升来自新的站位生成器**。两个经济模型都用 placement-v0.2.0 时，1000 局的成绩没有可测的差别（配对差 −0.2 ± 0.4 个点，v0.3.1 发布时的规则）。
 - v0.3.0 发布时的成绩是 96.6%，用的是当时的引擎规则。
+- 表里「现在的规则」是 v0.3.2 发布时的引擎。之后的「墓碑」修正（PR #19）和跟进网页复刻版的十项改动还没有重新做正式测试，成绩可能有变化。
 - v0.3.2 还没有在网页复刻版上用 placement-v0.2.0 测过，下面网页复刻版的成绩是 v0.3.1 的。
 
 **网页复刻版上的成绩**：在未修改的网页复刻版（上游 dev 分支 7c8cb5db，按它自己的规则，不含上面引擎里的修正；敌人血量和攻击与实机一致，移动速度不加成）上，v0.3.1 打 1000 局：突袭前阵亡 0.2%，突袭通过 99.7%，打过本局的隐藏核心 98.8%（95% 置信区间 97.9%–99.3%）。复刻版每局只打本局自己的隐藏核心（上表是 6 个都打）；站位是 placement-v0.2.0 的贪心站位，召唤物不上场。v0.3.0 当时在 8772b8fc 上的成绩是 98.6%，复刻版版本和站位方法都不同。复现方法见[在网页复刻版上复现](#在网页复刻版上复现)。
@@ -235,7 +253,7 @@ English summary: [below](#english).
 - **策略只训练了「复奏」**：其他策略模型没有见过，直接使用效果没有保证（引擎已移植复奏、小贾斯汀、阿米娅、华法琳，见「联合模拟」）。
 - **选择自编**：自选池只有莫菲丝和赤刃明霄陈，只开放 5 阶。
 - **v0.3.2 的续训**：从 v0.3.1 起续训 77 轮，每轮 1 万局。训练时打单人，但敌人用终极模拟的强度（2026-12-23 平衡补丁前的数值，第 3 回合起移速 ×1.3，首领和隐藏核心血量为规程 20 的 1.5 倍）；当时的引擎有 PR #12 的战斗修正，PR #13 起的攻击 / 技能 / 敌人时序、叠层特质和抵抗没有参加训练。
-- **规则是陆续加进训练的**：上面的规则开关和模型输入是在 T5（共 1399 轮）训练途中依次打开的，例如 `SH_REAL_FIXES` 和地图输入都从第 1336 轮起。v0.3.1 续训时已打开 `SH_REAL_FIXES` 的前 20 项，最后 5 项（`bossack`、`fpdamage`、`fpinterval`、`fpmove`、`childslot`）和发布之后新增的修正（`SH_REAL_FIXES` 的 14 项，以及攻击、技能和敌人的时序，叠层特质和抵抗等）都没有参加训练。
+- **规则是陆续加进训练的**：上面的规则开关和模型输入是在 T5（共 1399 轮）训练途中依次打开的，例如 `SH_REAL_FIXES` 和地图输入都从第 1336 轮起。v0.3.1 续训时已打开 `SH_REAL_FIXES` 的前 20 项，最后 5 项（`bossack`、`fpdamage`、`fpinterval`、`fpmove`、`childslot`）和发布之后新增的修正（`SH_REAL_FIXES` 的 25 项，以及攻击、技能和敌人的时序，叠层特质和抵抗等）都没有参加训练。
 
 ## 快速开始
 
@@ -343,12 +361,13 @@ by Hypergryph or Yostar; non-commercial use only.**
   environment and the formal test protocol.
 - Rules: every difference from the remake has a switch (off = the remake). The formal test and training turn them on (all but `solomove`: solo enemies, leaders included, keep the ×1.3 move speed from round 3, harder than the real game): real-game
   enemy scaling, the real game's equipment-row / reward-offer / shop-lock / bench rules, upstream's dev-branch fixes (`SH_COCOON_FIX`,
-  `SH_DEV_FIXES`), and fixes for remake bugs upstream has not fixed yet (`SH_REAL_FIXES`: 39 combat fixes, 25 of them in v0.3.1, from the game's data tables, the PC client's resources and recorded real matches; attack, skill and enemy timing from the client's action events and the gun charge: `SH_STRIKE_PROFILE`, `SH_ENEMY_TIMING`, `SH_GUN_*`; `SH_LIVE_LAYERS`: two
+  `SH_DEV_FIXES`), and fixes for remake bugs upstream has not fixed yet (`SH_REAL_FIXES`: 50 fixes, 25 of them in v0.3.1; the last ten follow the web remake's dev branch, r120–r128, and are marked `[web rNNN]` in the code; the others come from the game's data tables, the PC client's resources and recorded real matches; attack, skill and enemy timing from the client's action events and the gun charge: `SH_STRIKE_PROFILE`, `SH_ENEMY_TIMING`, `SH_GUN_*`; `SH_LIVE_LAYERS`: two
   bond-layer traits). The standard build fixes the combat rules on and reads only the move-speed switch (`SH_SOLO_MOVE=0` or `-solomove` keeps the ×1.3); the other switches work in a build with `--features audit-switches`. Five changes have no switch: death-spawn children appear one by one with their own delay, co-op assist timeouts count the entrants still in the queue, and three layer-trait / resistance fixes from the client's buff templates (enemy-killed-in-range traits use the base attack range, 周围八格 stun / sleep traits count an enemy on the carrier's tile, resistance shortens only the statuses the client marks as resistable).
 - Results above: v0.3.2 (econ-v0.3.2, the economy net trained 77 more iterations of 10,000 games on this engine, + placement-v0.2.0, release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules and the 投机骰子 ban: 98.1% mean hidden-core clear rate over all six cores and all games, 1.1% eliminated before the Final Assault, 98.7% Final Assault wins; paired against v0.3.1 on the same games +0.38 ± 0.35 points (95%). v0.3.1 with the same rules: 97.7% mean, 1.2% eliminated before the Final Assault, 98.6% Final Assault wins (97.9% under PR #12's rules; PR #13's timing rules cost −0.23 ± 0.15 points, paired; this version's layer-trait and resistance fixes change it by +0.03 ± 0.04). Under the rules of the v0.3.1 release (25 combat fixes), same seeds: v0.3.1 98.5%, v0.3.0 (econ-v0.3.0 + placement-v0.1.0) 96.0% (96.6% under the rules of its own release). The gain comes from the new placement generator: with placement-v0.2.0 the two economy nets do not differ measurably (1,000 paired games, −0.2 ± 0.4 points). Skills are fixed by hand
   per operator; only the 复奏 strategy was trained.
 - On the unmodified web remake (upstream dev 7c8cb5db, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with v0.3.1: 0.2% eliminated before the Final Assault, 99.7% Final Assault wins, 98.8% of games clear their own hidden core (95% CI 97.9–99.3%), with placement-v0.2.0's greedy layout and no fielded summons. To reproduce: `scripts/fetch_upstream.sh --dev` (upstream dev 7c8cb5db, unmodified), put econ-v0.3.1 (+ .json) and placement-v0.2.0.pt in `models/`, then
   `SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 1000 9700000 8` (needs Node.js 22+ and uv; results and `stats.md` in `runs/upeval/v0.3.1/`).
+- These results were measured on the engine of the v0.3.2 release; the Tombstone fix (PR #19) and the ten rules that follow the web remake (r120–r128) have not been through the formal test yet.
 - v0.3.0, v0.3.1 and v0.3.2 read map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it. The web-remake result is v0.3.1's; v0.3.2 has not been run there with placement-v0.2.0.
 - `env.sh` never equips 投机骰子 (`SH_EQUIP_BAN=chess_item_5_06:chess_`; empty lifts it): in the official game it forces one of three 指令 to
   replace the strategy, and the nets have been trained on only a few strategies (they cannot play the others' active skills yet); the
