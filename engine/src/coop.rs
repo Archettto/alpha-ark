@@ -526,12 +526,14 @@ fn dp_flags(d: &Data, extra: &[(&str, Value)]) -> Value {
 }
 
 /// the seat's own normal field (Match._normalOpts + the live onBattleStart; seed n:<round>:<seat>)
-fn run_normal_seat(g: &mut Game, sim: &SimCtx, i: usize) -> Value { run_normal_seat_s(g, sim, i, None) }
-/// run_normal_seat with another battle seed root (crate::serve's co-op evaluation: derive_seed(root, n:<round>:<seat>); None =
-/// the match's own)
-fn run_normal_seat_s(g: &mut Game, sim: &SimCtx, i: usize, root: Option<u32>) -> Value {
+/// A replay can supply another battle seed root. Its allies are still the
+/// pre-combat snapshot, not the boards after the other battles settled.
+fn run_normal_seat(g: &mut Game, sim: &SimCtx, i: usize, root: Option<u32>, teammates: Vec<Value>) -> Value {
     let wave = crate::teach::normal_wave(g.d, &g.setup, g.round);
     let mut spec = crate::teach::live_normal_opts(g, &sim.seat, &wave);
+    if !teammates.is_empty() {
+        spec["players"][0]["contentInfo"]["teamPieces"] = Value::Array(teammates);
+    }
     let seed = derive_seed(root.unwrap_or(g.seed), &format!("n:{}:{}", g.round, i));
     spec["seed"] = json!(seed);
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "n:ai_0");
@@ -1038,6 +1040,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
         // the capture (normal rounds): every seat just before its prep end, with the shared match state as it holds it then
         let cap_on = capture.is_some() && !boss_round;
         let mut cap_prep: Vec<Option<Game<'d>>> = (0..SEATS).map(|_| None).collect();
+        let mut rosters: [Vec<Value>; SEATS] = Default::default();
         for &i in &alive {
             let g = c.take(i);
             if cap_on { cap_prep[i] = Some(cap_clone(g)); }
@@ -1046,6 +1049,9 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             let mut ev = Ev { round: Some(r), ..Default::default() };
             g.dispatch(Hook::PrepEnd, &mut ev);
             g.ps_end_prep();
+            if !boss_round && crate::calibration::full() {
+                rosters[i] = crate::teach::roster_pieces(g, &sim.seat, &pid(i));
+            }
         }
         for &i in &alive { if let Some(last) = runs[i].lp_real.last_mut() { if last[0] == json!(r) && last.len() == 5 { last.push(jn(active_layers(&c.seats[i]))); } } }
         if boss_round {
@@ -1076,7 +1082,17 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
         c.set_all(|g| g.phase = Phase::Combat);
         let mut results: Vec<Option<Value>> = vec![None; SEATS];
         let mut cap_sh: Vec<Option<SharedSt>> = vec![None; SEATS];
-        for &i in &alive { c.take(i); if cap_on { cap_sh[i] = Some(SharedSt::of(&c.seats[i])); } results[i] = Some(run_normal_seat(&mut c.seats[i], &sim, i)); }
+        for &i in &alive {
+            let teammates: Vec<_> = alive.iter().copied().filter(|&j| j != i)
+                .flat_map(|j| rosters[j].iter().cloned()).collect();
+            let g = c.take(i);
+            if cap_on {
+                let mut snapshot = SharedSt::of(g);
+                snapshot.teammates = teammates.clone();
+                cap_sh[i] = Some(snapshot);
+            }
+            results[i] = Some(run_normal_seat(g, &sim, i, None, teammates));
+        }
         let cap_post: Option<(Vec<Game<'d>>, usize)> = if cap_on { Some((c.seats.iter().map(cap_clone).collect(), c.holder)) } else { None };
         // ---- 联防
         let plan = plan_unite(&c, &results);
@@ -1168,11 +1184,14 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
 
 /// the match state the seats share (swap_shared's fields), as one seat holds it at a moment
 #[derive(Clone)]
-pub struct SharedSt { rng_shop: Rng, rng_waves: Rng, rng_draft: Rng, rng_bots: Rng, rng_meta: Rng, pool: crate::pool::SharedPool, item_debt: crate::pool::ItemDebt, uid_seq: u32 }
+pub struct SharedSt { rng_shop: Rng, rng_waves: Rng, rng_draft: Rng, rng_bots: Rng, rng_meta: Rng, pool: crate::pool::SharedPool, item_debt: crate::pool::ItemDebt, uid_seq: u32,
+    // Only populated for a normal combat capture. Not part of the economy.
+    teammates: Vec<Value>,
+}
 impl SharedSt {
     pub fn of(g: &Game) -> SharedSt {
         SharedSt { rng_shop: g.rng_shop.clone(), rng_waves: g.rng_waves.clone(), rng_draft: g.rng_draft.clone(), rng_bots: g.rng_bots.clone(), rng_meta: g.rng_meta.clone(),
-            pool: g.pool.clone(), item_debt: g.item_debt.clone(), uid_seq: g.uid_seq }
+            pool: g.pool.clone(), item_debt: g.item_debt.clone(), uid_seq: g.uid_seq, teammates: Vec::new() }
     }
     pub fn put(self, g: &mut Game) {
         g.rng_shop = self.rng_shop; g.rng_waves = self.rng_waves; g.rng_draft = self.rng_draft; g.rng_bots = self.rng_bots; g.rng_meta = self.rng_meta;
@@ -1244,7 +1263,7 @@ fn seat_view(g: &Game) -> crate::diy::View { g.diy.as_ref().map(|st| crate::diy:
 /// battles (this seat's replaced). With the seat's own layout this is the match's round (tests/coop_capture.rs). The caller
 /// owns the 自选 view guard (the view is set here). → (the seat's outcome, its battle's result row, its perPlayer result)
 #[allow(clippy::too_many_arguments)]
-pub fn replay_seat<'d>(mut g: Game<'d>, combat_sh: SharedSt, mut post: Vec<Game<'d>>, holder: usize, results: &[Option<Value>], seat: usize,
+pub fn replay_seat<'d>(mut g: Game<'d>, mut combat_sh: SharedSt, mut post: Vec<Game<'d>>, holder: usize, results: &[Option<Value>], seat: usize,
                        plan: &crate::teach::Plan, root: Option<u32>, sim: &SimCtx) -> Result<(SeatOut, [f64; 5], Value), String> {
     let d = g.d;
     let _blend = crate::teach::BlendGuard::new(g.seed);
@@ -1257,8 +1276,9 @@ pub fn replay_seat<'d>(mut g: Game<'d>, combat_sh: SharedSt, mut post: Vec<Game<
     g.dispatch(Hook::PrepEnd, &mut ev);
     g.ps_end_prep();
     g.phase = Phase::Combat;
+    let teammates = std::mem::take(&mut combat_sh.teammates);
     combat_sh.put(&mut g);
-    let pp = run_normal_seat_s(&mut g, sim, seat, root);
+    let pp = run_normal_seat(&mut g, sim, seat, root, teammates);
     let row = res_row(d, &pp);
     // the 联防 from the seats after their battles: this seat's shared fields as the match had them there
     SharedSt::of(&post[seat]).put(&mut g);

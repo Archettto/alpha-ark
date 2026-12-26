@@ -96,25 +96,37 @@ fn piece(data: &SimData, p: &Value) -> Option<Rc<OpDef>> {
     data.get_chess(id, None, None)
 }
 
-fn team(b: &Battle, pi: usize, external: bool) -> Vec<Rc<OpDef>> {
+fn own_squad(b: &Battle, pi: usize) -> Vec<Rc<OpDef>> {
     let p = &b.players[pi];
-    let mut v = Vec::new();
-    if !external {
-        for &u in &p.units {
-            if b.units[u].kind == Kind::Op { v.push(b.units[u].def.op_rc()); }
-        }
-    }
+    let mut squad: Vec<_> = p.units.iter().filter_map(|&u| {
+        (b.units[u].kind == Kind::Op).then(|| b.units[u].def.op_rc())
+    }).collect();
     let info = &p.input["contentInfo"];
-    for &key in if external { &["teamPieces"][..] } else { &["handPieces","benchTalents"][..] } {
+    for key in ["handPieces", "benchTalents"] {
         for rec in info.get(key).and_then(Value::as_array).into_iter().flatten() {
-            let details = if !external {
-                rec.get("uid").filter(|x| x.is_number()).and_then(|uid|
-                    p.input.get("bench")?.as_array()?.iter().find(|x| x.get("uid") == Some(uid)))
-            } else { None };
-            if let Some(d) = piece(&b.data, details.unwrap_or(rec)) { v.push(d); }
+            let details = rec.get("uid").filter(|x| x.is_number()).and_then(|uid|
+                p.input.get("bench")?.as_array()?.iter().find(|x| x.get("uid") == Some(uid)));
+            if let Some(d) = piece(&b.data, details.unwrap_or(rec)) { squad.push(d); }
         }
     }
-    v
+    squad
+}
+
+/// A single-field replay may only know a few pieces on other seats. Resolve
+/// their loadouts independently of local UIDs. A legacy flat list describes
+/// one ally. Never join different owners to meet a roster requirement.
+fn include_teammates(g: &mut Grants, data: &SimData, info: &Value) {
+    let Some(pieces) = info.get("teamPieces").and_then(Value::as_array) else { return };
+    let mut squads = std::collections::BTreeMap::<&str, Vec<Rc<OpDef>>>::new();
+    for rec in pieces {
+        let owner = match rec.get("ownerPlayerId") {
+            Some(Value::String(id)) if !id.is_empty() => id.as_str(),
+            None => "",
+            _ => continue,
+        };
+        if let Some(d) = piece(data, rec) { squads.entry(owner).or_default().push(d); }
+    }
+    for squad in squads.values() { g.include(squad); }
 }
 
 fn nation(d: &OpDef) -> &str {
@@ -154,11 +166,20 @@ fn apply(b: &mut Battle, u: UId, g: Grants) {
 
 pub fn install(b: &mut Battle) {
     if !enabled(b) { return; }
+    // Take one immutable pre-battle snapshot per player. Each provider is
+    // resolved on its owner's roster, then grants merge by strongest effect.
+    let squads: Vec<_> = (0..b.players.len()).map(|pi| own_squad(b, pi)).collect();
+    let share = !b.mode_id.as_deref().is_some_and(|id| id.starts_with("mode_single_"));
     for pi in 0..b.players.len() {
         let mut g = Grants::default();
-        b.players[pi].four_sui = g.include(&team(b, pi, false));
-
-        if crate::calibration::full() { b.players[pi].dp_floor = g.floor; }
+        b.players[pi].four_sui = g.include(&squads[pi]);
+        if share {
+            for (other, squad) in squads.iter().enumerate() {
+                if other != pi { g.include(squad); }
+            }
+            include_teammates(&mut g, &b.data, &b.players[pi].input["contentInfo"]);
+        }
+        b.players[pi].dp_floor = g.floor;
         for u in b.players[pi].units.clone() {
             if b.units[u].kind == Kind::Op { apply(b, u, g); }
         }

@@ -654,20 +654,38 @@ pub fn battle_input(g: &Game, seat: &SeatTables, board: &Board, bonds: &[Option<
     Value::Object(input)
 }
 
-/// support/meta.js contentb_info: ev.input.contentInfo of a battle of `kind`
+fn roster_loadout(g: &Game, seat: &SeatTables, id: CId, fields: &mut Map<String, Value>) {
+    let rec = g.d.ch(id);
+    if g.diy_pick_of(id).is_none() && !seat.diy.contains_key(&rec.id)
+        && seat.stand_ins.contains(&g.d.ch(rec.base).id) {
+        fields.insert("standIn".into(), json!(true));
+    } else {
+        seat.loadout_fields(g, id, fields);
+    }
+}
+
+/// Minimal passive providers, captured under the owner's active DIY view.
+/// Exclude devices, tokens and unclaimed pieces. No strategy or board state
+/// from another seat is installed on the recipient's field.
+pub(crate) fn roster_pieces(g: &Game, seat: &SeatTables, owner: &str) -> Vec<Value> {
+    g.board.v.iter().map(|(_, p)| p).chain(g.hand.iter().flatten())
+        .filter(|p| p.kind == Kind::Chess)
+        .map(|p| {
+            let mut fields = Map::new();
+            fields.insert("ownerPlayerId".into(), json!(owner));
+            fields.insert("chessId".into(), json!(g.d.ch(p.id).id));
+            roster_loadout(g, seat, p.id, &mut fields);
+            Value::Object(fields)
+        }).collect()
+}
+
 fn normal_info(g: &Game, seat: &SeatTables) -> Value {
     let mut info = content_info(g, "normal");
     if crate::calibration::full() {
         for item in info["handPieces"].as_array_mut().unwrap() {
             let slot = item["slot"].as_u64().unwrap() as usize;
             if let Some(p) = &g.hand[slot] {
-                let rec = g.d.ch(p.id);
-                let fields = item.as_object_mut().unwrap();
-                if seat.stand_ins.contains(&g.d.ch(rec.base).id) {
-                    fields.insert("standIn".into(), json!(true));
-                } else {
-                    seat.loadout_fields(g, p.id, fields);
-                }
+                roster_loadout(g, seat, p.id, item.as_object_mut().unwrap());
             }
         }
     }
