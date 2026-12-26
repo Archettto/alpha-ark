@@ -152,6 +152,12 @@ impl Battle {
             self.emit("modifierApplied", &mut c);
         }
         if self.has_hook("damaged") { let mut c = Ctx { source, credit, target: Some(target), amount: amt, info: Some(dmg.clone()), ..Default::default() }; c.extra.insert("type".into(), "element".into()); c.extra.insert("credit".into(), credit.map(|x| (x as u64).into()).unwrap_or(Value::Null)); self.emit("damaged", &mut c); }
+        if self.has_hook("gaugeStep") {
+            let mut log = Ctx { source, target: Some(target), amount: amt,
+                value: serde_json::json!([el, before, self.units[target].elem[i], max, d0.amount, d0.mul, intake]),
+                ..Default::default() };
+            self.emit("gaugeStep", &mut log);
+        }
         if self.has_hook("elementApplied") { todo!("elementApplied hook"); }
         if self.units[target].elem[i] >= max && self.units[target].alive { self.element_burst(source, target, &el, credit); }
         amt

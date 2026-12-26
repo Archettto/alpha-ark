@@ -269,7 +269,18 @@ impl Battle {
         }
         if let Some(f) = tpl.flags {
             let side = self.units[target].side;
-            if side == Side::Enemy && (f.has("levitate") || f.has("unblockable") || f.has("fear") || f.has("sleep")) { self.unblock(target); }
+            if side == Side::Enemy && f.has("levitate") && self.kind == "normal"
+                && crate::calibration::full() {
+                // PRTS: the target is airborne immediately but drops an
+                // existing block one frame later. Start stealth recovery
+                // when the block actually ends, never twice on early exit.
+                if let Some(blocker) = self.units[target].blocked_by {
+                    let seq = self.units[blocker].deploy_seq;
+                    self.lift_releases.push((target, blocker, seq));
+                }
+            } else if side == Side::Enemy && (f.has("unblockable") || f.has("fear") || f.has("sleep")) {
+                self.unblock(target);
+            }
             if side == Side::Ally && f.has("noBlock") { self.release_blocked(target); }
         }
         if self.has_hook("statusApplied") {

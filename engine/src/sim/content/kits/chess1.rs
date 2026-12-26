@@ -18,9 +18,56 @@ pub fn skgoat(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let bb = sel_bb(b, u);
     let add = num(talent_bb(&chess, 0).get("sluggish"), 0.0);
-    let skill = select_spec(b, u, Some(dur(vec![("atkPct".into(), num(bb.get("atk"), 0.0))])), vec![]);
+    let mut alts = Vec::new();
+    if super::selected_skill_id(b, u).as_deref() == Some("skchr_skgoat_2") {
+        let iv = num(bb.get("interval"), 1.7);
+        let duration = num(bb.get("sluggish"), 0.8) + add;
+        let clocks = Rc::new(std::cell::RefCell::new(SandClocks::default()));
+        let live = clocks.clone();
+        alts.push(("skchr_skgoat_2", SkillSpec {
+            kind: Some("duration".into()),
+            attack: Some(ProfileOv { no_attack: Some(true), ..Default::default() }),
+            on_tick: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
+                let targets = enemies_in_grid(bt, c.unit, None, 0, None, true, false);
+                let due = live.borrow_mut().pulses(&targets, bt.time, iv);
+                for e in due {
+                    bt.apply_status(e, "sluggish", StatusOpts {
+                        duration: Some(duration), source: Some(c.unit), ..Default::default()
+                    });
+                }
+            })),
+            on_end: Some(Rc::new(move |_, _| clocks.borrow_mut().0.clear())),
+            ..Default::default()
+        }));
+    }
+    let skill = select_spec(b, u, Some(dur(vec![("atkPct".into(), num(bb.get("atk"), 0.0))])), alts);
     let trait_ = if add > 0.0 { Some(ProfileOv { on_hit_status: Some(OnHitStatus { key: "sluggish".into(), duration: num(trait_bb(&chess).get("sluggish"), 0.8) + add, value: None }), ..Default::default() }) } else { None };
     Kit { skill, trait_, ..Default::default() }
+}
+
+// PRTS 地灵 / 流沙化. Each selectable enemy owns a clock while in range.
+#[derive(Default)]
+struct SandClocks(std::collections::BTreeMap<UId, f64>);
+impl SandClocks {
+    fn pulses(&mut self, targets: &[UId], time: f64, interval: f64) -> Vec<UId> {
+        self.0.retain(|id, _| targets.contains(id));
+        targets.iter().copied().filter(|id| {
+            let next = self.0.entry(*id).or_insert(time);
+            if time + 1e-8 < *next { return false; }
+            *next += interval;
+            true
+        }).collect()
+    }
+}
+
+#[test]
+fn sand_restarts_only_the_enemy_that_left() {
+    let mut clocks = SandClocks::default();
+    assert_eq!(clocks.pulses(&[3], 0., 1.7), [3]);
+    assert_eq!(clocks.pulses(&[3, 4], 0.4, 1.7), [4]);
+    assert!(clocks.pulses(&[4], 1.7, 1.7).is_empty());
+    assert_eq!(clocks.pulses(&[3, 4], 2., 1.7), [3]);
+    assert_eq!(clocks.pulses(&[3, 4], 2.1, 1.7), [4]);
 }
 
 pub fn estell(b: &mut Battle, u: UId) -> Kit {

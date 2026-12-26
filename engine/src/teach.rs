@@ -655,6 +655,26 @@ pub fn battle_input(g: &Game, seat: &SeatTables, board: &Board, bonds: &[Option<
 }
 
 /// support/meta.js contentb_info: ev.input.contentInfo of a battle of `kind`
+fn normal_info(g: &Game, seat: &SeatTables) -> Value {
+    let mut info = content_info(g, "normal");
+    if crate::calibration::full() {
+        for item in info["handPieces"].as_array_mut().unwrap() {
+            let slot = item["slot"].as_u64().unwrap() as usize;
+            if let Some(p) = &g.hand[slot] {
+                let rec = g.d.ch(p.id);
+                let fields = item.as_object_mut().unwrap();
+                if seat.stand_ins.contains(&g.d.ch(rec.base).id) {
+                    fields.insert("standIn".into(), json!(true));
+                } else {
+                    seat.loadout_fields(g, p.id, fields);
+                }
+            }
+        }
+    }
+    info
+}
+
+/// support/meta.js contentb_info: ev.input.contentInfo of a battle of `kind`
 pub fn content_info(g: &Game, kind: &str) -> Value {
     let mut hand_pieces = vec![];
     for (slot, p) in g.hand.iter().enumerate() {
@@ -695,7 +715,7 @@ pub fn normal_opts(g: &mut Game, seat: &SeatTables, wave: &WaveJs, plan: &Plan, 
     let bonds = g.compute_bonds();
     g.board = live;
     let mut input = battle_input(g, seat, &board, &bonds);
-    input.as_object_mut().unwrap().insert("contentInfo".into(), content_info(g, "normal"));
+    input.as_object_mut().unwrap().insert("contentInfo".into(), normal_info(g, seat));
     let spawns: Vec<Value> = with_bounties(g.d, g.round, wave, &g.bounties, "ai_0").into_iter().map(|s| { let mut o = s.as_object().unwrap().clone(); o.insert("ownerPlayerId".into(), json!("ai_0")); Value::Object(o) }).collect();
     let spawns = sanitize_spawns(g.d, spawns, Some("ai_0"));
     let dp = g.d.config.get("dp").filter(|x| x.is_object());
@@ -719,7 +739,7 @@ pub fn live_normal_opts(g: &mut Game, seat: &SeatTables, wave: &WaveJs) -> Value
     let spawns: Vec<Value> = with_bounties(g.d, g.round, wave, &g.bounties, "ai_0").into_iter().map(|s| { let mut o = s.as_object().unwrap().clone(); o.insert("ownerPlayerId".into(), json!("ai_0")); Value::Object(o) }).collect();
     let mut ev = crate::ev::Ev { round: Some(g.round), battle_kind: Some("normal"), ..Default::default() };
     g.dispatch(crate::ev::Hook::BattleStart, &mut ev);
-    input.as_object_mut().unwrap().insert("contentInfo".into(), content_info(g, "normal"));
+    input.as_object_mut().unwrap().insert("contentInfo".into(), normal_info(g, seat));
     let spawns = sanitize_spawns(g.d, spawns, Some("ai_0"));
     let dp = g.d.config.get("dp").filter(|x| x.is_object());
     let dpn = |k: &str, dflt: f64| jn(jsv::num_or(dp.and_then(|x| x.get(k)), dflt));

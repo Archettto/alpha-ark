@@ -24,7 +24,7 @@ pub fn helage(b: &mut Battle, u: UId) -> Kit {
     let (t0, t1, t2) = (talent_at(&chess, 0), talent_at(&chess, 1), talent_at(&chess, 2));
     let tb = trait_bb(&chess);
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some(S2) { todo!("helage skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some(S2 | "skchr_helage_1" | "skchr_helage_3")) { todo!("helage skill {:?}", sid); }
     let b2 = bb_of(&chess, S2);
     let s2 = SkillSpec { kind: Some("duration".into()), mods: Some(vec![("atkPct".into(), num(b2.get("atk"), 0.0)), ("dodgePhys".into(), num(b2.get("prob"), 0.0))]),
         attack: Some(ProfileOv { hits: Some(2.0), ..Default::default() }), ..Default::default() };

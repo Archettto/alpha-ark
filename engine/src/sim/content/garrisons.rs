@@ -12,14 +12,15 @@ use std::cell::Cell;
 fn num(v: Option<&Value>, d: f64) -> f64 { super::kits::num(v, d) }
 
 #[allow(dead_code)]
-struct It { stack_applied: Cell<bool>, unit: UId, gid: String, key: String, bb: Value, bb_str: Value, payload: bool, desc: String, cap: Cell<f64>, cap_key: String, cnt: Cell<f64>, whole_used: Cell<f64>, k: Cell<f64>, aura_ready: Cell<bool>, aura: std::cell::RefCell<Vec<UId>> }
+struct It { granter: Option<UId>, cap_rate: Cell<f64>, cap_flat: Cell<f64>, stack_applied: Cell<bool>, unit: UId, gid: String, key: String, bb: Value, bb_str: Value, payload: bool, desc: String, cap: Cell<f64>, cap_key: String, cnt: Cell<f64>, whole_used: Cell<f64>, k: Cell<f64>, aura_ready: Cell<bool>, aura: std::cell::RefCell<Vec<UId>> }
 /// a read-only view of one IN_BATTLE instance (crate::layercap, the battle layer-cap calculator): its unit, garrison id,
 /// effect key, blackboards, the cap as it stands now (after the stack-max raisers) and its cap key
 #[derive(Clone, Debug)]
-pub struct GarView { pub unit: UId, pub gid: String, pub key: String, pub bb: Value, pub bb_str: Value, pub payload: bool, pub desc: String, pub cap: f64, pub cap_key: String }
+pub struct GarView { pub granter: Option<UId>, pub cap_rate: f64, pub cap_flat: f64, pub unit: UId, pub gid: String, pub key: String, pub bb: Value, pub bb_str: Value, pub payload: bool, pub desc: String, pub cap: f64, pub cap_key: String }
 /// every instance of the battle (garrisons:all), as they stand now
 pub fn view(b: &Battle) -> Vec<GarView> {
     b.ext.get("garrisons:all").and_then(|x| x.clone().downcast::<Vec<Rc<It>>>().ok()).map(|v| v.iter().map(|it| GarView {
+        granter: it.granter, cap_rate: it.cap_rate.get(), cap_flat: it.cap_flat.get(),
         unit: it.unit, gid: it.gid.clone(), key: it.key.clone(), bb: it.bb.clone(), bb_str: it.bb_str.clone(), payload: it.payload, desc: it.desc.clone(), cap: it.cap.get(), cap_key: it.cap_key.clone(),
     }).collect()).unwrap_or_default()
 }
@@ -137,7 +138,15 @@ fn apply_stack_max(b: &mut Battle, it: &It, all: &[Rc<It>]) {
         if !global && !on_keys(b, t, &keys) { continue; }
         for inst in all {
             if inst.unit != t || !inst.cap.get().is_finite() { continue; }
-            if flat { inst.cap.set(inst.cap.get() + num(it.bb.get("max_add"), 0.0)); }
+            if crate::calibration::full() {
+                let rate = inst.cap_rate.get() + num(it.bb.get("max_factor"), 0.0);
+                let bonus = inst.cap_flat.get() + num(it.bb.get("max_add"), 0.0);
+                inst.cap_rate.set(rate);
+                inst.cap_flat.set(bonus);
+                let base = num(inst.bb.get("max_add_count_per_battle"), 0.0);
+                let command = num(b.units[t].mem.get("commandLayerCapBonus"), 0.0);
+                inst.cap.set(crate::calibration::cap(base, rate, bonus + command));
+            } else if flat { inst.cap.set(inst.cap.get() + num(it.bb.get("max_add"), 0.0)); }
             else if factor { inst.cap.set((inst.cap.get() * (1.0 + num(it.bb.get("max_factor"), 0.0))).floor()); }
         }
     }
@@ -150,7 +159,7 @@ fn run_child(b: &mut Battle, parent: &It) {
     let bb = g.get("bb").cloned().unwrap_or(Value::Object(Default::default()));
     let mx = num(bb.get("max_add_count_per_battle"), 0.0);
     let id = g.get("garrisonId").and_then(|x| x.as_str()).unwrap_or(&gid).to_string();
-    let it = It { stack_applied: Cell::new(false), unit: parent.unit, gid: id.clone(), key: key.clone(), bb, bb_str: g.get("bbStr").cloned().unwrap_or(Value::Object(Default::default())), payload: true,
+    let it = It { granter: parent.granter, cap_rate: Cell::new(0.0), cap_flat: Cell::new(0.0), stack_applied: Cell::new(false), unit: parent.unit, gid: id.clone(), key: key.clone(), bb, bb_str: g.get("bbStr").cloned().unwrap_or(Value::Object(Default::default())), payload: true,
         desc: g.get("desc").and_then(|x| x.as_str()).unwrap_or("").to_string(), cap: Cell::new(if mx > 0.0 { mx } else { f64::INFINITY }), cap_key: format!("gar:{}:{}", id, b.units[parent.unit].id),
         cnt: Cell::new(0.0), whole_used: Cell::new(0.0), k: Cell::new(-1.0), aura_ready: Cell::new(false), aura: Default::default() };
     match key.as_str() {
@@ -347,7 +356,7 @@ fn run_minus_respawn(b: &mut Battle, it: &It) {
 fn make_it(b: &Battle, u: UId, g: &Value, id: &str) -> It {
     let mx = num(g.get("bb").and_then(|bb| bb.get("max_add_count_per_battle")), 0.0);
     let cap = if mx > 0.0 { mx + num(b.units[u].mem.get("commandLayerCapBonus"), 0.0) } else { f64::INFINITY };
-    It { stack_applied: Cell::new(false), unit: u, gid: id.to_string(), key: g.get("effectKey").and_then(|x| x.as_str()).unwrap_or("").to_string(), bb: g.get("bb").cloned().unwrap_or(Value::Object(Default::default())),
+    It { granter: None, cap_rate: Cell::new(0.0), cap_flat: Cell::new(0.0), stack_applied: Cell::new(false), unit: u, gid: id.to_string(), key: g.get("effectKey").and_then(|x| x.as_str()).unwrap_or("").to_string(), bb: g.get("bb").cloned().unwrap_or(Value::Object(Default::default())),
         bb_str: g.get("bbStr").cloned().unwrap_or(Value::Object(Default::default())), payload: false, desc: g.get("desc").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         cap: Cell::new(cap), cap_key: format!("gar:{}:{}", id, b.units[u].id), cnt: Cell::new(0.0), whole_used: Cell::new(0.0), k: Cell::new(-1.0), aura_ready: Cell::new(false), aura: Default::default() }
 }
@@ -387,6 +396,26 @@ fn on_keys(b: &Battle, t: UId, keys: &[i32]) -> bool {
     if b.units[t].side != Side::Ally { return super::kits::body_in_range(b, t, keys); }
     keys.contains(&(b.units[t].tile_r * crate::sim::COLS + b.units[t].tile_c))
 }
+// Only this trait's trigger is varied. Never change control durations,
+// resistance, immunity or what other listeners see as a new status.
+pub(crate) fn control_event(status: &str, entered: bool, count_refresh: bool) -> bool {
+    matches!(status, "sleep" | "stun") && (entered || count_refresh)
+}
+
+pub(crate) fn count_control_refresh(b: &Battle) -> bool {
+    b.kind == "normal" && crate::calibration::full()
+}
+
+#[test]
+fn repeated_control_only_changes_sleep_and_stun_triggers() {
+    for status in ["sleep", "stun"] {
+        assert!(control_event(status, true, false));
+        assert!(!control_event(status, false, false));
+        assert!(control_event(status, false, true));
+    }
+    assert!(!control_event("freeze", true, true));
+}
+
 fn in_garrison_range(b: &Battle, it: &It, t: UId) -> bool { scope_mode(it) == "global" || on_keys(b, t, &range_key_set(b, it)) }
 // enemykilled_inrange is a separate, non-extendable aura on the carrier.
 // A skill may replace the attack grid (notably global healing) without moving this aura.
@@ -610,7 +639,10 @@ pub fn install(b: &mut Battle) {
         // of one form facing one operator give it two garrison_143, two 阿米娅 two garrison_235, two elite 荒芜拉普兰德 every
         // 【叙拉古】 two garrison_145_a. A self-grant (荒芜拉普兰德 to itself) keeps the plain key and adds nothing over a copy
         // it already owns. Off = 0.4.1: one copy per (unit, gid), a second granter's dropped.
-        let per_granter = crate::devfix::on(crate::devfix::GARRISON);
+        let upstream = crate::devfix::on(crate::devfix::GARRISON);
+        let per_granter = if crate::calibration::full() {
+            crate::calibration::per_granter(&id2, upstream)
+        } else { upstream };
         let granter = all[i].gid.clone();
         for t in targets {
             let from = if per_granter && t != unit { Some(unit) } else { None };
@@ -618,6 +650,8 @@ pub fn install(b: &mut Battle) {
             if owned.iter().any(|(x, y)| *x == t && *y == key) { continue; }
             owned.push((t, key));
             let mut it = make_it(b, t, &g2, &id2);
+            // Keep attribution even when equal grants share one ownership key.
+            it.granter = Some(unit);
             if let Some(f) = from { it.cap_key = format!("{}@{}", it.cap_key, b.units[f].id); }
             all.push(it);
         }
@@ -722,7 +756,7 @@ fn dispatch_installers(b: &mut Battle, all: Vec<Rc<It>>) {
             }
             "act3autochess_gar_effect_ex_bond_cnt" => {
                 // AutoChessAddCharacterExtraBondCnt on the buff owner: only that operator's own 卫戍 / 装备 gains grow
-                // (+extra_cnt per gain while it is on the field; two carriers do not add onto the same gain)
+                // Each installed instance adds extra_cnt to an eligible gain after the base cap.
                 b.on("layerGain", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
                     let r = c.reason.as_deref().unwrap_or("");
                     if r != "garrison" && r != "item" { return; }
@@ -777,7 +811,7 @@ fn dispatch_installers(b: &mut Battle, all: Vec<Rc<It>>) {
                 b.on("statusApplied", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
                     let t = match c.target { Some(t) => t, None => return };
                     let st = c.status.as_deref().unwrap_or("");
-                    if (st != "sleep" && st != "stun") || !c.entered { return; }
+                    if !control_event(st, c.entered, count_control_refresh(bt)) { return; }
                     if !(bt.units[t].side == Side::Enemy || (bt.units[t].side == Side::Ally && bt.units[t].kind == Kind::Op)) { return; }
                     for it in list.iter() {
                         if !on_field(bt, it.unit) { continue; }

@@ -108,8 +108,6 @@ fn blessing_holder(b: &mut Battle, unit: UId) -> UId {
 pub fn pallas(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let (t0, t1) = (talent_bb(&chess, 0), talent_bb(&chess, 1));
-    let sid = selected_skill_id(b, u);
-    if sid.as_deref() == Some("skchr_pallas_2") { todo!("pallas skill {:?}", sid); }
     let b1 = rec_bb(skill_rec(&chess, "skchr_pallas_1").as_ref());
     let s1 = SkillSpec { kind: Some("instant".into()), attack: Some(ProfileOv { atk_scale: Some(num(b1.get("atk_scale"), 1.0)), hits: Some(2.0), ..Default::default() }), ..Default::default() };
     // S3 英勇的祝福: ATK +, max targets; the holder (the low-ground operator in front, else herself) gets DEF / block here and
@@ -178,7 +176,7 @@ pub fn pianst(b: &mut Battle, u: UId) -> Kit {
     let echo = num(t0.get("atk_scale"), 0.0);
     let trait_scale = num(trait_bb(&chess).get("atk_scale"), 0.0);
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some("skchr_pianst_2") { todo!("pianst skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some("skchr_pianst_2" | "skchr_pianst_1")) { todo!("pianst skill {:?}", sid); }
     let rec = skill_rec(&chess, "skchr_pianst_2"); let sbb = rec_bb(rec.as_ref());
     let sc = num(sbb.get("atk_scale"), 1.0);
     let s2 = SkillSpec { kind: Some("duration".into()), duration: pos_dur(rec.as_ref()),
@@ -209,7 +207,7 @@ pub fn pianst(b: &mut Battle, u: UId) -> Kit {
                 bt.deal_damage(Some(unit), c.source.unwrap(), DmgOpts { amount: atk * echo, typ: "arts".into(), is_skill: true, attack_type: Some("NORMAL".into()), tags: vec!["pianst:echo".into()], ..Default::default() });
             }
             if !(trait_scale > 0.0) { return; }
-            if !bt.units[unit].skill.as_ref().map(|s| s.active).unwrap_or(false) { return; }
+            if !bt.units[unit].skill.as_ref().map(|s| s.active && s.id == "skchr_pianst_2").unwrap_or(false) { return; }
             let mine = c.source == Some(unit) && d.borrow().is_attack;
             let taken = c.target == Some(unit) && src_enemy && d.borrow().typ != "element" && d.borrow().amount > 0.0;
             if !mine && !taken { return; }
@@ -253,14 +251,23 @@ pub fn ethan(b: &mut Battle, u: UId) -> Kit {
             }), Owner::Unit(unit), true);
         }
         if prob > 0.0 && bind > 0.0 {
-            on_hit_by(b, unit, Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
+            let apply = Rc::new(move |bt: &mut Battle, c: &mut Ctx, rider: bool| {
                 let t = match c.target { Some(t) => t, None => return };
                 let d = match &c.info { Some(d) => d.clone(), None => return };
                 if !d.borrow().is_attack || !is_main_hit(&d.borrow()) || !bt.units[t].alive { return; }
                 let mut p = prob;
                 if bt.units[unit].skill.as_ref().map(|s| s.active && s.id == "skchr_ethan_2").unwrap_or(false) { p *= ts; }
-                if bt.rng.chance(p) { bt.apply_status(t, "bind", StatusOpts { duration: Some(bind), source: Some(unit), ..Default::default() }); }
-            }), 0.0);
+                let rolled = bt.rng.chance(p);
+                if bt.has_hook("arcProc") {
+                    let mut ev = Ctx { source: Some(unit), target: Some(t), amount: if rolled { 1. } else { 0. },
+                        value: serde_json::json!(["bind", rider, false, p]), ..Default::default() };
+                    bt.emit("arcProc", &mut ev);
+                }
+                if rolled { bt.apply_status(t, "bind", StatusOpts { duration: Some(bind), source: Some(unit), ..Default::default() }); }
+            });
+            let regular = apply.clone();
+            on_hit_by(b, unit, Rc::new(move |bt, c| regular(bt, c, false)), 0.0);
+
         }
     });
     Kit { skill, install: Some(install), ..Default::default() }
@@ -272,7 +279,7 @@ pub fn quercu(b: &mut Battle, u: UId) -> Kit {
     let t0 = talent_bb(&chess, 0);
     let scale = num(trait_bb(&chess).get("heal_scale"), 0.75);
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some("skchr_quercu_2") { todo!("quercu skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some("skchr_quercu_2" | "skchr_quercu_1")) { todo!("quercu skill {:?}", sid); }
     let rec = skill_rec(&chess, "skchr_quercu_2"); let sbb = rec_bb(rec.as_ref());
     let sp = num(sbb.get("sp"), 0.0);
     let s2 = SkillSpec { kind: Some("duration".into()), duration: pos_dur(rec.as_ref()), mods: Some(vec![("aspd".into(), num(sbb.get("attack_speed"), 0.0))]),
@@ -305,7 +312,7 @@ pub fn liesel(b: &mut Battle, u: UId) -> Kit {
     let has_talent = t0.get("damage_scale").map(|x| !x.is_null()).unwrap_or(false);
     let (boost, min_n) = (num(t0.get("damage_scale"), 1.0), num(t0.get("min_target_cnt"), 3.0));
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some("skchr_liesel_2") { todo!("liesel skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some("skchr_liesel_2" | "skchr_liesel_1")) { todo!("liesel skill {:?}", sid); }
     let sbb = rec_bb(skill_rec(&chess, "skchr_liesel_2").as_ref());
     let scale = num(sbb.get("atk_scale"), 1.0);
     let n = crate::jsmath::max(1.0, num(sbb.get("max_target_cnt"), 1.0).floor()) as usize;
@@ -371,7 +378,7 @@ pub fn glassb(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let t0 = talent_bb(&chess, 0);
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some("skchr_glassb_2") { todo!("glassb skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some("skchr_glassb_2" | "skchr_glassb_1")) { todo!("glassb skill {:?}", sid); }
     let rec = skill_rec(&chess, "skchr_glassb_2"); let sbb = rec_bb(rec.as_ref());
     let s2 = SkillSpec { kind: Some("duration".into()), duration: pos_dur(rec.as_ref()), mods: Some(vec![("atkPct".into(), num(sbb.get("atk"), 0.0))]),
         targeting: Some(Targeting { max_targets: Some(num(sbb.get("attack@max_target"), 1.0)), range_grid: super::grid_of(rec.as_ref()), ..Default::default() }), ..Default::default() };
@@ -381,16 +388,49 @@ pub fn glassb(b: &mut Battle, u: UId) -> Kit {
     Kit { skill, install: Some(install), ..Default::default() }
 }
 
-// ---------------------------------------------------------------- 陨星 meteo (S1)
+// ---------------------------------------------------------------- 陨星 meteo
 pub fn meteo(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let (t0, tb) = (talent_bb(&chess, 0), trait_bb(&chess));
     let (prob, bonus) = (num(t0.get("prob"), 0.0), num(t0.get("atk"), 0.0));
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some("skchr_meteo_1") { todo!("meteo skill {:?}", sid); }
-    let rec = skill_rec(&chess, "skchr_meteo_1"); let sbb = rec_bb(rec.as_ref());
-    let s1 = SkillSpec { kind: Some(super::charge_kind(rec.as_ref())), attack: Some(ProfileOv { atk_scale: Some(num(sbb.get("atk_scale"), 1.0)), splash_radius: Some(2.0), ..Default::default() }), ..Default::default() };
-    let skill = super::select_spec(b, u, Some(s1), vec![]);
+    let rec = skill_rec(&chess, sid.as_deref().unwrap_or(""));
+    let sbb = rec_bb(rec.as_ref());
+    let mut spec = SkillSpec { kind: Some(super::charge_kind(rec.as_ref())), ..Default::default() };
+    let scale = num(sbb.get("atk_scale"), 1.0);
+    match sid.as_deref() {
+        Some("skchr_meteo_1") => spec.attack = Some(ProfileOv {
+            atk_scale: Some(scale), splash_radius: Some(2.0), ..Default::default()
+        }),
+        Some("skchr_meteo_2") => {
+            let (delta, duration) = (num(sbb.get("def"), 0.), num(sbb.get("duration"), 0.));
+            spec.on_start = Some(Rc::new(move |bt, c| {
+                let h = c.unit;
+                // PRTS 高爆弹头 prefers air. Roll 爆破附着改装 once per shell.
+                let Some(&main) = enemies_in_grid(bt, h, None, 1, Some("fly"), true, false).first() else { return; };
+                let radius = bt.units[h].profile.as_ref().map(|p| p.splash_radius).filter(|&r| r > 0.).unwrap_or(1.1);
+                let (x, y) = (bt.units[main].x, bt.units[main].y);
+                let victims = bt.foes_in_radius(x, y, radius, true);
+                let proc = prob > 0. && bt.rng.next() < prob;
+                let amount = bt.units[h].s().atk * scale * if proc { 1. + bonus } else { 1. };
+                for &e in &victims {
+                    bt.deal_damage(Some(h), e, DmgOpts { amount, typ: "phys".into(), is_skill: true,
+                        tags: vec!["skill".into(), "meteo:burst".into()], ..Default::default() });
+                }
+                for e in victims {
+                    if delta != 0. && duration > 0. && bt.has_hp(e) {
+                        let mut debuff = BuffSpec::new("meteo:def");
+                        debuff.source = Some(h);
+                        debuff.duration = Some(duration);
+                        debuff.mods = Some(vec![("defFlat".into(), delta)]);
+                        bt.add_buff(e, debuff);
+                    }
+                }
+            }));
+        }
+        _ => todo!("meteo skill {:?}", sid),
+    }
+    let skill = Some(Rc::new(spec));
     let pierce = tb.get("def_penetrate_fixed").filter(|x| !x.is_null()).map(|x| num(Some(x), 0.0));
     let install = Rc::new(move |b: &mut Battle, unit: UId| {
         if let Some(p) = pierce { stat_buff(b, unit, "meteo:pierce", vec![("defIgnoreFlat".into(), p)]); }
@@ -408,14 +448,30 @@ pub fn meteo(b: &mut Battle, u: UId) -> Kit {
     Kit { skill, install: Some(install), ..Default::default() }
 }
 
-// ---------------------------------------------------------------- 褐果 chnut (S1)
+// ---------------------------------------------------------------- 褐果 chnut
+fn chnut_scale(previous: &std::cell::Cell<Option<UId>>, target: UId, active: bool, scale: f64) -> f64 {
+    if active && previous.replace(Some(target)) == Some(target) { scale } else { 1. }
+}
+
+#[test]
+fn chestnut_tracks_only_consecutive_patients_in_one_cast() {
+    let prev = std::cell::Cell::new(None);
+    assert_eq!(chnut_scale(&prev, 3, false, 1.35), 1.);
+    assert_eq!(chnut_scale(&prev, 3, true, 1.35), 1.);
+    assert_eq!(chnut_scale(&prev, 3, true, 1.35), 1.35);
+    assert_eq!(chnut_scale(&prev, 4, true, 1.35), 1.);
+    assert_eq!(chnut_scale(&prev, 3, true, 1.35), 1.);
+    prev.set(None);
+    assert_eq!(chnut_scale(&prev, 3, true, 1.35), 1.);
+}
 pub fn chnut(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let (t0, tb) = (talent_bb(&chess, 0), trait_bb(&chess));
     let gscale = num(t0.get("ep_heal_scale"), 1.0);
     let ratio = num(tb.get("ep_heal_ratio"), 0.5);
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some("skchr_chnut_1") { todo!("chnut skill {:?}", sid); }
+    let second = sid.as_deref() == Some("skchr_chnut_2");
+    if !second && sid.as_deref() != Some("skchr_chnut_1") { todo!("chnut skill {:?}", sid); }
     let rec = skill_rec(&chess, "skchr_chnut_1"); let sbb = rec_bb(rec.as_ref());
     let ts = num(sbb.get("trait_scale"), 1.0);
     let direct = Rc::new(std::cell::Cell::new(false));
@@ -462,16 +518,33 @@ pub fn chnut(b: &mut Battle, u: UId) -> Kit {
         bt.heal_element(p, atk * ratio * ts * ground, None);
         d1.set(false);
     })), ..Default::default() } };
-    let skill = super::select_spec(b, u, Some(s1), vec![]);
+    let previous = Rc::new(std::cell::Cell::new(None));
+    let mut cont = 1.;
+    let skill = if second {
+        let sk = b.units[u].def.op().skill.as_ref().unwrap();
+        cont = num(sk.bb.get("attack@heal_continuously_scale"), 1.);
+        let reset = previous.clone();
+        Some(Rc::new(SkillSpec {
+            kind: Some("duration".into()), heal: Some(true),
+            mods: Some(vec![("aspd".into(), num(sk.bb.get("attack_speed"), 0.))]),
+            targeting: Some(Targeting { range_grid: sk.range_grid.clone(), ..Default::default() }),
+            on_start: Some(Rc::new(move |_, _| reset.set(None))),
+            ..Default::default()
+        }))
+    } else { super::select_spec(b, u, Some(s1), vec![]) };
     let install = Rc::new(move |b: &mut Battle, unit: UId| {
         let d2 = direct.clone();
+        let prev = previous.clone();
         b.on("heal", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
             let t = match c.target { Some(t) => t, None => return };
             if c.source != Some(unit) || crate::jsv::truthy(c.extra.get("regen")) || d2.get() { return; }
             let applied = bt.units[unit].s().atk * ratio;
             let low = if crate::realfix::on(crate::realfix::EPMEDIC) { bt.units[t].ground } else { !bt.units[t].is_flying() };
             let ground = if low { gscale } else { 1.0 };
-            let extra = applied * ground - applied;
+            let active = second && bt.units[unit].skill.as_ref().is_some_and(|s| s.active);
+            let mul = chnut_scale(&prev, t, active, cont);
+            c.amount *= mul;
+            let extra = applied * ground * mul - applied;
             if extra > 0.0 { bt.heal_element(t, extra, None); }
         }), 0.0, Owner::Unit(unit), false);
     });
@@ -540,7 +613,7 @@ pub fn fartth(b: &mut Battle, u: UId) -> Kit {
     let (t0, t1) = (super::chess3::t6_pub(b, u, 0), super::chess3::t6_pub(b, u, 1));
     let tb = Value::Object(d.trait_bb.clone());
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some("skchr_fartth_2") { todo!("fartth skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some("skchr_fartth_2" | "skcom_quickattack[3]")) { todo!("fartth skill {:?}", sid); }
     let bb = Value::Object(d.skill.as_ref().map(|s| s.bb.clone()).unwrap_or_default());
     let taunt = num(t1.get("taunt_level"), -1.0);
     let set_allied = |bt: &mut Battle, unit: UId, keys: Option<Vec<i32>>| {
@@ -616,7 +689,7 @@ pub fn thorns(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let (t0, t1, tb) = (talent_bb(&chess, 0), talent_bb(&chess, 1), trait_bb(&chess));
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some("skchr_thorns_3") { todo!("thorns skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some("skchr_thorns_3" | "skcom_atk_up[3]")) { todo!("thorns skill {:?}", sid); }
     let rec3 = skill_rec(&chess, "skchr_thorns_3"); let b3 = rec_bb(rec3.as_ref());
     let r33: Vec<(f64, f64)> = vec![(1.0, 0.0), (1.0, 1.0), (1.0, 2.0), (1.0, 3.0), (0.0, 0.0), (0.0, 1.0), (0.0, 2.0), (0.0, 3.0), (-1.0, 0.0), (-1.0, 1.0), (-1.0, 2.0), (-1.0, 3.0)];
     let grid3 = rec3.as_ref().and_then(|r| r.get("rangeGrid")).and_then(|g| g.as_array()).map(|a| a.iter().map(|p| (p[0].as_f64().unwrap_or(0.0), p[1].as_f64().unwrap_or(0.0))).collect()).unwrap_or(r33);
@@ -704,7 +777,7 @@ pub fn halo(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let (t0, tb) = (talent_bb(&chess, 0), trait_bb(&chess));
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some("skchr_halo_1") { todo!("halo skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some("skchr_halo_1" | "skchr_halo_2")) { todo!("halo skill {:?}", sid); }
     let rec = skill_rec(&chess, "skchr_halo_1"); let sbb = rec_bb(rec.as_ref());
     // version.js chainShape(chess, count, sluggish)
     let falloff = match tb.get("attack@chain.atk_scale").filter(|x| !x.is_null()) { Some(v) => 1.0 - num(Some(v), 1.0), None => 0.15 };
@@ -740,7 +813,7 @@ pub fn leto(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let aspd = num(talent_bb(&chess, 0).get("attack_speed"), 0.0);
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some("skchr_leto_2") { todo!("leto skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some("skchr_leto_2" | "skcom_quickattack[3]")) { todo!("leto skill {:?}", sid); }
     let rec = skill_rec(&chess, "skchr_leto_2"); let sbb = rec_bb(rec.as_ref());
     let saved: Rc<std::cell::RefCell<Option<Rc<crate::sim::professions::Profile>>>> = Default::default();
     let (sv1, sv2) = (saved.clone(), saved.clone());
@@ -782,7 +855,7 @@ pub fn indigo(b: &mut Battle, u: UId) -> Kit {
     let chess = d.raw.clone();
     let t = talent_bb(&chess, 0);
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some("skchr_indigo_2") { todo!("indigo skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some("skchr_indigo_2" | "skchr_indigo_1")) { todo!("indigo skill {:?}", sid); }
     let bb = Value::Object(d.skill.as_ref().map(|s| s.bb.clone()).unwrap_or_default());
     let d_scale = num(bb.get("indigo_s_2[damage].atk_scale"), 0.0);
     let d_iv = num(bb.get("indigo_s_2[damage].interval"), 0.5);
@@ -818,7 +891,7 @@ pub fn indigo(b: &mut Battle, u: UId) -> Kit {
         })),
         after_hit: Some(Rc::new(move |bt: &mut Battle, x: UId, target: Option<UId>, _dealt: f64, _px: f64, _py: f64| {
             let t = match target { Some(t) if bt.units[t].alive && bt.units[t].side == Side::Enemy => t, _ => return };
-            let p = prob * if bt.units[x].skill.as_ref().map(|s| s.active).unwrap_or(false) { ts } else { 1.0 };
+            let p = prob * if bt.units[x].skill.as_ref().map(|s| s.active && s.id == "skchr_indigo_2").unwrap_or(false) { ts } else { 1.0 };
             if p > 0.0 && bt.rng.chance(crate::jsmath::min(1.0, p)) { bt.apply_status(t, "bind", StatusOpts { duration: Some(dur), source: Some(x), ..Default::default() }); }
         })),
         ..Default::default() };

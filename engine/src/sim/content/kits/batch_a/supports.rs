@@ -61,7 +61,7 @@ pub fn cgbird(b: &mut Battle, u: UId) -> Kit {
     let picked = chess.get("skill").and_then(|s| s.get("skillId")).and_then(|x| x.as_str()).map(|s| s.to_string());
     let token_id = chess.get("talents").and_then(|x| x.as_array()).and_then(|a| a.iter().find_map(|t| t.get("tokenKey").and_then(|k| k.as_str()).map(|s| s.to_string()))).unwrap_or_else(|| PHANTOM.into());
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some(S3) { todo!("cgbird skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some(S3 | "skcom_heal_up[3]")) { todo!("cgbird skill {:?}", sid); }
     let s3 = SkillSpec { kind: Some("duration".into()), heal: Some(true), mods: Some(vec![("atkPct".into(), num(b3.get("atk"), 0.0))]),
         targeting: s3r.as_ref().and_then(|r| r.get("rangeGrid")).filter(|g| !g.is_null()).map(|g| Targeting { range_grid: grid_val(Some(g)), ..Default::default() }), ..Default::default() };
     let skill = select_spec(b, u, None, vec![(S3, s3)]);
@@ -474,7 +474,7 @@ pub fn jesca2(b: &mut Battle, u: UId) -> Kit {
     let (b1, b3) = (bb_of(&chess, JESCA_S1), bb_of(&chess, S3));
     let module = chess.get("module").filter(|m| crate::jsv::truthy(m.get("active"))).and_then(|m| m.get("id")).and_then(|x| x.as_str()).map(|s| s.to_string());
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some(S3) { todo!("jesca2 skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some(S3 | "skchr_jesca2_2")) { todo!("jesca2 skill {:?}", sid); }
     let jm: Rc<JescaMem> = Rc::new(JescaMem::default());
     let s3 = SkillSpec { kind: Some("ammo".into()), ammo: num(b3.get("attack@trigger_time"), 20.0),
         targeting: Some(Targeting { range_extend: num(b3.get("ability_range_forward_extend"), 1.0), ..Default::default() }),

@@ -16,7 +16,7 @@ fn has(v: &Value, k: &str) -> bool { v.get(k).map(|x| !x.is_null()).unwrap_or(fa
 
 /// 3_05 斯卡蒂: S2 跃浪击 (on deploy: ATK + for `duration` s), 深海掠食者, 迅捷出击, DRE-Y tide (once a lethal hit), DRE-X ×blocked
 pub fn skadi(b: &mut Battle, u: UId) -> Kit {
-    need_skill(b, u, "skadi", &["skchr_skadi_2", "skchr_skadi_3"]);
+    need_skill(b, u, "skadi", &["skcom_quickattack[3]", "skchr_skadi_2", "skchr_skadi_3"]);
     let bb = sel_bb(b, u);
     let (t0, t1) = (tbb(b, u, 0), tbb(b, u, 1));
     let tb = trait_bb_def(b, u);
@@ -35,6 +35,7 @@ pub fn skadi(b: &mut Battle, u: UId) -> Kit {
         skill,
         talents: vec![
             Rc::new(move |bt: &mut Battle, unit: UId| { // 编入队伍时: every Abyssal Hunter of this player
+                if crate::sim::roster::enabled(bt) { return; }
                 let list = bt.ally_units.clone();
                 for a in list {
                     let ok = bt.units[a].kind == Kind::Op && bt.units[a].owner_id == bt.units[unit].owner_id
@@ -352,7 +353,7 @@ pub fn slbell(b: &mut Battle, u: UId) -> Kit {
 
 /// 3_16 蛇屠箱: S2 壳状防御 (no attack, block +, DEF +, regen), 防御专精 DEF +, PRO-X DEF + while blocking
 pub fn snakek(b: &mut Battle, u: UId) -> Kit {
-    need_skill(b, u, "snakek", &["skchr_snakek_2"]);
+    need_skill(b, u, "snakek", &["skcom_def_up[2]", "skchr_snakek_2"]);
     let bb = sel_bb(b, u);
     let t0 = tbb(b, u, 0);
     let tb = trait_bb_def(b, u);
@@ -512,7 +513,7 @@ fn acquire(b: &mut Battle, unit: UId, rel: &mut Rel) {
 
 /// 3_20 耶拉: S2 心随意动 (kjeraRelease, restart false: +attack@cnt drones locked per enemy, ATK +, cold rolls), 低眉 ATK +
 pub fn kjera(b: &mut Battle, u: UId) -> Kit {
-    need_skill(b, u, "kjera", &["skchr_kjera_2"]);
+    need_skill(b, u, "kjera", &["skcom_atk_up[3]", "skchr_kjera_2"]);
     let bb = sel_bb(b, u);
     let t0 = tbb(b, u, 0);
     let n = 1 + crate::jsmath::max(0.0, n3(bb.get("attack@cnt"), 0.0).floor()) as usize;

@@ -92,13 +92,40 @@ pub fn heyak(b: &mut Battle, u: UId) -> Kit {
         install: Some(Rc::new(move |bt: &mut Battle, unit: UId| {
             if pen > 0.0 { stat_buff(bt, unit, "trait:heyak:resIgnore", vec![("resIgnoreFlat".into(), pen)]); }
             if sp > 0.0 {
-                bt.on("damaged", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
-                    if c.source != Some(unit) { return; }
-                    let d = match &c.info { Some(d) => d.clone(), None => return };
-                    let ok = { let d = d.borrow(); d.is_attack && !d.is_splash && !tagged(&d, AWAY_TAG) };
-                    if !ok || !c.target.map(|t| is_elite_enemy(b2, t)).unwrap_or(false) { return; }
-                    give_sp(b2, unit, sp, "trait");
-                }), 0.0, Owner::Unit(unit), false);
+
+                let probe = bt.kind == "normal" && bt.units[unit].skill.as_ref()
+                    .is_some_and(|s| s.id == "skchr_heyak_1");
+                for (channel, rider) in [("damaged", false), ("arcaneImpact", true)] {
+                    if rider && !(probe && crate::calibration::full()) { continue; }
+
+                    bt.on(channel, Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
+                        if c.source != Some(unit) { return; }
+                        let (Some(target), Some(info)) = (c.target, &c.info) else { return };
+                        let (attack, enhanced) = {
+                            let d = info.borrow();
+                            if !d.is_attack || d.is_splash || tagged(&d, AWAY_TAG) { return; }
+                            (d.attack_id, d.is_skill)
+                        };
+                        let trace = b2.has_hook("heyakCredit");
+                        let elite = is_elite_enemy(b2, target);
+                        if !elite && !trace { return; }
+                        let Some(s) = b2.units[unit].skill.as_ref() else { return };
+                        let left = (s.attack_lock_until - b2.time) / b2.dt;
+                        let before = (s.charges, s.sp);
+                        let reason = if !elite { "rank" }
+
+                            else { "request" };
+                        let credited = if reason == "request" { give_sp(b2, unit, sp, "trait") } else { 0. };
+                        if trace {
+                            let after = b2.units[unit].skill.as_ref().map(|s| (s.charges, s.sp));
+                            let mut event = Ctx { source: Some(unit), target: Some(target), amount: credited,
+                                value: serde_json::json!([attack, enhanced, rider, reason,
+                                    left.is_finite().then(|| left.round()), before, after]),
+                                ..Default::default() };
+                            b2.emit("heyakCredit", &mut event);
+                        }
+                    }), 0.0, Owner::Unit(unit), false);
+                }
             }
             let sid_rt = bt.units[unit].skill.as_ref().map(|s| s.id.clone());
             if sid_rt.as_deref() == Some("skchr_heyak_2") {
@@ -124,11 +151,9 @@ pub fn heyak(b: &mut Battle, u: UId) -> Kit {
             if sid_rt.as_deref() != Some("skchr_heyak_1") { return; }
             on_hit_by(bt, unit, Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
                 let d = c.info.clone().unwrap();
-                let single = {
-                    let d = d.borrow();
-                    d.is_attack && d.is_skill && tagged(&d, "heyak:single")
-                };
-                if !single { return; }
+                let single = tagged(&d.borrow(), "heyak:single");
+                if !d.borrow().is_attack || !d.borrow().is_skill || !single { return; }
+
                 if lev > 0.0 { status(b2, c.target.unwrap(), "levitate", lev, None, Some(unit)); }
             }), 10.0);
         })),

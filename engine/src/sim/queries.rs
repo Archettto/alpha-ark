@@ -2,7 +2,7 @@
 use super::hooks::Ctx;
 use super::unit::*;
 use super::{Battle, COLS, ENEMY_COLLIDER_RADIUS, ROWS};
-use crate::detmath::{hypot, round_half_even};
+use crate::detmath::{round_half_even};
 use crate::game::Dir;
 use std::cmp::Ordering;
 
@@ -40,6 +40,61 @@ pub fn absolute_range_keys(grid: &[(f64, f64)], r: i32, c: i32, dir: Dir, extend
 /// a profile's targeting fields read by canTargetEnemy
 #[derive(Clone, Copy, Default)]
 pub struct TargetRule { pub hit_sleep: bool, pub can_hit_fly: bool, pub doll_hits_fly: bool, pub ground_only: bool }
+
+// Comparator experiment for PRTS 仇恨 filter 4. Keep the near-zero
+// interval exact and distinguish 0.1 from the adjacent open bucket.
+fn threat_key(d: f64) -> f64 {
+    threat_bucket(d, 10.)
+}
+
+// PRTS 仇恨, filters 4 and 76 have a coarser ordinary weight.
+// AlphaArk priorities are a proxy; the original filter IDs are not exported.
+pub(crate) fn threat_bucket(d: f64, scale: f64) -> f64 {
+    if d.abs() <= 1. / scale { return d; }
+    if d.abs() < 2. / scale { return (1.5 / scale).copysign(d); }
+    (d * scale).trunc() / scale
+}
+
+fn filter_distance(d: f64, priority: Option<&str>) -> f64 {
+    if priority.is_none() { threat_key(d) } else { threat_bucket(d, 1000.) }
+}
+
+fn resumes_contact(last: &serde_json::Value, blocker: UId, deployment: u64, time: f64) -> bool {
+    last[0].as_u64() == Some(blocker as u64)
+        && last[1].as_u64() == Some(deployment)
+        && last[2].as_f64().is_some_and(|until| time <= until + 1e-9)
+}
+
+#[test]
+fn recontact_expires_and_cannot_cross_deployment_or_owner() {
+    let mark = serde_json::json!([3, 9, 10., 0.6]);
+    assert!(resumes_contact(&mark, 3, 9, 10.));
+    assert!(!resumes_contact(&mark, 3, 9, 10. + super::TICK));
+    assert!(!resumes_contact(&mark, 3, 10, 9.9));
+    assert!(!resumes_contact(&mark, 4, 9, 9.9));
+}
+
+#[test]
+fn special_priority_does_not_inherit_the_default_tenth() {
+    assert_eq!(filter_distance(2.3112, None), filter_distance(2.3149, None));
+    assert!(filter_distance(2.3112, Some("fly")) < filter_distance(2.3149, Some("fly")));
+    assert_eq!(filter_distance(2.3112, Some("fly")), filter_distance(2.3119, Some("fly")));
+    for sign in [-1., 1.] {
+        let fine = |d: f64| sign * filter_distance(sign * d, Some("ground"));
+        assert!(fine(0.0005) < fine(0.001));
+        assert!(fine(0.001) < fine(0.0011));
+        assert!(fine(0.0019) < fine(0.002));
+    }
+}
+
+#[test]
+fn threat_step_preserves_ties_and_small_distances() {
+    assert_eq!(threat_key(4.604), threat_key(4.699));
+    assert!(threat_key(4.699) < threat_key(4.7));
+    assert!(threat_key(0.09) < threat_key(0.1));
+    assert!(threat_key(0.1) < threat_key(0.101));
+    assert!(threat_key(-0.101) < threat_key(-0.1));
+}
 
 impl Battle {
     /// targeting.js enemyStealthed(e)
@@ -89,10 +144,18 @@ impl Battle {
         let air_first = priority == Some("fly");
         // "hatredDesc" (hatred, descending) does not put the blocked enemy first
         let prefer_blocked = priority != Some("hatredDesc");
+
+        let grid = self.kind == "normal" && crate::calibration::full();
+
+        let by_filter = self.kind == "normal" && crate::calibration::full();
+        let audit = self.has_hook("targetRank");
+        let mut details = vec![];
         let (ax, ay) = (self.units[attacker].x, self.units[attacker].y);
         let mut keyed: Vec<(UId, f64, f64, f64, f64, f64)> = vec![];
         for &e in cands.iter() {
-            let b = if prefer_blocked && self.units[e].blocked_by == Some(attacker) { 0.0 } else { 1.0 };
+            let ranged = crate::calibration::full()
+                && self.units[attacker].kind == Kind::Op && self.units[attacker].def.op().position == "RANGED";
+            let b = if prefer_blocked && !ranged && self.units[e].blocked_by == Some(attacker) { 0.0 } else { 1.0 };
             let p = match priority {
                 None | Some("hatredDesc") => 0.0,
                 Some("fly") => if self.units[e].is_flying() { 0.0 } else { 1.0 },
@@ -110,11 +173,27 @@ impl Battle {
                 Some(o) => todo!("target priority {}", o),
             };
             let t = -self.units[e].s().taunt;
-            let d = self.remaining_distance(e);
+            let old = self.remaining_distance(e);
+            let cost = if grid || audit { super::ai::threat_distance(self, e).unwrap_or(old) } else { old };
+            let raw = if grid { cost } else { old };
+            let d = if by_filter { filter_distance(raw, priority) }
+                    else { raw };
+            if audit {
+                let u = &self.units[e];
+                details.push(serde_json::json!([e, b, p, t, old, cost, d, u.spawn_seq, [u.x, u.y],
+                    u.route.motion.cursor(u.x, u.y), u.blocked_by]));
+            }
             keyed.push((e, b, p, if t == 0.0 { 0.0 } else { t }, d, self.units[e].spawn_seq as f64));
         }
-        keyed.sort_by(|a, b| js_chain(&[if air_first { a.2 - b.2 } else { 0.0 }, a.1 - b.1, a.2 - b.2, a.3 - b.3, a.4 - b.4, a.5 - b.5]));
+        {
+            keyed.sort_by(|a, b| js_chain(&[if air_first { a.2 - b.2 } else { 0.0 }, a.1 - b.1, a.2 - b.2, a.3 - b.3, a.4 - b.4, a.5 - b.5]));
+        }
         for (i, k) in keyed.iter().enumerate() { cands[i] = k.0; }
+        if audit {
+            let mut ctx = Ctx { source: Some(attacker), targets: cands.clone(),
+                value: serde_json::json!([priority, details]), ..Default::default() };
+            self.emit("targetRank", &mut ctx);
+        }
     }
     /// targeting.js sortAllyTargets(enemy, cands)
     pub fn sort_ally_targets(&mut self, enemy: UId, cands: &mut Vec<UId>) {
@@ -275,7 +354,6 @@ impl Battle {
         }
         out
     }
-    /// foesInRadius(x, y, r, centre)
     /// queries.js allyTargetsInKeys(keys, attacker): the registered ally targets (set_ally_target) standing on one of `keys`,
     /// alive and deployed — never for an attacker that is one itself. Empty while none is registered.
     pub fn ally_targets_in_keys(&self, keys: &[i32], attacker: UId) -> Vec<UId> {
@@ -297,6 +375,7 @@ impl Battle {
     }
     /// queries.js isAllyTarget(unit)
     pub fn is_ally_target(&self, unit: UId) -> bool { self.ally_targets.contains(&unit) }
+    /// foesInRadius(x, y, r, centre)
     pub fn foes_in_radius(&mut self, x: f64, y: f64, r: f64, centre: bool) -> Vec<UId> {
         let out = self.enemies_in_radius(x, y, r, centre);
         let mut res = vec![];
@@ -341,21 +420,24 @@ impl Battle {
         let w = self.units[e].block_weight;
         let mut best: Option<UId> = None; let mut bd = f64::INFINITY;
         let fly = self.units[e].is_flying();
-        for r in r0 - 1..=r0 + 1 {
-            if r < 0 || r >= ROWS { continue; }
-            for c in c0 - 1..=c0 + 1 {
-                if c < 0 || c >= COLS || (!fly && r != r0 && c != c0) { continue; }
-                let o = match self.occ[(r * COLS + c) as usize] { Some(o) => o, None => continue };
-                if self.units[o].leth_pursuit { continue; }
-                if !self.blocker_for(o, e, w, fly) { continue; }
-                let (ex, ey) = (self.units[e].x, self.units[e].y);
-                let d2 = (ex - c as f64) * (ex - c as f64) + (ey - r as f64) * (ey - r as f64);
-                let k = if fly { 1.0 + self.units[o].s().block_radius_scale } else { 1.0 };
-                let r2 = if self.units[o].kind == Kind::Device { BLOCK_RADIUS_SQ_DEVICE } else if fly { BLOCK_RADIUS_SQ_FLY * k * k } else { BLOCK_RADIUS_SQ_GROUND };
-                if d2 < r2 && d2 < bd { best = Some(o); bd = d2; }
+        // Flying targets and moving pursuit tokens retain the engine's own contact path.
+        if fly || !crate::calibration::full() {
+            for r in r0 - 1..=r0 + 1 {
+                if r < 0 || r >= ROWS { continue; }
+                for c in c0 - 1..=c0 + 1 {
+                    if c < 0 || c >= COLS || (!fly && r != r0 && c != c0) { continue; }
+                    let o = match self.occ[(r * COLS + c) as usize] { Some(o) => o, None => continue };
+                    if self.units[o].leth_pursuit { continue; }
+                    if !self.blocker_for(o, e, w, fly) { continue; }
+                    let (ex, ey) = (self.units[e].x, self.units[e].y);
+                    let d2 = (ex - c as f64) * (ex - c as f64) + (ey - r as f64) * (ey - r as f64);
+                    let k = if fly { 1.0 + self.units[o].s().block_radius_scale } else { 1.0 };
+                    let r2 = if self.units[o].kind == Kind::Device { BLOCK_RADIUS_SQ_DEVICE } else if fly { BLOCK_RADIUS_SQ_FLY * k * k } else { BLOCK_RADIUS_SQ_GROUND };
+                    if d2 < r2 && d2 < bd { best = Some(o); bd = d2; }
+                }
             }
         }
-        if self.mem_bits & 2 != 0 {
+        if self.mem_bits & 2 != 0 && (fly || !self.scan_notes()) {
             for i in 0..self.ally_units.len() {
                 let o = self.ally_units[i];
                 { let x = &self.units[o]; if !x.leth_pursuit || x.kind != Kind::Token || !x.alive || !x.deployed { continue; } }
@@ -368,11 +450,148 @@ impl Battle {
             }
         }
         let u = match best { Some(u) => u, None => return false };
+        self.attach_block(u, e);
+        true
+    }
+
+    fn free_block_offset(&self, owner: UId, (x, y): (f64, f64)) -> bool {
+        let pad = 0.5 + ENEMY_COLLIDER_RADIUS;
+        for r in (y - pad).ceil() as i32..=(y + pad).floor() as i32 {
+            for c in (x - pad).ceil() as i32..=(x + pad).floor() as i32 {
+                let dx = ((x - c as f64).abs() - 0.5).max(0.);
+                let dy = ((y - r as f64).abs() - 0.5).max(0.);
+                if dx * dx + dy * dy < ENEMY_COLLIDER_RADIUS.powi(2)
+                    && !self.grid.ground_passable(r, c, false) { return false; }
+            }
+        }
+        self.units[owner].blocking.iter().all(|&id| {
+            let other = &self.units[id];
+            let (a, b) = other.route.motion.separation.as_ref()
+                .map_or((other.x, other.y), |s| s.goal);
+            (a - x).powi(2) + (b - y).powi(2) >= (2. * ENEMY_COLLIDER_RADIUS).powi(2)
+        })
+    }
+
+    fn attach_block(&mut self, u: UId, e: UId) {
+        // Test whether a short loss of contact resets the animation sequence.
+        // Never restore a swing, target or time remaining from an earlier hit.
+        if self.kind == "normal" && crate::calibration::full() {
+            if let Some(last) = self.units[e].mem.remove("releasedContact") {
+                if resumes_contact(&last, u, self.units[u].deploy_seq as u64, self.time) {
+                    self.units[e].mem.insert("openedContact".into(), true.into());
+                    // The hit and release can precede enemy_attack's next
+                    // opportunity to consume the intro-to-repeat transition.
+                    // Carry only a pending transition. Cooldown kept running.
+                    if let Some(wind) = last[3].as_f64() {
+                        self.units[e].mem.insert("introWind".into(), wind.into());
+                    }
+                }
+            }
+        }
+        let slide = self.kind == "normal" && crate::calibration::full()
+            && self.units[e].motion == "WALK" && (self.units[u].kind == Kind::Op);
+        if slide && self.units[e].unbalance_until <= self.time + 1e-9 {
+            let center = (self.units[u].x, self.units[u].y);
+            let pos = (self.units[e].x, self.units[e].y);
+            if let Some(goal) = super::steering::ring(center, pos) {
+                let dest = if crate::calibration::full() && self.units[u].blocking.is_empty() {
+                    super::steering::approach_ring(center, goal, self.units[e].route.motion.velocity,
+                        |q| self.free_block_offset(u, q))
+                } else if crate::calibration::full() {
+                    super::steering::clear_ring(center, goal, |q| self.free_block_offset(u, q))
+                } else { Some(goal) };
+                self.units[e].route.motion.separation = dest.map(super::steering::Separation::new);
+            }
+        }
+        // Keep the real contact threshold. This probe only considers
+        // where an isolated, already blocked enemy could settle.
+
         self.units[e].blocked_by = Some(u);
         self.units[u].blocking.push(e);
         self.units[e].moving = false;
         if self.has_hook("blocked") { let mut c = Ctx { unit: Some(u), enemy: Some(e), ..Default::default() }; c.extra.insert("blocker".into(), (u as u64).into()); self.emit("blocked", &mut c); }
-        true
+    }
+
+    fn scan_notes(&self) -> bool {
+        false
+    }
+
+    /// Scan grounded contacts relative to deployment. Stable ties keep enemy list order.
+    pub(super) fn scan_ground_contacts(&mut self) {
+        let (prior_gate, prior_rank) = (false, false);
+        let log_delta = self.has_hook("scanDelta");
+        for i in 0..self.ally_units.len() {
+            if self.end_req.is_some() { return; }
+            let u = self.ally_units[i];
+            let op = &self.units[u];
+            let (r, c) = (op.tile_r, op.tile_c);
+            if !op.alive || !op.deployed || r < 0 || c < 0 || r >= ROWS || c >= COLS { continue; }
+            // Pursuit summons do not occupy a deployment slot. Always use
+            // their actual position, also when sharing a tile with an operator.
+            let (cx, cy) = if op.leth_pursuit {
+                if !self.scan_notes() || op.kind != Kind::Token { continue; }
+                (op.x, op.y)
+            } else {
+                if self.occ[(r * COLS + c) as usize] != Some(u) { continue; }
+                (c as f64, r as f64)
+            };
+            let birth = (op.deployed_at / self.dt).round().max(0.) as u64;
+            if self.tick_count.saturating_sub(birth) % 3 != 0 { continue; }
+            if !self.blocker_for(u, u, 0., false) { continue; }
+            let limit = if self.units[u].kind == Kind::Device { BLOCK_RADIUS_SQ_DEVICE } else { BLOCK_RADIUS_SQ_GROUND };
+            let mut near = Vec::new();
+            let mut samples = Vec::new();
+            for &e in &self.enemies {
+                let enemy = &self.units[e];
+                if !enemy.alive || enemy.hidden || enemy.blocked_by.is_some() || enemy.kind == Kind::Device { continue; }
+                // Independent ground-scan control. Existing slots are
+                // managed by displacement and never freed by this gate.
+
+                // Isolate a boundary crossing from a change of nearest candidate.
+                // Nothing in this probe writes back position or navigation state.
+                let distance = |x: f64, y: f64| (x - cx).powi(2) + (y - cy).powi(2);
+                let current = distance(enemy.x, enemy.y);
+                let previous = self.contact_positions.get(e).copied().flatten()
+                    .map_or(current, |(x, y)| distance(x, y));
+                let gate = if prior_gate { previous } else { current };
+                let rank = if prior_rank { previous } else { current };
+                if log_delta && (current < limit || previous < limit) {
+                    samples.push((e, previous, current, gate < limit, rank));
+                }
+                if gate < limit { near.push((e, rank)); }
+            }
+            if !samples.is_empty() {
+                let mut event = Ctx { source: Some(u), amount: limit,
+                    value: serde_json::json!([birth, prior_gate, prior_rank, samples]), ..Default::default() };
+                self.emit("scanDelta", &mut event);
+            }
+            near.sort_by(|a,b| a.1.total_cmp(&b.1));
+            if !near.is_empty() && self.has_hook("contactScan") {
+                let mut ctx = Ctx { unit: Some(u), ..Default::default() };
+                ctx.extra.insert("near".into(), serde_json::json!(near));
+                self.emit("contactScan", &mut ctx);
+            }
+            // Only deaths consume a slot until the next frame in this
+            // probe. A live release or a new deployment is not penalized.
+            let reserved: f64 = self.spent_slots.iter()
+                .filter(|&&(owner, seq, _)| owner == u && seq == self.units[u].deploy_seq)
+                .map(|entry| entry.2).sum();
+            if self.has_hook("slotScan") && (!near.is_empty() || !self.units[u].blocking.is_empty() || reserved > 0.) {
+                let mut event = Ctx { source: Some(u), amount: reserved,
+                    value: serde_json::json!([birth,self.units[u].blocking,near]), ..Default::default() };
+                self.emit("slotScan", &mut event);
+            }
+            for (e, _) in near {
+                if self.end_req.is_some() { return; }
+                if !self.units[e].alive || self.units[e].blocked_by.is_some() || self.units[e].is_flying() { continue; }
+                let f = self.units[e].s().flags;
+                if f.has("unblockable") || f.has("levitate") || f.has("fear") || f.has("sleep") { continue; }
+                if self.blocker_for(u, e, self.units[e].block_weight + reserved, false) {
+                    self.attach_block(u, e);
+
+                }
+            }
+        }
     }
     /// blockedTargets(u, profile)
     pub fn blocked_targets(&mut self, u: UId, p: Option<TargetRule>) -> Vec<UId> {
@@ -396,6 +615,7 @@ impl Battle {
     pub fn unblock(&mut self, e: UId) {
         let bl = match self.units[e].blocked_by { Some(b) => b, None => return };
         if let Some(i) = self.units[bl].blocking.iter().position(|&x| x == e) { self.units[bl].blocking.remove(i); }
+
         self.units[e].blocked_by = None;
         self.block_ended(e, bl);
     }
@@ -412,6 +632,54 @@ impl Battle {
     /// event in the phase that ended the block, before the allies' swings that tick. Only SH_DEV_FIXES=tumor listens
     /// (content/enemies.rs), so with it off no event is built and this is 0.4.1's stealth_switch.
     pub fn block_ended(&mut self, e: UId, blocker: UId) {
+        self.units[e].route.motion.separation = None;
+
+        if crate::calibration::full() {
+            if self.kind == "normal" && crate::calibration::full() && self.units[e].alive
+                && self.units[blocker].alive && self.units[e].unbalance_until > self.time
+                && self.units[e].mem.contains_key("openedContact") && !self.units[e].swing
+                && self.units[e].atk_cd > 0. {
+                let intro = self.units[e].mem.get("introWind").and_then(|v| v.as_f64());
+                let mark = serde_json::json!([blocker, self.units[blocker].deploy_seq,
+                                              self.time + self.units[e].atk_cd, intro]);
+                self.units[e].mem.insert("releasedContact".into(), mark);
+            }
+            self.units[e].mem.remove("openedContact");
+            self.units[e].mem.remove("introWind");
+        }
+        // Separate bound on a hit *already delivered*. Test whether a short
+        // break in contact spends the remaining attack interval preparing the
+        // next blow. The credit is specific to one deployment, not one tile.
+
+        // A blocker change must never silently redirect a projectile or an
+        // already landed hit. Only cache the remaining time of one melee swing.
+        // Narrow control: the old target left play. Losing contact with
+        // a living blocker (for example on a push) is a different case.
+        let removed = !self.units[blocker].alive && crate::calibration::full();
+        if self.kind == "normal" && (removed)
+            && self.units[e].alive && self.units[e].swing
+            && self.units[e].swing_targets.as_deref() == Some(&[blocker][..])
+            && self.units[e].mem.get("_profileMelee").and_then(|v| v.as_bool())
+                .unwrap_or_else(|| self.units[e].def.enemy_rc().apply_way == "MELEE") {
+            let actor = &mut self.units[e];
+            let left = actor.atk_cd.max(0.0);
+
+            actor.swing = false;
+            actor.swing_targets = None;
+            actor.swing_deployment = None;
+            actor.atk_cd = 0.0;
+            if self.has_hook("windRelease") {
+                let mut c = Ctx { source: Some(e), target: Some(blocker), amount: left / self.dt, ..Default::default() };
+                self.emit("windRelease", &mut c);
+            }
+        }
+        if self.kind == "normal" && (crate::calibration::push_window() > 0)
+            && self.units[e].unbalance_until > self.time + 1e-9
+            && self.units[e].swing_targets.as_deref() == Some(&[blocker][..]) {
+            self.units[e].swing = false;
+            self.units[e].swing_targets = None;
+            self.units[e].swing_deployment = None;
+        }
         self.stealth_switch(e);
         if self.has_hook("unblocked") { let mut c = Ctx { unit: Some(blocker), enemy: Some(e), ..Default::default() }; c.extra.insert("blocker".into(), (blocker as u64).into()); self.emit("unblocked", &mut c); }
     }

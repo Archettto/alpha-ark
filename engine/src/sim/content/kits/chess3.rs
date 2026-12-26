@@ -148,7 +148,6 @@ pub fn malist(b: &mut Battle, u: UId) -> Kit {
     let insight: crate::sim::professions::DmgMulFn = Rc::new(move |bt: &mut Battle, _u: UId, _t: UId| if bt.rng.chance(prob) { sc } else { 1.0 });
     let sk = SkillSpec { kind: Some(if charges > 1.0 { "charges" } else { "instant" }.into()),
         attack: Some(ProfileOv { atk_scale: Some(num(bb.get("atk_scale"), 1.0)), hits: Some(hits), funnel_body_hits: Some(hits), dmg_type: Some("arts".into()), dmg_mul_fn: Some(insight.clone()), ..Default::default() }), ..Default::default() };
-    if d.skill.as_ref().map(|s| s.id.as_str()) == Some("skcom_quickattack[3]") { todo!("malist statSkill"); }
     let skill = select_spec(b, u, Some(sk), vec![]);
     Kit {
         skill,
@@ -201,19 +200,104 @@ pub fn bldsk(b: &mut Battle, u: UId) -> Kit {
                 }), 0.0, Owner::Unit(unit), false);
             }
             if !s1 { return; }
-            let bandage: Rc<std::cell::Cell<Option<UId>>> = Rc::new(std::cell::Cell::new(None));
+            // A charge can disappear several frames before the red heart.
+            // Test the HP threshold at acquisition and keep the bonus tied
+            // to this cast, even if another medic heals during the windup.
+
+            // Both animation paths emit windupStart with the same due-frame contract.
+            // Only one path owns an attack. A queued bonus is consumed at most once.
+
+            let lock = false;
+            // Probe an AUTO charge spent while waiting for the next normal
+            // heal. Reserve one bonus, not a target or an extra attack.
+            let early = bt.kind == "normal" && crate::calibration::full();
+            let reserved = Rc::new(std::cell::Cell::new(None::<u64>));
+            // Probe the orange-bar tail after the *bonus* heal only.
+            // The observed 18-20 ticks at 30 Hz are a visual estimate.
+            // A redeployment must not inherit the previous cast's lock.
+
+            let recovery = Rc::new(std::cell::Cell::new(None::<(u64, u64)>));
+            let active = move |b: &Battle, until: &std::cell::Cell<Option<(u64, u64)>>| {
+                until.get().is_some_and(|(seq, end)| seq == b.units[unit].deploy_seq && b.tick_count < end)
+            };
+
+            // A pre-charge is owned by a single deployment. Test cancellation
+            // before acquisition independently of target priority and of the
+            // post-lock animation. No charge or SP refund is assumed.
+
+            if early {
+                let pending = reserved.clone();
+                let until = recovery.clone();
+                bt.on("tick", Rc::new(move |b2: &mut Battle, _| {
+                    let op = &b2.units[unit];
+                    if !op.alive || !op.deployed || op.hidden || op.windup.is_some()
+                        || active(b2, &until)
+                        || pending.get() == Some(op.deploy_seq)
+                        || !op.skill.as_ref().is_some_and(|s| s.ready()) { return; }
+                    let seq = op.deploy_seq;
+                    let keys = op.range_keys.clone();
+                    let flags = b2.units[unit].s().flags;
+                    if flags.has("silence") || flags.has("stun") || flags.has("disarm") { return; }
+                    let pool = b2.injured_allies_in_keys(&keys, unit, false);
+                    if let Some(&t) = pool.first() {
+                        if b2.units[t].hp_ratio() < 0.5 && b2.skill_activate(unit, "DEFAULT", false) {
+                            pending.set(Some(seq));
+
+                            if b2.has_hook("bandageStep") {
+                                let mut ev = Ctx { source: Some(unit), target: Some(t),
+                                    amount: b2.units[t].hp_ratio(), value: serde_json::json!(["reserve", seq]),
+                                    ..Default::default() };
+                                b2.emit("bandageStep", &mut ev);
+                            }
+                        }
+                    }
+                }), 0., Owner::Unit(unit), false);
+            }
+            let bandage = Rc::new(std::cell::Cell::new(None));
             let skip = Rc::new(std::cell::Cell::new(false));
             let (bd1, bd2, sk1, sk2) = (bandage.clone(), bandage, skip.clone(), skip);
-            bt.on("beforeAttack", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
+            let until = recovery.clone();
+            bt.on(if lock { "windupStart" } else { "beforeAttack" }, Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
                 if c.attacker != Some(unit) { return; }
+                bd1.set(None);
+                if active(b2, &until) { return; }
                 let t = match c.targets.first() { Some(&t) => t, None => return };
-                if b2.units[t].side != Side::Ally || b2.units[t].hp_ratio() >= 0.5 || !b2.units[unit].skill.as_ref().map(|s| s.ready()).unwrap_or(false) || b2.units[unit].s().flags.has("silence") { return; }
-                if b2.skill_activate(unit, "DEFAULT", false) { bd1.set(Some(t)); }
+                if b2.units[t].side != Side::Ally { return; }
+                // Alternative: keep the already purchased bonus until the
+                // next injured target below 50%. Never re-charge this action.
+
+                let armed = early && reserved.take() == Some(b2.units[unit].deploy_seq);
+                if armed || (b2.units[t].hp_ratio() < 0.5
+                    && b2.units[unit].skill.as_ref().is_some_and(|s| s.ready())
+                    && !b2.units[unit].s().flags.has("silence")
+                    && b2.skill_activate(unit, "DEFAULT", false)) {
+                    let due = b2.tick_count + c.extra.get("ticks").and_then(|v| v.as_u64()).unwrap_or(0);
+                    bd1.set(Some((t, b2.units[t].deploy_seq, due)));
+                    if b2.has_hook("bandageStep") {
+                        let mut ev = Ctx { source: Some(unit), target: Some(t),
+                            amount: b2.units[t].hp_ratio(), value: serde_json::json!(["lock", due, armed]),
+                            ..Default::default() };
+                        b2.emit("bandageStep", &mut ev);
+                    }
+                }
             }), 5.0, Owner::Unit(unit), false);
-            bt.on("attack", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
+            // PRTS 紧急包扎 applies the extra heal before the regular heal.
+            // On a no-windup release the priority-5 handler above spends
+            // the charge first. Re-evaluate HP-dependent bonuses per heal.
+            let first = bt.kind == "normal" && crate::calibration::full();
+            bt.on(if first { "beforeAttack" } else { "attack" }, Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
                 if c.attacker != Some(unit) { return; }
-                let t = match bd2.get() { Some(t) => t, None => return };
-                bd2.set(None); sk1.set(true);
+                let Some((t, seq, due)) = bd2.take() else { return };
+                if lock && (b2.tick_count != due || b2.units[t].deploy_seq != seq || !c.targets.contains(&t)) { return; }
+
+                if b2.has_hook("bandageStep") {
+                    let mut ev = Ctx { source: Some(unit), target: Some(t),
+                        amount: b2.units[t].hp_ratio(), value: serde_json::json!(["apply", due]),
+                        ..Default::default() };
+                    b2.emit("bandageStep", &mut ev);
+                }
+
+                sk1.set(true);
                 if b2.units[t].alive { let mh = b2.units[t].s().max_hp; b2.heal(unit, t, mh * ratio, Default::default()); }
             }), 0.0, Owner::Unit(unit), false);
             bt.on("spGain", Rc::new(move |_b2: &mut Battle, c: &mut Ctx| { if c.unit == Some(unit) && c.reason.as_deref() == Some("attack") && sk2.get() { sk2.set(false); c.amount = 0.0; } }), 0.0, Owner::Unit(unit), false);

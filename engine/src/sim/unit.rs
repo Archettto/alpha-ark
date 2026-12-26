@@ -249,6 +249,7 @@ pub struct Unit {
     pub hp: f64, pub alive: bool, pub deployed: bool, pub removed: bool, pub blocking: Vec<UId>, pub blocked_by: Option<UId>, pub eb_multi: bool,
     pub(super) ally_swing: Option<Box<super::windup::Swing>>,
     pub motion: String, pub atk_cd: f64, pub last_attack_at: f64, pub last_hit_at: f64, pub deployed_at: f64, pub death_at: f64, pub respawn_at: f64,
+    pub attack_ready_at: f64,
     pub deploy_seq: u64, pub aggro_seq: i64, pub spawn_seq: u64, pub elem: [f64; 6], pub burst_pending: Option<Value>, pub tags: Vec<String>,
     /// mem.lethaniaPursuit (only ever set to true), mirrored for the per-tick blocking scan
     pub leth_pursuit: bool,
@@ -268,6 +269,8 @@ pub struct Unit {
     pub block_weight: f64, pub hit_area: Option<super::body::HitArea>, pub lpr: f64, pub mods: Value, pub tag: Option<String>, pub bounty: Value,
     pub source_player_id: Option<String>, pub spawn_x: f64, pub spawn_y: f64, pub pause_until: f64, pub atk_stand_until: f64,
     pub unbalance_until: f64, pub atk_stand_cut_at: f64, pub swing: bool, pub swing_targets: Option<Vec<UId>>, pub eprofile: EnemyProfile, pub route: super::ai::RouteState,
+    pub swing_deployment: Option<u64>,
+    pub windup: Option<Box<super::ai::AllyWindup>>,
     pub counted: bool, pub unite_runtime: bool, pub unite_token: bool,
     /// unit.trait.funnelTarget / funnelScale (驭械术师 drone ramp)
     pub funnel_target: Option<u32>, pub funnel_scale: Option<f64>, /// trait.reinforcement (战术家 援军)
@@ -296,6 +299,7 @@ impl Unit {
             home_r: tile_r, home_c: tile_c, body: None, dir: crate::game::Dir::Right, base, buffs: vec![], dirty: true, stats: None, stats_ver: 0, fly_cache: None,
             hp: base.max_hp, alive: true, deployed: false, removed: false, blocking: vec![], blocked_by: None, eb_multi: false,
             ally_swing: None, motion: "GROUND".into(), atk_cd: 0.0, last_attack_at: f64::NEG_INFINITY, last_hit_at: f64::NEG_INFINITY, deployed_at: f64::NEG_INFINITY,
+            attack_ready_at: f64::NEG_INFINITY,
             death_at: f64::NEG_INFINITY, respawn_at: f64::INFINITY, deploy_seq: 0, aggro_seq: 0, spawn_seq: 0, elem: [0.0; 6], burst_pending: None,
             tags: vec![], leth_pursuit: false, mem: super::mem::Mem::new(), countdown: None, down_at_home: false, ustats: UStats::default(), hidden: false, moving: false, form: None,
             anim: 0.0, persist_redeploy_mul: 1.0, persist_free_redeploys: 0.0, is_boss: false, in_total: false, boss_pool: false, cultivate: None,
@@ -304,6 +308,7 @@ impl Unit {
             kit: None, profile: None, skill: None, block_weight: 1.0, hit_area: None, lpr: 1.0, mods: Value::Null, tag: None, bounty: Value::Null,
             source_player_id: None, spawn_x: x, spawn_y: y, pause_until: f64::NEG_INFINITY, atk_stand_until: f64::NEG_INFINITY,
             unbalance_until: f64::NEG_INFINITY, atk_stand_cut_at: f64::NEG_INFINITY, swing: false, swing_targets: None, eprofile: EnemyProfile::default(),
+            swing_deployment: None, windup: None,
             route: super::ai::RouteState::default(), counted: false, unite_runtime: false, unite_token: false, funnel_target: None, funnel_scale: None, reinforcement: None, boomerangs_out: 0.0, trait_ammo: None, trait_reload_acc: 0.0, fear_move: None, trait_stored: 0.0, leth: None, funnel_map: None,
         }
     }

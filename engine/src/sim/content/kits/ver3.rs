@@ -169,7 +169,7 @@ pub fn aosta(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let t0 = talent_bb(&chess, 0);
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some(S2) { todo!("aosta skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some(S2 | "skcom_quickattack[3]")) { todo!("aosta skill {:?}", sid); }
     let rec = skill_rec(&chess, S2); let sbb = rec_bb(rec.as_ref());
     let frozen = num(sbb.get("attack@frozen_duration"), 0.0);
     let s2 = SkillSpec {

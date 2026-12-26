@@ -1,5 +1,5 @@
 //! Chess-id kits: 2_12 gravel (砾, alt S1), 5_17 f12yin (山, S3), 4_19 flamtl (焰尾, S3). Other skills todo.
-use super::{install_aura, num, rec_bb, skill_rec, talent_bb};
+use super::{install_aura, num, talent_bb};
 use crate::sim::content::{Kit, ProfileOv};
 use crate::sim::displacement::PushOpts;
 use crate::sim::hooks::{Ctx, Owner, SchedRef};
@@ -272,8 +272,12 @@ pub fn glady(b: &mut Battle, u: UId) -> Kit {
                 });
             }
             if bt.units[e].alive {
-                let moved = bt.pull(e, force, (tx, ty), None, 0.05);
-                drag(bt, unit, e, moved);
+                if crate::calibration::full() {
+                    bt.begin_pull(unit, e, force, (tx, ty), 0.5, None, damage, tv / td.max(1e-6));
+                } else {
+                    let moved = bt.pull(e, force, (tx, ty), None, 0.05);
+                    drag(bt, unit, e, moved);
+                }
             }
         }
     };
@@ -328,7 +332,25 @@ pub fn glady(b: &mut Battle, u: UId) -> Kit {
             let unit = c.unit;
             let Some((tx, ty)) = net.take() else { return; };
             if c.reason == "death" || !bt.units[unit].alive { return; }
-            for e in bt.foes_in_radius(tx, ty, NET_R, false) { pull_self(bt, unit, e, force); }
+            let net = bt.foes_in_radius(tx, ty, NET_R, false);
+            if bt.has_hook("vortex") {
+                let mut log = Ctx { source: Some(unit), amount: -1., targets: net.clone(),
+                    value: json!([tx, ty]), ..Default::default() };
+                bt.emit("vortex", &mut log);
+            }
+            for e in net {
+                if !crate::calibration::full() { pull_self(bt, unit, e, force); continue; }
+                if bt.units[e].blocked_by == Some(unit) { continue; }
+                let u = &bt.units[unit];
+                let far = crate::detmath::hypot(bt.units[e].x - u.x, bt.units[e].y - u.y);
+                let level = if far_r > 0. && far > far_r + 1e-9 { force + far_f } else { force };
+                let (r, c) = u.dir.vec();
+                let origin = crate::sim::displacement::PULL_ORIGIN;
+                let to = (u.x + origin * c as f64, u.y + origin * r as f64);
+                let center = (u.x, u.y);
+                let duration = crate::sim::displacement::pull_unbalance(bt.force_level(e, level));
+                bt.begin_pull(unit, e, level, to, duration, Some(center), false, tv / td.max(1e-6));
+            }
         })),
         ..Default::default()
     };
@@ -359,7 +381,14 @@ pub fn glady(b: &mut Battle, u: UId) -> Kit {
                     if c.source != Some(unit) { return; }
                     let t = match c.target { Some(t) if b2.units[t].side == Side::Enemy => t, _ => return };
                     let d = match &c.info { Some(d) => d.clone(), None => return };
-                    if d.borrow().is_attack && b2.units[t].s().mass_level <= wv { d.borrow_mut().amount *= ws; }
+                    // PRTS 弱肉强食 samples current weight on each
+                    // calculation. Precomputed drag riders are separate.
+                    let scaled = {
+                        let hit = d.borrow();
+                        hit.is_attack || (crate::calibration::full()
+                            && hit.tags.iter().any(|k| k == "tornado"))
+                    };
+                    if scaled && b2.units[t].s().mass_level <= wv { d.borrow_mut().amount *= ws; }
                 }), 0.0, Owner::Unit(unit), false);
             }),
         ],

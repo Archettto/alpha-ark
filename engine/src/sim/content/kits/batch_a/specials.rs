@@ -123,7 +123,35 @@ pub fn lmlee(b: &mut Battle, u: UId) -> Kit {
         let foe_key = format!("talent:lmlee:foe:{}", b.units[unit].id);
         b.on("tick", Rc::new(move |bt: &mut Battle, _c: &mut Ctx| {
             let blocked: Vec<UId> = if up(bt, unit) { bt.units[unit].blocking.iter().copied().filter(|&e| bt.units[e].alive).collect() } else { vec![] };
-            if blocked.is_empty() { if bt.units[unit].find_buff(SELF_KEY).is_some() { bt.remove_buff_key(unit, SELF_KEY); } return; }
+            if blocked.is_empty() {
+                if bt.units[unit].find_buff(SELF_KEY).is_none() { return; }
+                // Independent probe for losing the last blocker during recovery.
+                // Preserve elapsed time and any pending hit. Do not start a new
+                // cooldown when the attack was already ready.
+                let probe = bt.kind == "normal" && crate::calibration::full()
+                    && up(bt, unit) && bt.units[unit].atk_cd > 0.;
+                let old = if probe { bt.units[unit].s().interval } else { 0. };
+                bt.remove_buff_key(unit, SELF_KEY);
+                if probe {
+                    let new = bt.units[unit].s().interval;
+                    let dt = bt.dt;
+                    let period = |s| {
+
+                        if crate::calibration::full() {
+                            crate::sim::period_on_grid(s, dt)
+                        } else { s }
+                    };
+                    let delta = (period(new) - period(old)).max(0.);
+                    bt.units[unit].atk_cd += delta;
+                    if bt.has_hook("leeRecovery") {
+                        let mut c = Ctx { source: Some(unit), amount: delta,
+                            value: serde_json::json!([period(old), period(new), bt.units[unit].atk_cd]),
+                            ..Default::default() };
+                        bt.emit("leeRecovery", &mut c);
+                    }
+                }
+                return;
+            }
             let around = { let x = &bt.units[unit]; absolute_range_keys(&grid_lit(&X4), x.tile_r, x.tile_c, x.dir, 0.0) };
             let mut n = 0.0;
             let mut __li = 0usize; while __li < bt.enemies.len() { let e = bt.enemies[__li]; __li += 1; if bt.units[e].alive && !bt.units[e].hidden && body_in_range(bt, e, &around) { n += 1.0; } }

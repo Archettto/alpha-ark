@@ -8,6 +8,10 @@ use serde_json::{json, Map, Value};
 pub struct DeployOpts { pub initial: bool, pub carry: Option<Value>, pub tile: Option<(i32, i32)>, pub keep_sp: Option<(f64, f64)>, pub pre_battle_aggro_seq: Option<i64>, pub mobile_position: Option<(f64, f64)> }
 
 impl Battle {
+    fn has_return_marker(&self, r: i32, c: i32) -> bool {
+        self.return_markers.iter().any(|&(_, y, x)| (y, x) == (r, c))
+    }
+
     pub fn deploy(&mut self, u: UId, o: DeployOpts) -> bool {
         if (self.units[u].alive && self.units[u].deployed) || self.units[u].removing { return false; }
         let (r0, c0) = o.tile.unwrap_or((self.units[u].home_r, self.units[u].home_c));
@@ -16,7 +20,7 @@ impl Battle {
         if !self.grid.in_rect(r0, c0) { if o.tile.is_none() { self.units[u].removed = true; } return false; }
         let k = (r0 * COLS + c0) as usize;
         if !mobile { if let Some(oc) = self.occ[k] { if oc != u && self.units[oc].alive && self.units[oc].deployed { return false; } } }
-        if !mobile && self.down_on(r0, c0, Some(u)) { return false; }
+        if !mobile && (self.has_return_marker(r0, c0) || self.down_on(r0, c0, Some(u))) { return false; }
         let first = self.units[u].deploy_seq == 0;
         self.deploy_seq += 1;
         let ds = self.deploy_seq;
@@ -27,6 +31,12 @@ impl Battle {
             un.alive = true; un.deployed = true; un.removed = false; un.hidden = false; un.body = None; un.countdown = None; un.down_at_home = false;
             un.x = if mobile { o.mobile_position.unwrap().0 } else { c0 as f64 }; un.y = if mobile { o.mobile_position.unwrap().1 } else { r0 as f64 }; un.tile_r = r0; un.tile_c = c0; un.blocking = vec![];
             un.deploy_seq = ds; un.aggro_seq = o.pre_battle_aggro_seq.unwrap_or(ds as i64); un.deployed_at = time; un.atk_cd = 0.0; un.ally_swing = None;
+            // Experimental opening recovery. A move, return or redeploy
+            // must not inherit a timer from an earlier deployment.
+            un.attack_ready_at = if o.initial && first && self.kind == "normal"
+                && un.kind == Kind::Op && crate::calibration::full() {
+                time + 1.
+            } else { f64::NEG_INFINITY };
             un.last_attack_at = f64::NEG_INFINITY; un.elem = [0.0; 6]; un.ground = ground;
             un.mark_dirty();
             un.hp = un.s().max_hp;
@@ -72,7 +82,7 @@ impl Battle {
         if !self.grid.in_rect(r, c) { return false; }
         let k = (r * COLS + c) as usize;
         if let Some(o) = self.occ[k] { if o != unit && self.units[o].alive { return false; } }
-        if self.down_on(r, c, None) { return false; }
+        if self.has_return_marker(r, c) || self.down_on(r, c, None) { return false; }
         if self.units[unit].kind == Kind::Device { todo!("relocate of a device (unit.obstacle tiles)"); }
         let ok = (self.units[unit].tile_r * COLS + self.units[unit].tile_c) as usize;
         if self.occ[ok] == Some(unit) { self.occ[ok] = None; }
@@ -127,6 +137,7 @@ impl Battle {
     }
     /// _remove(unit, reason, killer, permanent, dying)
     pub fn remove_unit(&mut self, unit: UId, reason: &str, killer: Option<UId>, permanent: bool, dying: bool) {
+        self.return_markers.retain(|&(owner, _, _)| owner != unit);
         self.cut_attack_stand(unit);
         let time = self.time;
         { let un = &mut self.units[unit]; un.alive = false; un.remove_reason = Some(reason.into()); un.deployed = false; un.death_at = time; un.removing = true; }
@@ -194,11 +205,11 @@ impl Battle {
             // SH_DEV_FIXES=undying (upstream e0910eb6): a banked 不屈 deploy (indomFreeDeploy) costs nothing. Off = 0.4.1: the
             // full cost (不屈 itself redeployed for free inside `death` then).
             let cost = if crate::devfix::on(crate::devfix::UNDYING) && crate::jsv::truthy(self.units[u].mem.get("indomFreeDeploy")) { 0.0 } else { self.units[u].base.cost * cm };
-            if self.players[pi].dp + 1e-9 < cost { continue; }
+            if self.players[pi].dp - self.players[pi].dp_floor + 1e-9 < cost { continue; }
             let (r, c) = self.rest_tile(u);
             if let Some(oc) = self.occ[(r * COLS + c) as usize] { if self.units[oc].alive && oc != u { continue; } }
-            if self.down_on(r, c, Some(u)) { continue; }
-            self.players[pi].dp = crate::jsmath::max(0.0, self.players[pi].dp - cost);
+            if self.has_return_marker(r, c) || self.down_on(r, c, Some(u)) { continue; }
+            self.players[pi].dp = crate::jsmath::max(self.players[pi].dp_floor, self.players[pi].dp - cost);
             let home = r == self.units[u].home_r && c == self.units[u].home_c;
             self.deploy(u, DeployOpts { tile: if home { None } else { Some((r, c)) }, ..Default::default() });
         }
@@ -248,6 +259,7 @@ impl Battle {
     /// isReservedTile(r, c): a living unit, or the rest tile of a waiting operator / token
     pub fn is_reserved_tile(&self, r: i32, c: i32) -> bool {
         if r < 0 || r >= super::ROWS || c < 0 || c >= COLS { return true; }
+        if self.has_return_marker(r, c) { return true; }
         if let Some(o) = self.occ[(r * COLS + c) as usize] { if self.units[o].alive { return true; } }
         self.ally_units.iter().any(|&a| { let x = &self.units[a]; !(x.alive || x.removed || (x.kind != Kind::Op && x.kind != Kind::Token)) && self.rest_tile(a) == (r, c) })
     }

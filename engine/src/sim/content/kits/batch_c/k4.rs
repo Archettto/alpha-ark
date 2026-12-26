@@ -71,7 +71,7 @@ fn apply_module_range(b: &mut Battle, u: UId) { if let Some(g) = module_range_gr
 /// 4_08 瑰盐: S2 绝妙的长效药呀 (BAT −, operators in range take part of phys / arts damage as a 5 s HP loss), 最好的草药医生
 /// (own ATK −, operators in range +healing taken), RIN-X range
 pub fn rosesa(b: &mut Battle, u: UId) -> Kit {
-    need_skill(b, u, "rosesa", &["skchr_rosesa_2"]);
+    let first = need_skill(b, u, "rosesa", &["skchr_rosesa_1", "skchr_rosesa_2"]).as_deref() == Some("skchr_rosesa_1");
     let bb = sel_bb(b, u);
     let t0 = tbb(b, u, 0);
     let scale = n4(bb.get("attack@damage_scale"), 0.8);
@@ -80,7 +80,13 @@ pub fn rosesa(b: &mut Battle, u: UId) -> Kit {
     let bat = { let x = b.units[u].def.op().stats.bat; if x == 0.0 || !x.is_finite() { 1.0 } else { x } };
     let bat_pct = crate::jsmath::max(-0.9, n4(bb.get("base_attack_time"), 0.0) / bat);
     let sk = SkillSpec { kind: Some("duration".into()), heal: Some(true), mods: Some(vec![("batPct".into(), bat_pct)]), ..Default::default() };
-    let skill = select_spec(b, u, Some(sk), vec![]);
+    let next = SkillSpec {
+        kind: Some(if n4(bb.get("ct"), 1.) > 1. { "charges" } else { "instant" }.into()),
+        heal: Some(true),
+        attack: Some(ProfileOv { heal_scale: Some(n4(bb.get("heal_scale"), 1.)), ..Default::default() }),
+        ..Default::default()
+    };
+    let skill = select_spec(b, u, Some(sk), vec![("skchr_rosesa_1", next)]);
     let (a0, hs) = (n4(t0.get("atk"), -0.05), n4(t0.get("heal_scale"), 1.15));
     Kit {
         skill,
@@ -93,6 +99,7 @@ pub fn rosesa(b: &mut Battle, u: UId) -> Kit {
             }));
         })],
         install: Some(Rc::new(move |bt: &mut Battle, unit: UId| {
+            if first { apply_module_range(bt, unit); return; }
             let deferred: Rc<RefCell<Vec<std::rc::Weak<RefCell<crate::sim::attack::DamageInfo>>>>> = Rc::new(RefCell::new(vec![]));
             let d1 = deferred.clone();
             bt.on("hit", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
