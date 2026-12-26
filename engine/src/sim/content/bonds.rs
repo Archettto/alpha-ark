@@ -117,7 +117,6 @@ pub fn buff_params(rec: Option<&Value>, key: &str) -> Option<serde_json::Map<Str
 pub fn bond_record<'a>(b: &'a Battle, id: &str) -> Option<&'a Value> { b.data.raw.get("game").and_then(|g| g.get("bonds")).and_then(|x| x.get(id)) }
 
 const CORE: [&str; 8] = ["yanShip", "sargonShip", "victoriaShip", "kjeragShip", "lateranoShip", "egirShip", "siracusaShip", "kazimierzShip"];
-const EXTRA: [&str; 4] = ["ursusShip", "iberiaShip", "lethaniaShip", "docShip"];
 const ADDON: [&str; 11] = ["preciShip", "swiftShip", "skillfulShip", "arcaneShip", "steadShip", "deputShip", "raidShip", "indomShip", "emptyShip", "soloShip", "suntShip"];
 
 pub fn install(b: &mut Battle) {
@@ -509,6 +508,7 @@ fn prd_constant(p: f64) -> f64 {
 }
 /// core.js siracusaRolls(dmg): splash, sourceless, element, dot / periodic / addition / item / hpLoss and bond:* hits do not roll
 fn siracusa_rolls(d: &DmgInfo) -> bool {
+    if d.attack_type != "NORMAL" || d.cancel { return false; }
     if d.is_splash || d.sourceless || d.typ == "element" || d.typ == "elemental" { return false; }
     !d.tags.iter().any(|t| matches!(t.as_str(), "dot" | "periodic" | "addition" | "item" | "hpLoss") || t.starts_with("bond:"))
 }
@@ -557,7 +557,9 @@ fn install_siracusa_core(b: &mut Battle, pid: &str, bb: &serde_json::Map<String,
         bt.add_buff(u, st);
       }), 0.0, Owner::None, false); }
     if !six { return; }
-    let c = prd_constant(nb(bb, "prob"));
+    // The regulation's displayed 3% uses a shared 0.139% increment.
+    let chance = nb(bb, "prob");
+    let c = if (chance - 0.03).abs() < 1e-9 { 0.00139 } else { prd_constant(chance) };
     if !(c > 0.0) { return; }
     let n = Rc::new(std::cell::Cell::new(0.0f64));
     for &u in members.iter() {
@@ -575,7 +577,7 @@ fn install_siracusa_core(b: &mut Battle, pid: &str, bb: &serde_json::Map<String,
             if !(bt.rng.next() < crate::jsmath::min(1.0, c * n.get())) { return; }
             n.set(0.0);
             let amount = nb(&bb, "base_damage") + nb(&bb, "damage_per_stack") * bond_layers(bt, &p, "siracusaShip");
-            if amount > 0.0 { bt.deal_damage(Some(src), t, crate::sim::attack::DmgOpts { amount, typ: "true".into(), can_dodge: Some(false), tags: vec!["bond:siracusa".into()], ..Default::default() }); }
+            if amount > 0.0 { bt.deal_damage(Some(src), t, crate::sim::attack::DmgOpts { amount, typ: "true".into(), can_dodge: Some(false), attack_type: Some("ADDITION".into()), tags: vec!["bond:siracusa".into()], ..Default::default() }); }
             let fear = nb(&bb, "fear");
             if bt.units[t].alive && fear > 0.0 { bt.apply_status(t, "fear", crate::sim::status::StatusOpts { duration: Some(fear), source: Some(src), ..Default::default() }); }
         }));
@@ -1728,7 +1730,17 @@ fn sunt_sp_cost(b: &mut Battle, u: usize, bb: &serde_json::Map<String, Value>) {
     if b.units[u].skill.as_ref().map(|s| s.no_skill).unwrap_or(true) || crate::jsv::truthy(b.units[u].mem.get("bond:suntShip")) { return; }
     b.units[u].mem.insert("bond:suntShip".into(), true.into());
     let r = super::kits::num(bb.get("sp_ratio"), 1.0);
-    b.units[u].skill.as_mut().unwrap().sp_cost_mul *= r;
+    if b.opening_ticks > b.tick_count && crate::calibration::full() {
+        // A simultaneous change in the denominators doesn't award SP.
+        // Repack any stored points, including a partial next charge, under
+        // the reduced cost. No spGain event and no reset of natural_left.
+        let wait = (b.opening_ticks - b.tick_count) as f64 * b.dt;
+        b.after(wait, Rc::new(move |bt, _| {
+            bt.skill_reprice(u, r);
+        }), Owner::None, false);
+    } else {
+        b.units[u].skill.as_mut().unwrap().sp_cost_mul *= r;
+    }
 }
 
 const N4: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
@@ -1858,8 +1870,8 @@ fn install_addon(b: &mut Battle, pids: &[String]) {
             let bb = st.bb("swiftShip").clone();
             let lv = bond_layers(bt, &st.pid, "swiftShip");
             let p = crate::jsmath::max(0.0, crate::jsmath::min(1.0, nb(&bb, "base_prob") + nb(&bb, "prob_per_stack") * lv));
-            if st.members("swiftShip").contains(&u) && bt.rng.next() < p { bt.skill_gain_sp(u, nb(&bb, "normal_sp"), "bond", false, false); }
-            if lv >= super::kits::num(bb.get("power_bond_stack_cnt"), f64::INFINITY) && bt.rng.next() < p { bt.skill_gain_sp(u, nb(&bb, "power_sp"), "bond", false, false); }
+            if st.members("swiftShip").contains(&u) && bt.rng.next() < p { bt.swift_sp(u, nb(&bb, "normal_sp")); }
+            if lv >= super::kits::num(bb.get("power_bond_stack_cnt"), f64::INFINITY) && bt.rng.next() < p { bt.swift_sp(u, nb(&bb, "power_sp")); }
         }), 0.0, Owner::None, false);
     }
     if has("soloShip") || states.iter().any(|s| s.tier("suntShip") >= 2.0) {
@@ -1989,9 +2001,19 @@ fn install_addon(b: &mut Battle, pids: &[String]) {
             let scale = (nb(bb, "atk_base") + nb(bb, "atk_per_stack") * bond_layers(bt, &st.pid, "arcaneShip")).abs();
             if !(scale > 0.0) { return; }
             let amount = scale * bt.units[src].s().atk;
+            // Optional observer only. Never turn an ADDITION into a second
+            // normal attack or change the rider's flags or attack ID.
+            let parent = bt.has_hook("arcaneImpact").then(|| dmg.clone());
             let deal = Rc::new(move |b2: &mut Battle, _s: &crate::sim::hooks::SchedRef| {
                 if !b2.units[t].alive || b2.units[t].removed { return; }
-                b2.deal_damage(Some(src), t, crate::sim::attack::DmgOpts { amount, typ: "arts".into(), attack_type: Some("ADDITION".into()), tags: vec!["addition".into(), "bond:arcane".into()], ..Default::default() });
+                let dealt = b2.deal_damage(Some(src), t, crate::sim::attack::DmgOpts { amount, typ: "arts".into(), attack_type: Some("ADDITION".into()), tags: vec!["addition".into(), "bond:arcane".into()], ..Default::default() });
+                if let Some(info) = &parent {
+                    if dealt > 0. {
+                        let mut event = Ctx { source: Some(src), target: Some(t), amount: dealt,
+                            info: Some(info.clone()), ..Default::default() };
+                        b2.emit("arcaneImpact", &mut event);
+                    }
+                }
             });
             if rider_defers(&dmg.borrow()) { bt.after(0.0, deal, Owner::Unit(src), false); }
             else { let s: crate::sim::hooks::SchedRef = Rc::new(std::cell::RefCell::new(crate::sim::hooks::SchedState { due: 0.0, cancelled: false, count: 0 })); deal(bt, &s); }
@@ -2204,5 +2226,19 @@ fn install_victoria(b: &mut Battle, pid: &str, bb: serde_json::Map<String, Value
         let mut add = super::kits::num(bb.get("power_atk"), 0.0);
         if bb.get("power_atk").map(|x| x.is_null()).unwrap_or(true) { for id in &ids { add += if id.ends_with("_b") { golden } else { normal }; } }
         if add > 0.0 { passive_buff(b, u, "bond:victoria:atk", direct_mods(add, 0.0, 0.0)); }
+    }
+}
+
+#[test]
+fn siracusa_checks_the_damage_class_even_without_tags() {
+    use crate::sim::attack::{make_damage_info, DmgOpts};
+    let mut d = make_damage_info(&DmgOpts { typ: "arts".into(), is_skill: true, ..Default::default() });
+    assert!(siracusa_rolls(&d));
+    d.cancel = true;
+    assert!(!siracusa_rolls(&d));
+    d.cancel = false;
+    for class in ["ADDITION", "BUFF", "SPLASH"] {
+        d.attack_type = class.into();
+        assert!(!siracusa_rolls(&d));
     }
 }

@@ -31,7 +31,7 @@ pub fn bluep(b: &mut Battle, u: UId) -> Kit {
     let poison_dmg = num(t0.get("poison_damage"), 0.0);
     let ground = num(module_bb(&chess).get("attack_speed"), 0.0);
     let sid = sid_of(b, u);
-    if sid.as_deref() != Some(S1) { todo!("bluep skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some(S1 | "skchr_bluep_2")) { todo!("bluep skill {:?}", sid); }
     let rec = skill_rec(&chess, S1); let sbb = rec_bb(rec.as_ref());
     let extra = extra_targets(&desc_of(rec.as_ref()));
     let s1 = SkillSpec { kind: Some("instant".into()), attack: Some(ProfileOv { atk_scale: Some(num(sbb.get("atk_scale"), 1.0)), ..Default::default() }),
@@ -92,7 +92,7 @@ pub fn cuttle(b: &mut Battle, u: UId) -> Kit {
         mods: Some(vec![("atkPct".into(), num(sbb.get("atk"), 0.0))]), ..Default::default() };
     let skill = select_spec(b, u, None, vec![(S1, s1)]);
     let install = Rc::new(move |b: &mut Battle, unit: UId| {
-        if aspd != 0.0 { install_aura(b, unit, "cuttle:abyss", aspd, 0.5, Rc::new(|bt: &mut Battle, a: UId| is_abyssal(bt, a)), vec![("aspd".into(), aspd)]); }
+        if aspd != 0.0 && !crate::sim::roster::enabled(b) { install_aura(b, unit, "cuttle:abyss", aspd, 0.5, Rc::new(|bt: &mut Battle, a: UId| is_abyssal(bt, a)), vec![("aspd".into(), aspd)]); }
         let ds = num(tb.get("damage_scale"), 0.0);
         if ds > 0.0 && tb.get("max_dist").map(|x| !x.is_null()).unwrap_or(false) {
             let (lo, hi) = (num(tb.get("min_dist"), 0.0), num(tb.get("max_dist"), 4.0));
@@ -116,7 +116,7 @@ pub fn astesi(b: &mut Battle, u: UId) -> Kit {
     let tb = trait_bb(&chess);
     let t0 = talent_bb(&chess, 0);
     let sid = sid_of(b, u);
-    if sid.as_deref() != Some(S2) { todo!("astesi skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some(S2 | "skchr_astesi_1")) { todo!("astesi skill {:?}", sid); }
     let rec = skill_rec(&chess, S2); let sbb = rec_bb(rec.as_ref());
     let s2 = SkillSpec { kind: Some("duration".into()), duration: pos_dur(rec.as_ref()),
         mods: Some(vec![("atkPct".into(), num(sbb.get("atk"), 0.0)), ("defPct".into(), num(sbb.get("def"), 0.0)), ("blockCnt".into(), num(sbb.get("block_cnt"), 0.0))]),
@@ -172,7 +172,7 @@ pub fn sidero(b: &mut Battle, u: UId) -> Kit {
     let aspd = num(t0.get("attack_speed"), 0.0);
     let resist = resist_value(t0.get("one_minus_status_resistance"));
     let sid = sid_of(b, u);
-    if sid.as_deref() != Some(S1) { todo!("sidero skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some(S1 | "skchr_sidero_2")) { todo!("sidero skill {:?}", sid); }
     let sbb = bb_of(&chess, S1);
     let hs = num(sbb.get("heal_scale"), 0.0);
     let s1 = SkillSpec { kind: Some("instant".into()), on_start: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {

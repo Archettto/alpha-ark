@@ -261,7 +261,7 @@ pub struct SimData {
     pub raw: Json,
 }
 /// a pick / loadout field in a DataSource cache key (`${v ?? ''}`)
-fn key_part(v: Option<&Value>) -> String {
+pub(super) fn key_part(v: Option<&Value>) -> String {
     match v { None | Some(Value::Null) => String::new(), Some(Value::String(s)) => s.clone(), Some(Value::Number(n)) => n.as_i64().map(|i| i.to_string()).unwrap_or_else(|| crate::jsmath::num_to_string(n.as_f64().unwrap_or(f64::NAN))), Some(Value::Bool(b)) => b.to_string(), Some(o) => o.to_string() }
 }
 impl SimData {

@@ -131,14 +131,19 @@ pub fn tocka(b: &mut Battle, u: UId) -> Kit {
         keyed.sort_by(|x, y| { let l = later(bt, x.0, y.0); crate::sim::queries::js_chain(&[x.1 - y.1, l[0], l[1]]) });
         if let Some(&(t, _)) = keyed.first() { if t0_hs > 0.0 { let a = bt.units[tocka].s().atk; bt.heal(tocka, t, a * t0_hs, HealOpts::default()); } }
     };
-    // place(battle, tocka, holder, kind, applied)
-    fn place(b: &mut Battle, tocka: UId, holder: UId, kind: &str, applied: bool) {
+    // place(battle, tocka, holder, kind)
+    fn place(b: &mut Battle, tocka: UId, holder: UId, kind: &str) {
         let mut bs = BuffSpec::new(&effect_key(b, kind, tocka)); bs.source = Some(tocka); bs.tags = vec!["skill".into(), "tocka:effect".into()];
         bs.data.insert("tocka".into(), json!(tocka)); bs.data.insert("kind".into(), json!(kind));
         bs.data.insert("tockaOn".into(), json!(if kind == "s1" { "damage" } else { "skillStart" }));
         if kind == "s1" || kind == "s2" { todo!("tocka {} effect", kind); }
         b.add_buff(holder, bs);
-        if applied && up(b, tocka) { let mut s = BuffSpec::new(SNOW_READY); s.tags = vec!["talent".into()]; b.add_buff(tocka, s); }
+        // PRTS 冻河: transferring S3 places a new effect. Store at most one mark.
+        if up(b, tocka) && b.units[tocka].find_buff(SNOW_READY).is_none() {
+            let mut s = BuffSpec::new(SNOW_READY);
+            s.tags = vec!["talent".into()];
+            b.add_buff(tocka, s);
+        }
     }
     let fire_fn: FireFn = Rc::new(move |bt: &mut Battle, holder: UId, kind: &str| {
         let tocka = u;
@@ -148,7 +153,7 @@ pub fn tocka(b: &mut Battle, u: UId) -> Kit {
                 decaying_atk(bt, holder, &key, init, dec, bdur, tocka);
                 if up(bt, tocka) {
                     decaying_atk(bt, tocka, &key, init, dec, bdur, tocka);
-                    if let Some(&next) = by_ratio(bt, tocka, Some(holder)).first() { place(bt, tocka, next, "s3", false); }
+                    if let Some(&next) = by_ratio(bt, tocka, Some(holder)).first() { place(bt, tocka, next, "s3"); }
                 }
             }
             k => todo!("tocka {} effect", k),
@@ -166,7 +171,7 @@ pub fn tocka(b: &mut Battle, u: UId) -> Kit {
             let unit = c.unit;
             acc.set(0.0);
             if let Some((h, bf)) = held_effect(bt, unit, "s3") { fire(bt, h, &bf); return; }
-            if let Some(&a) = by_ratio(bt, unit, None).first() { place(bt, unit, a, "s3", true); }
+            if let Some(&a) = by_ratio(bt, unit, None).first() { place(bt, unit, a, "s3"); }
         }) }),
         on_tick: Some({ let acc = acc.clone(); Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
             acc.set(acc.get() + c.dt);
@@ -187,20 +192,26 @@ pub fn tocka(b: &mut Battle, u: UId) -> Kit {
         let mut hit = if bt.units[main].alive { vec![main] } else { vec![] };
         if snow_radius > 0.0 {
             let (mx, my) = (bt.units[main].x, bt.units[main].y);
-            for e in bt.foes_in_radius(mx, my, snow_radius, true) {
+            // Collision with the target body, not just its centre. Rectangular
+            // enemies already have a footprint of their own.
+            let search = snow_radius + crate::sim::ENEMY_COLLIDER_RADIUS;
+            for e in bt.foes_in_radius(mx, my, search, false) {
+                if bt.units[e].hit_area.is_some()
+                    && !crate::sim::body::body_in_radius(&bt.units[e], mx, my, snow_radius) { continue; }
                 if e == main { continue; }
                 let atk = bt.units[unit].s().atk;
                 bt.deal_damage(Some(unit), e, DmgOpts { amount: atk * scale, typ: typ.into(), is_attack: true, is_splash: true, is_skill: hc.is_skill, attack_id: hc.attack_id, tags: vec!["talent".into(), "tocka:snow".into()], ..Default::default() });
                 if bt.units[e].alive { hit.push(e); }
             }
         }
+        let amount = bt.units[unit].s().atk * dot_scale;
         for e in hit {
             if weak_val > 0.0 && weak_dur > 0.0 { bt.apply_status(e, "weaken", StatusOpts { duration: Some(weak_dur), value: Some(weak_val), source: Some(unit), ..Default::default() }); }
             if dot_scale > 0.0 && weak_dur > 0.0 {
                 let mut bs = BuffSpec::new(&format!("{}{}", SNOW_DOT, bt.units[unit].id)); bs.duration = Some(weak_dur); bs.interval = 1.0; bs.source = Some(unit); bs.tags = vec!["talent".into(), "dot".into()];
                 bs.on_tick = Some(Rc::new(move |b2: &mut Battle, t: UId, _bf: &BuffRef, _dt: f64| {
-                    let atk = b2.units[unit].s().atk;
-                    b2.deal_damage_req(Some(unit), Some(unit), t, DmgOpts { amount: atk * dot_scale, typ: "arts".into(), attack_type: Some("BUFF".into()), can_dodge: Some(false), tags: vec!["talent".into(), "dot".into(), "tocka:snow".into()], ..Default::default() }, None);
+                    b2.deal_damage_req(Some(unit), Some(unit), t, DmgOpts {
+                        amount, calculation: Some("precomputed".into()), typ: "arts".into(), attack_type: Some("BUFF".into()), can_dodge: Some(false), tags: vec!["talent".into(), "dot".into(), "tocka:snow".into()], ..Default::default() }, None);
                 }));
                 bt.add_buff(e, bs);
             }
@@ -232,7 +243,7 @@ pub fn tocka(b: &mut Battle, u: UId) -> Kit {
                 let sh = shots.clone();
                 bt.on("attack", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
                     if c.attacker != Some(unit) || c.targets.is_empty() { return; }
-                    let snow = b2.units[unit].find_buff(SNOW_READY).is_some();
+                    let snow = !skill_on(b2, unit, S3) && b2.units[unit].find_buff(SNOW_READY).is_some();
                     if snow { b2.remove_buff_key(unit, SNOW_READY); }
                     let now = b2.time;
                     let mut g = sh.borrow_mut();
@@ -255,8 +266,7 @@ pub fn tocka(b: &mut Battle, u: UId) -> Kit {
             install_shared(bt);
             let reg = registry(bt);
             reg.borrow_mut().push((unit, fire_fn.clone()));
-            let _ = skill_on;
-            // (S1 / S2 only: the AUTO cast at full SP with a legal target)
+                    // (S1 / S2 only: the AUTO cast at full SP with a legal target)
         })),
         ..Default::default()
     }

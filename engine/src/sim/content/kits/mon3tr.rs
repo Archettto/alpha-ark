@@ -47,10 +47,12 @@ const M_S3: &str = "skchr_monstr_3";
 pub const PROSTS: &str = "token_10050_monstr_prosts";
 const S2_EXTRA_DELAY: f64 = 0.6;
 const PROSTS_BLEED_IV: f64 = 0.1;
-const PROSTS_BLEED_FIRST: f64 = 1.0;
 const PROSTS_AURA_IV: f64 = 0.1;
 const S3_BLEED_IV: f64 = 0.1;
 const RETURN_UNDEAD: f64 = 1.0;
+// Trial only. The observed landing precedes the first ordinary windup.
+// Keep this estimate independent of both immunity and attack speed.
+const S3_LANDING_FRAMES: u64 = 30;
 const RETRY: f64 = 0.1;
 const T2_KEY: &str = "talent:monstr:aspd";
 const PROSTS_ATK_KEY: &str = "talent:monstr:prostsAtk";
@@ -66,6 +68,32 @@ fn prosts_in_range(b: &Battle, unit: UId) -> Option<UId> { prosts_of(b, unit).in
 
 #[derive(Clone, Copy)]
 struct Chain { count: usize, step: f64, extra: i64 }
+// The ordinary attack of an S3-equipped chain medic has separate release
+// and healing events. Never delay S3 melee, a self-heal, or the S2 echo.
+// Tile-centre flight is an empirical comparison, not an asset speed.
+pub(crate) fn flying_heal(b: &Battle, u: UId, t: UId) -> bool {
+    b.kind == "normal" && crate::calibration::full() && t != u
+        && b.units[u].skill.as_ref().is_some_and(|s| s.id == M_S3 && !s.active)
+}
+
+fn launch_chain(b: &mut Battle, u: UId, target: UId, base: f64, chain: Chain) {
+    use crate::sim::projectiles::ProjSpec;
+    let source_deployment = b.units[u].deploy_seq;
+    b.add_heal_projectile(ProjSpec {
+        from: u, target, source: Some(u), speed: 7.5, from_xy: None, hit_dead: false,
+        visual: "heal",
+        on_hit: Rc::new(move |bt, live, _, _| {
+            // The projectile system validates the recipient deployment.
+            // Do not grant a replacement caster credit for this chain.
+            if let Some(t) = live {
+                if bt.units[u].deploy_seq != source_deployment { return; }
+                bt.heal(u, t, base, HealOpts::default());
+                chain_from(bt, u, t, base, chain, true, false);
+            }
+        }),
+    });
+}
+
 /// chainFrom(battle, unit, main, base, { count, step, extra, mainDone, selfFree })
 fn chain_from(b: &mut Battle, unit: UId, main: UId, base: f64, ch: Chain, main_done: bool, self_free: bool) {
     let free = |b: &Battle, t: UId| is_prosts_of(b, t, unit) || (self_free && t == unit);
@@ -95,12 +123,14 @@ fn prosts_kit(owner: UId, atk: f64) -> Kit {
         bt.on("deploy", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
             if c.unit != Some(t) { return; }
             let seq = b2.units[t].deploy_seq;
-            b2.after(PROSTS_BLEED_FIRST, Rc::new(move |b3: &mut Battle, _h: &SchedRef| {
-                if b3.units[t].deploy_seq != seq || !up(b3, t) { return; }
-                b3.every(PROSTS_BLEED_IV, Rc::new(move |b4: &mut Battle, sched: &SchedRef| {
-                    if b4.units[t].deploy_seq != seq || !up(b4, t) { sched.borrow_mut().cancelled = true; return; }
-                    b4.deal_hp_lose(t, dps * PROSTS_BLEED_IV, Some(t), vec![TAG_PROSTS_BLEED.into()], false);
-                }), Owner::Unit(t), true);
+            // The token loses 8 HP per 0.1 s starting with its first interval.
+            // A redeployment owns a fresh timer, even for the same token ID.
+            b2.every(PROSTS_BLEED_IV, Rc::new(move |b3: &mut Battle, sched: &SchedRef| {
+                if b3.units[t].deploy_seq != seq || !up(b3, t) {
+                    sched.borrow_mut().cancelled = true;
+                    return;
+                }
+                b3.deal_hp_lose(t, dps * PROSTS_BLEED_IV, Some(t), vec![TAG_PROSTS_BLEED.into()], false);
             }), Owner::Unit(t), false);
         }), 0.0, Owner::Unit(t), false);
         install_return(bt, t, owner, RETRY);
@@ -110,7 +140,48 @@ fn prosts_kit(owner: UId, atk: f64) -> Kit {
 
 /// S3's state (unit.mem.mHome / mFatal / mUndeadUntil)
 #[derive(Default)]
-struct S3State { home: Option<(i32, i32, crate::game::Dir)>, fatal: bool, undead_until: f64 }
+struct S3State {
+    transfer_at: Option<u64>,
+    home: Option<(i32, i32, crate::game::Dir)>,
+    fatal: bool,
+    undead_until: f64,
+}
+
+// Measured at 30 Hz from the first yellow bar in ordinary battles. Original
+// tile clears around +22. Return appears at +784..786 for a 750-tick skill.
+// The split between landing and the duration clock remains a hypothesis.
+const S3_TRANSFER: u64 = 22;
+const S3_INTRO: u64 = 35;
+
+fn s3_move(bt: &mut Battle, unit: UId, st: &RefCell<S3State>) {
+    let r = match prosts_of(bt, unit).into_iter().find(|&t| up(bt, t)) { Some(r) => r, None => { bt.skill_end(unit, "noToken"); bt.skill_add_charge(unit, 1.0); return; } };
+    let home = (bt.units[unit].tile_r, bt.units[unit].tile_c, bt.units[unit].dir);
+    let to = (bt.units[r].tile_r, bt.units[r].tile_c);
+    bt.retreat(r, "retreat", true, false);
+    if !bt.move_redeploy(unit, to.0, to.1, false) { bt.skill_end(unit, "blocked"); bt.skill_add_charge(unit, 1.0); return; }
+    st.borrow_mut().home = Some(home);
+    if crate::calibration::full()
+        && !marker_blocked(bt, home.0, home.1) && !bt.is_reserved_tile(home.0, home.1) {
+        bt.return_markers.push((unit, home.0, home.1));
+    }
+}
+
+// A shooting platform occupies the overlapping summon slot. Ordinary
+// walls and low, impassable fence tiles do not share this restriction.
+fn marker_blocked(b: &Battle, r: i32, c: i32) -> bool {
+    b.stage.devices.iter().any(|d| {
+        d.row as i32 == r && d.col as i32 == c && d.role.as_deref() == Some("platform")
+            && d.raw.get("active").and_then(Value::as_bool).unwrap_or(!d.hidden && d.active)
+    })
+}
+
+fn protected(now: f64, until: f64) -> bool { now < until - 1e-9 }
+
+// The fixed-step ordinary battle advances by slightly less than 1/30 s.
+// Keep the calibrated one-second window at the intended number of frames.
+fn return_deadline(now: f64, dt: f64) -> f64 {
+    now + (RETURN_UNDEAD / dt).round() * dt
+}
 
 pub fn monstr(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
@@ -139,32 +210,74 @@ pub fn monstr(b: &mut Battle, u: UId) -> Kit {
     })), ..Default::default() }), ..Default::default() };
     let s3_spec = {
         let (st1, st2, st3) = (st.clone(), st.clone(), st.clone());
+        let entry = b.kind == "normal" && crate::calibration::full();
         let desc = "";
         SkillSpec {
+            defer_mods: entry,
             kind: Some("duration".into()),
             mods: Some(mods(&[("atkPct", num(b3.get("atk"), 0.0)), ("batPct", bat_mod(b3.get("base_attack_time"), &chess, desc)), ("blockCnt", num(b3.get("block_cnt"), 0.0)), ("hpFlat", num(b3.get("max_hp"), 0.0))])),
             targeting: s3.as_ref().and_then(|s| s.get("rangeGrid")).filter(|g| !g.is_null()).map(|g| Targeting { range_grid: grid_of_json(Some(g)), ..Default::default() }),
             attack: Some(ProfileOv { dmg_type: Some("true".into()), attack: Some("melee".into()), projectile: Some("none".into()), can_hit_fly: Some(false), ground_only: Some(true), hit_all_blocked: Some(true), ..Default::default() }),
             on_start: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
                 let unit = c.unit;
-                let r = match prosts_of(bt, unit).into_iter().find(|&t| up(bt, t)) { Some(r) => r, None => { bt.skill_end(unit, "noToken"); bt.skill_add_charge(unit, 1.0); return; } };
-                let home = (bt.units[unit].tile_r, bt.units[unit].tile_c, bt.units[unit].dir);
-                let to = (bt.units[r].tile_r, bt.units[r].tile_c);
-                bt.retreat(r, "retreat", true, false);
-                if !bt.move_redeploy(unit, to.0, to.1, false) { bt.skill_end(unit, "blocked"); bt.skill_add_charge(unit, 1.0); return; }
-                st1.borrow_mut().home = Some(home);
+                if !entry { return s3_move(bt, unit, &st1); }
+                // Skill use and SP consumption are immediate. Re-check the
+                // token and tile at transfer, with no detached callback to
+                // survive an interruption or a redeployment.
+                st1.borrow_mut().transfer_at = Some(bt.tick_count + S3_TRANSFER);
+                let clock = crate::sim::nominal_delta(bt.dt, false);
+                let op = &mut bt.units[unit];
+                op.windup = None;
+                op.atk_cd = op.atk_cd.max(S3_INTRO as f64 * bt.dt);
+                op.skill.as_mut().unwrap().time_left += S3_INTRO as f64 * clock;
             })),
-            on_tick: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| { if st2.borrow().fatal { bt.skill_end(c.unit, "fatal"); } })),
+            on_tick: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
+                if entry {
+                    let pending = st2.borrow().transfer_at;
+                    if pending.is_some_and(|at| bt.tick_count >= at) {
+                        st2.borrow_mut().transfer_at = None;
+                        bt.skill_apply_mods(c.unit);
+                        s3_move(bt, c.unit, &st2);
+                    }
+                }
+                let fatal = st2.borrow().fatal;
+                if fatal { bt.skill_end(c.unit, "fatal"); }
+            })),
             on_end: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
                 let unit = c.unit;
-                let h = { let mut s = st3.borrow_mut(); s.fatal = false; s.home.take() };
+                let h = { let mut s = st3.borrow_mut(); s.transfer_at = None; s.fatal = false; s.home.take() };
                 bt.remove_buff_key(unit, S3_UNDEAD_KEY);
                 let h = match h { Some(h) => h, None => return };
                 if !bt.units[unit].alive || !bt.units[unit].deployed { return; }
+                let calibrated = crate::calibration::full();
+                if calibrated {
+                    let marker = bt.return_markers.iter().position(|&m| m == (unit, h.0, h.1));
+                    let Some(i) = marker else { bt.kill(unit, None); return; };
+                    bt.return_markers.swap_remove(i);
+                }
                 let dir0 = bt.units[unit].dir;
                 bt.units[unit].dir = h.2;
-                if !bt.move_redeploy(unit, h.0, h.1, true) { bt.units[unit].dir = dir0; }
-                st3.borrow_mut().undead_until = bt.time + RETURN_UNDEAD;
+                if calibrated {
+                    // Remove the max-HP modifier before returning so deploy listeners
+                    // see the proportionally scaled life. A fatal return can be <1 HP.
+                    let key = bt.units[unit].skill.as_ref().unwrap().buff_key.clone();
+                    bt.remove_buff_key(unit, &key);
+                    let _ = bt.units[unit].s();
+                    st3.borrow_mut().undead_until = return_deadline(bt.time, bt.dt);
+                }
+                if !bt.move_redeploy(unit, h.0, h.1, true) {
+                    bt.units[unit].dir = dir0;
+                    if calibrated {
+                        st3.borrow_mut().undead_until = f64::NEG_INFINITY;
+                        bt.kill(unit, None);
+                        return;
+                    }
+                } else if bt.kind == "normal" && crate::calibration::full() {
+                    // Only gate a new attack. Targetability, incoming heals,
+                    // cooldowns and the usual interruption rules still apply.
+                    bt.units[unit].attack_ready_at = bt.time + S3_LANDING_FRAMES as f64 * bt.dt;
+                }
+                if !calibrated { st3.borrow_mut().undead_until = bt.time + RETURN_UNDEAD; }
             })),
             ..Default::default()
         }
@@ -215,6 +328,10 @@ pub fn monstr(b: &mut Battle, u: UId) -> Kit {
                 let base = { let s = b2.units[unit].s(); s.atk * prof.atk_scale.unwrap_or(1.0) * prof.heal_scale.unwrap_or(1.0) * s.atk_scale_mul };
                 for &t in &c.targets {
                     if b2.units[t].side != Side::Ally { continue; }
+                    if flying_heal(b2, unit, t) {
+                        launch_chain(b2, unit, t, base, chain);
+                        continue;
+                    }
                     chain_from(b2, unit, t, base, Chain { count: if s1on { s1_count } else { chain.count }, ..chain }, true, false);
                     if s2on && is_prosts_of(b2, t, unit) {
                         b2.after(S2_EXTRA_DELAY, Rc::new(move |b3: &mut Battle, _h: &SchedRef| {
@@ -255,8 +372,17 @@ pub fn monstr(b: &mut Battle, u: UId) -> Kit {
                 }
                 return;
             }
-            if b2.time < sf.borrow().undead_until - 1e-9 { c.extra.insert("prevented".into(), json!(true)); }
+            if protected(b2.time, sf.borrow().undead_until) { c.extra.insert("prevented".into(), json!(true)); }
         }), 10.0, Owner::Unit(unit), false);
+        if crate::calibration::full() {
+            let state = st.clone();
+            // Finish a fatal S3 hit in its own settlement, before the next
+            // projectile or scheduled effect, even if skill_tick already ran.
+            bt.on("damaged", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
+                let fatal = c.target == Some(unit) && state.borrow().fatal;
+                if fatal && skill_on(b2, unit, M_S3) { b2.skill_end(unit, "fatal"); }
+            }), -2000.0, Owner::Unit(unit), false);
+        }
     });
     Kit {
         skill,
@@ -481,5 +607,23 @@ pub fn kalts(b: &mut Battle, u: UId) -> Kit {
         install: Some(install),
         trait_: Some(ProfileOv { heal_through: Some(Rc::new(|b2: &Battle, healer: UId, a: UId| is_mon3tr_of(b2, a, healer))), ..Default::default() }),
         generic: false, from_tokens: false,
+    }
+}
+
+#[cfg(test)]
+mod return_tests {
+    use super::{protected, return_deadline};
+
+    #[test]
+    fn return_protection_expires_on_frame_thirty() {
+        for start in [0_u64, 1043, 4981] {
+            for (dt, frames) in [(crate::sim::TICK, 30), (crate::sim::NORMAL_DT, 30), (crate::sim::LEADER_DT, 20)] {
+                let until = return_deadline(start as f64 * dt, dt);
+                for offset in 0..=frames+1 {
+                    assert_eq!(protected((start + offset) as f64 * dt, until), offset < frames);
+                }
+            }
+        }
+        assert!(!protected(0.0, f64::NEG_INFINITY));
     }
 }

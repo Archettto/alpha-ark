@@ -19,6 +19,9 @@ pub struct Ctx {
     pub cancel: bool, pub stop_propagation: bool, pub keep: bool, pub is_skill: bool, pub amount: f64,
     pub info: Option<Rc<RefCell<super::attack::DamageInfo>>>, pub buff: Option<super::BuffRef>, pub result: Option<Value>,
     pub extra: super::mem::Mem,
+    /// Per-shot changes in beforeAttack. A projectile carries its own snapshot
+    /// across skill phase changes, leaving the cached profile immutable.
+    pub attack_override: Option<Rc<super::content::ProfileOv>>,
     /// hpDamage ctx.transfers (attack/transfer.js reserveTransfer): the shares reserved from this hit
     pub transfers: Option<Rc<RefCell<super::attack::Transfers>>>,
 }

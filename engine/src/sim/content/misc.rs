@@ -324,7 +324,7 @@ pub fn map_char_kit(b: &mut Battle, u: UId, name: &str) -> super::Kit {
 /// tokens.js touchExitCounts(ctx): a knock-out, or a forced exit with the death animation
 fn touch_exit_counts(c: &Ctx) -> bool { c.reason.as_deref() == Some("killed") || (c.reason.as_deref() == Some("retreat") && c.dying) }
 /// tokens.js mapCharTalents(def)
-fn map_char_talents(d: &crate::sim::defs::OpDef) -> Vec<super::InstallFn> {
+pub(super) fn map_char_talents(d: &crate::sim::defs::OpDef) -> Vec<super::InstallFn> {
     let mut out: Vec<super::InstallFn> = vec![];
     for t in &d.talents {
         let bb = &t.bb;
@@ -364,7 +364,7 @@ fn map_char_talents(d: &crate::sim::defs::OpDef) -> Vec<super::InstallFn> {
     out
 }
 /// tokens.js touchGospel(bb, skill): Touch 恳切福音 — the skill spec and its heal-boost install
-fn touch_gospel(sk: &crate::sim::defs::SkillDef) -> (crate::sim::skills::SkillSpec, super::InstallFn) {
+pub(super) fn touch_gospel(sk: &crate::sim::defs::SkillDef) -> (crate::sim::skills::SkillSpec, super::InstallFn) {
     use crate::sim::skills::{SkillSpec, Targeting, SkillCtx};
     let bb = sk.bb.clone();
     let (hp_ratio, boost, extra) = (num(bb.get("hp_ratio"), 0.0), num(bb.get("heal_scale"), 1.0), num(bb.get("attack@addition_heal_scale"), 0.0));

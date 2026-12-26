@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 /// 1_02 角峰: S2 抗寒体质 (HP / DEF / RES ×), talent 雪原卫士 RES +flat
 pub fn yak(b: &mut Battle, u: UId) -> Kit {
-    need_skill(b, u, "yak", &["skchr_yak_2"]);
+    need_skill(b, u, "yak", &["skchr_yak_1", "skchr_yak_2"]);
     let chess = b.units[u].def.op().raw.clone();
     let bb = sel_bb(b, u);
     let sk = SkillSpec { kind: Some("duration".into()), mods: Some(vec![("hpPct".into(), num(bb.get("max_hp"), 0.0)), ("defPct".into(), num(bb.get("def"), 0.0)),
@@ -43,7 +43,7 @@ fn install_reveal(b: &mut Battle, unit: UId, interval: f64) {
 
 /// 1_04 深巡: S2 行动能力剥夺 (line range, ATK / ASPD, pierce + 停顿), 细胞活性抑制剂 arts DoT, SPT-X reveal
 pub fn udflow(b: &mut Battle, u: UId) -> Kit {
-    need_skill(b, u, "udflow", &["skchr_udflow_2"]);
+    need_skill(b, u, "udflow", &["skchr_udflow_1", "skchr_udflow_2"]);
     let d = b.units[u].def.op_rc();
     let chess = d.raw.clone();
     let bb = sel_bb(b, u);
@@ -127,7 +127,7 @@ fn hold_protect(b: &mut Battle, target: UId, value: f64, duration: f64, source: 
 
 /// 1_18 宴: S2 落地斩·破门 (on deploy: lose hp_ratio of HP, ATK +, arts attacks), 认真模式 (ASPD up as HP falls), module 庇护
 pub fn utage(b: &mut Battle, u: UId) -> Kit {
-    need_skill(b, u, "utage", &["skchr_utage_2"]);
+    need_skill(b, u, "utage", &["skchr_utage_1", "skchr_utage_2"]);
     let chess = b.units[u].def.op().raw.clone();
     let bb = sel_bb(b, u);
     let t = talent_bb(&chess, 0);

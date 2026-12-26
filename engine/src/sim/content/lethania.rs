@@ -68,7 +68,11 @@ pub fn capture_birth_mode(b: &mut Battle, u: UId) {
     let cell = (b.units[u].tile_r, b.units[u].tile_c);
     let t = birth_cell_targets(b, u, Some(cell));
     { let s = st(b, u); s.birth_cell = Some(cell); s.birth_mode = !t.is_empty(); }
-    if !t.is_empty() { assign_birth_block(b, u, &t); }
+    // Phase comparison: let the normal scan pick a blocker. Do not change
+    // movement, targetability, the birth tile or the number of block slots.
+    if !t.is_empty() && !(b.kind == "normal" && crate::calibration::full()) {
+        assign_birth_block(b, u, &t);
+    }
 }
 fn in_attack_range(b: &Battle, u: UId, e: UId, x: f64, y: f64) -> bool {
     let collider = if b.units[e].hit_area.is_some() { 0.0 } else { 0.1 };
@@ -209,7 +213,11 @@ fn move_toward_target(b: &mut Battle, u: UId, dt: f64) {
     if !b.units[u].alive || !b.units[u].deployed { return; }
     let has_living = update_empty_field_target(b, u);
     let birth = birth_local_targets(b, u);
-    if let Some(t) = &birth { assign_birth_block(b, u, t); }
+    // Skipping capture at birth alone still allowed a second, per-tick
+    // contact attempt in movement before the normal blocker scan.
+    {
+        if let Some(t) = &birth { assign_birth_block(b, u, t); }
+    }
     if !b.units[u].can_act() || b.units[u].s().flags.has("noMove") || !b.units[u].blocking.is_empty() || b.units[u].s().move_speed <= 0.0 || b.time - b.units[u].last_attack_at < ATTACK_ANIM_TIME - EPS { return; }
     if birth.is_some() { st(b, u).route = None; return; }
     let rule = b.units[u].profile.as_ref().map(|p| p.rule());

@@ -28,16 +28,45 @@ fn num0(b: &Battle, u: UId, k: &str) -> f64 { memf(b, u, k).unwrap_or(0.0) }
 fn cost_base(b: &Battle, u: UId) -> Option<f64> { b.units[u].mem.get("svashCostBase").filter(|x| !x.is_null()).map(|x| x.as_f64().unwrap_or(f64::NAN)) }
 fn profession_pref(b: &Battle, a: UId) -> bool { PREF.contains(&b.units[a].def.op().profession.as_str()) }
 
+// The eye sorts last among equal deployment costs. Keep both sides of
+// the split and talent eligibility on the same comparison.
+fn precedes_eye(cost: f64, eye: f64, eye_last: bool) -> bool {
+    cost < eye || (eye_last && cost == eye)
+}
+
+fn opening_grant(initial: bool, at_deploy: bool, is_self: bool, source_on_field: bool) -> bool {
+    (!initial || at_deploy) && (is_self || source_on_field)
+}
+
+#[test]
+fn opening_grant_observes_actual_deploy_order_and_cost_ties() {
+    // First deployment before SilverAsh, the source, then a later ally.
+    assert!(!opening_grant(true, true, false, false));
+    assert!(opening_grant(true, true, true, false));
+    assert!(opening_grant(true, true, false, true));
+    // The old mode waits for battleStart. Redeploys still check the source.
+    assert!(!opening_grant(true, false, false, true));
+    assert!(opening_grant(false, false, false, true));
+    assert!(!opening_grant(false, true, false, false));
+    for eye in [14., 16., 19.] {
+        assert!(precedes_eye(eye - 1., eye, true));
+        assert!(precedes_eye(eye, eye, true));
+        assert!(!precedes_eye(eye, eye, false));
+        assert!(!precedes_eye(eye + 1., eye, true));
+    }
+}
+
 /// waitingArea(battle, unit): the knocked-out ops of his player split around the eye cost, and the one nearest to the eye
 struct Waiting { waiting: Vec<UId>, left: Vec<UId>, pick: Option<UId> }
 fn waiting_area(b: &Battle, unit: UId) -> Waiting {
     let eye = num0(b, unit, "eyeCost");
+    let last = true;
     let oid = b.units[unit].owner_id.clone();
     let waiting: Vec<UId> = b.ally_units.iter().copied().filter(|&a| { let x = &b.units[a]; x.kind == Kind::Op && a != unit && x.owner_id == oid && !x.alive && !x.removed }).collect();
     let cmp = |x: f64, y: f64| crate::sim::queries::js_chain(&[x, y]);
-    let mut right: Vec<UId> = waiting.iter().copied().filter(|&a| b.units[a].base.cost >= eye).collect();
+    let mut right: Vec<UId> = waiting.iter().copied().filter(|&a| !precedes_eye(b.units[a].base.cost, eye, last)).collect();
     right.sort_by(|&x, &y| cmp(b.units[x].base.cost - b.units[y].base.cost, b.units[x].id as f64 - b.units[y].id as f64));
-    let mut left: Vec<UId> = waiting.iter().copied().filter(|&a| b.units[a].base.cost < eye).collect();
+    let mut left: Vec<UId> = waiting.iter().copied().filter(|&a| precedes_eye(b.units[a].base.cost, eye, last)).collect();
     left.sort_by(|&x, &y| cmp(b.units[y].base.cost - b.units[x].base.cost, b.units[x].id as f64 - b.units[y].id as f64));
     let pick = right.iter().copied().find(|&a| profession_pref(b, a)).or(right.first().copied()).or(left.first().copied());
     Waiting { waiting, left, pick }
@@ -103,6 +132,7 @@ pub fn svash2(b: &mut Battle, u: UId) -> Kit {
         ..Default::default()
     };
     // S3 变革已至 (duration)
+    let moving = b.kind == "normal" && crate::calibration::full();
     let s3_targeting = { let g = skill_grid5(b, u, &chess); Targeting { range_grid: g, can_hit_fly: Some(true), ..Default::default() } };
     let (bird, dmg_scale, weak) = (num5(bb.get("bird_atk_scale"), 1.0), num5(bb.get("damage_scale"), 1.0), num5(bb.get("weak[limit]"), 2.0));
     let (s3_start_dp, s3_iv, s3_dp) = (num5(bb.get("svash2_s_3[start_cost].cost"), 0.0), crate::jsmath::max(0.1, num5(bb.get("svash2_s_3[cost].interval"), 2.0)), num5(bb.get("svash2_s_3[cost].cost"), 1.0));
@@ -110,6 +140,7 @@ pub fn svash2(b: &mut Battle, u: UId) -> Kit {
     let s3 = SkillSpec {
         kind: Some("duration".into()), targeting: Some(s3_targeting),
         attack: Some(ProfileOv {
+            projectile: moving.then(|| "svash2_line".into()),
             atk_scale: Some(bird),
             on_each_hit: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
                 let t = match c.target { Some(t) if bt.units[t].alive && bt.units[t].side == Side::Enemy => t, _ => return };
@@ -121,6 +152,11 @@ pub fn svash2(b: &mut Battle, u: UId) -> Kit {
         on_start: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
             let unit = c.unit;
             let oid = bt.units[unit].owner_id.clone();
+            // Skill_3_Begin is four frames with no OnAttack. Whether it
+            // postpones the first combat action is an independent probe.
+            if bt.kind == "normal" && crate::calibration::full() {
+                bt.units[unit].attack_ready_at = bt.units[unit].attack_ready_at.max(bt.time + 4. * bt.dt);
+            }
             bt.add_dp(oid.as_deref(), s3_start_dp);
             setf(bt, unit, "svashDpAcc", 0.0);
             setf(bt, unit, "svashReveal", AURA_IV);
@@ -178,20 +214,26 @@ pub fn svash2(b: &mut Battle, u: UId) -> Kit {
     // T1 开放性开局 (CSR-X stages 2 / 3: + ATK)
     let (sp, mul, atk) = (num5(t0.get("sp"), 0.0), num5(t0.get("respawn_time"), 1.0), num5(t0.get("atk"), 0.0));
     let t_open: crate::sim::content::InstallFn = Rc::new(move |bt: &mut Battle, unit: UId| {
-        let left = move |b2: &Battle, a: UId| { let x = &b2.units[a]; x.kind == Kind::Op && x.owner_id == b2.units[unit].owner_id && (a == unit || x.base.cost < num0(b2, unit, "eyeCost")) };
+        let at_deploy = bt.kind == "normal" && crate::calibration::full();
+        let left = move |b2: &Battle, a: UId| {
+            let x = &b2.units[a];
+            x.kind == Kind::Op && x.owner_id == b2.units[unit].owner_id
+                && (a == unit || precedes_eye(x.base.cost, num0(b2, unit, "eyeCost"), true))
+        };
         let gift = move |b2: &mut Battle, a: UId| {
             if sp > 0.0 && b2.units[a].skill.is_some() { b2.skill_gain_sp(a, sp, "talent", false, false); }
             if atk != 0.0 { let mut bs = BuffSpec::new("svash2:open"); bs.mods = Some(vec![("atkPct".into(), atk)]); bs.source = Some(unit); bs.tags = vec!["talent".into()]; b2.add_buff(a, bs); }
         };
         bt.on("battleStart", Rc::new(move |b2: &mut Battle, _c: &mut Ctx| {
-            if !on5(b2, unit) || !(sp > 0.0 || atk != 0.0) { return; }
+            // A deployment gift must not be repeated or granted retroactively.
+            if at_deploy || !on5(b2, unit) || !(sp > 0.0 || atk != 0.0) { return; }
             let oid = b2.units[unit].owner_id.clone();
             let allies: Vec<UId> = b2.ally_units.iter().copied().filter(|&a| { let x = &b2.units[a]; x.alive && x.deployed && x.kind != Kind::Device && x.owner_id == oid }).collect();
             for a in allies { if left(b2, a) { gift(b2, a); } }
         }), 0.0, Owner::Unit(unit), false);
         bt.on("deploy", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
             let a = match c.unit { Some(a) => a, None => return };
-            if c.initial || !left(b2, a) || !(a == unit || on5(b2, unit)) { return; }
+            if !opening_grant(c.initial, at_deploy, a == unit, on5(b2, unit)) || !left(b2, a) { return; }
             gift(b2, a);
         }), 0.0, Owner::Unit(unit), false);
         bt.on("death", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
@@ -233,7 +275,7 @@ pub fn svash2(b: &mut Battle, u: UId) -> Kit {
             }), false);
             // S3: every attack hits the enemies of the skill range on the target's line (his facing frame)
             bt.on("beforeAttack", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
-                if c.attacker != Some(unit) || !b2.units[unit].skill.as_ref().map(|s| s.active).unwrap_or(false) || c.targets.is_empty() { return; }
+                if moving || c.attacker != Some(unit) || !b2.units[unit].skill.as_ref().map(|s| s.active).unwrap_or(false) || c.targets.is_empty() { return; }
                 let main = c.targets[0];
                 let (tr, tc, dir) = (b2.units[unit].tile_r, b2.units[unit].tile_c, b2.units[unit].dir);
                 let lat = move |r: i32, cc: i32| crate::sim::summons::local_order(r - tr, cc - tc, dir).0;

@@ -266,6 +266,7 @@ pub fn closur(b: &mut Battle, u: UId) -> Kit {
                 if bt.units[unit].skill.as_ref().map(|s| s.id == S2).unwrap_or(false) { todo!("closur S2 cost return"); }
             }) },
             Rc::new(move |bt: &mut Battle, unit: UId| { // 极限调度
+                if crate::sim::roster::enabled(bt) { return; }
                 let atk = rhodes_atk;
                 if !(atk > 0.0) { return; }
                 let give: Rc<dyn Fn(&mut Battle)> = Rc::new(move |b2: &mut Battle| {

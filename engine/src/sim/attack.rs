@@ -152,6 +152,12 @@ impl Battle {
             self.emit("modifierApplied", &mut c);
         }
         if self.has_hook("damaged") { let mut c = Ctx { source, credit, target: Some(target), amount: amt, info: Some(dmg.clone()), ..Default::default() }; c.extra.insert("type".into(), "element".into()); c.extra.insert("credit".into(), credit.map(|x| (x as u64).into()).unwrap_or(Value::Null)); self.emit("damaged", &mut c); }
+        if self.has_hook("gaugeStep") {
+            let mut log = Ctx { source, target: Some(target), amount: amt,
+                value: serde_json::json!([el, before, self.units[target].elem[i], max, d0.amount, d0.mul, intake]),
+                ..Default::default() };
+            self.emit("gaugeStep", &mut log);
+        }
         if self.has_hook("elementApplied") { todo!("elementApplied hook"); }
         if self.units[target].elem[i] >= max && self.units[target].alive { self.element_burst(source, target, &el, credit); }
         amt
@@ -457,6 +463,19 @@ impl Battle {
             }
         }
         self.apply_hp_decrease(source, credit, target, dmg, fin, true)
+    }
+    /// Already resolved, unmodifiable sourceless true damage (e.g. 心烛).
+    /// Skip a second mitigation pass, but apply damage rules at the HP boundary.
+    pub(crate) fn transfer_fixed_damage(&mut self, credit: UId, target: UId, amount: f64) -> f64 {
+        if !self.units[target].alive || !amount.is_finite() || amount <= 0.0
+            || self.leader_hit_cancelled(target, amount) {
+            return 0.0;
+        }
+        let dmg = make_damage_info(&DmgOpts {
+            amount, typ: "true".into(), sourceless: true, can_dodge: Some(false),
+            no_sp: true, ..Default::default()
+        });
+        self.apply_hp_decrease(None, Some(credit), target, Rc::new(RefCell::new(dmg)), amount, true)
     }
     /// applyHpDecrease(battle, ctx, amount, mark)
     pub fn apply_hp_decrease(&mut self, source: Option<UId>, credit: Option<UId>, target: UId, dmg: Rc<RefCell<DamageInfo>>, amount: f64, is_damage: bool) -> f64 {

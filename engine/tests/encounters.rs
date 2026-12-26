@@ -49,12 +49,16 @@ fn battle_with_bonds(
 }
 
 fn battle_roster(key: &str, units: Vec<serde_json::Value>, bonds: serde_json::Value) -> (Battle, UId, Vec<UId>) {
+    battle_wave(key, 1, units, bonds)
+}
+
+fn battle_wave(key: &str, count: usize, units: Vec<serde_json::Value>, bonds: serde_json::Value) -> (Battle, UId, Vec<UId>) {
     let n = units.len();
     let route = json!({"motion":"WALK","start":[9,5],"end":[9,2],"checkpoints":[]});
     let spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":90,
         "waveTemplate":{"routes":[route]}, "routes":[route],
         "players":[{"playerId":"probe","coords":"field","units":units,"bonds":bonds}],
-        "spawns":[{"enemyKey":key,"time":0,"count":1,"routeIndex":0}]});
+        "spawns":[{"enemyKey":key,"time":0,"count":count,"routeIndex":0}]});
     let mut b = Battle::new(data(), &spec, 1, "probe");
     b.start();
     b.process_spawns();
@@ -1359,10 +1363,14 @@ fn aura_follows_target_movement_and_ends_when_owner_leaves() {
 }
 
 fn board_token(chess: &str, token: &str) -> (Battle, UId, UId) {
+    board_token_at(chess, token, 3, 2)
+}
+
+fn board_token_at(chess: &str, token: &str, owner_col: i32, col: i32) -> (Battle, UId, UId) {
     let spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":90,
         "players":[{"playerId":"probe","coords":"field","units":[
-            {"uid":1,"col":3,"row":9,"chessId":chess,"skillIndex":1,"potential":1},
-            {"kind":"token","uid":2,"ownerUid":1,"col":2,"row":9,"tokenId":token,"dir":"RIGHT"}
+            {"uid":1,"col":owner_col,"row":9,"chessId":chess,"skillIndex":1,"potential":1},
+            {"kind":"token","uid":2,"ownerUid":1,"col":col,"row":9,"tokenId":token,"dir":"RIGHT"}
         ]}]});
     let mut b = Battle::new(data(), &spec, 1, "probe");
     b.start();
@@ -1384,6 +1392,41 @@ fn placed_machine_uses_its_facing_and_applies_two_shields() {
 }
 
 #[test]
+fn tactical_car_and_wrecks_reject_targeted_healing_across_redeployment() {
+    use stronghold_rs::sim::attack::HealOpts;
+    for reason in ["killed", "expired", "retreat"] {
+        let (mut b, u, t) = board_token_at("chess_char_2_17_a", "token_10037_mitm_trshrb", 5, 6);
+        let check = |b: &mut Battle, id: UId| {
+            let flags = b.units[id].s().flags;
+            assert!(flags.has("noHeal") && flags.has("healFree"));
+            b.units[id].hp -= 100.;
+            let hp = b.units[id].hp;
+            assert_eq!(b.heal(u, id, 50., HealOpts::default()), 0.);
+            assert_eq!(b.units[id].hp, hp);
+            let key = b.units[id].tile_r * stronghold_rs::sim::COLS + b.units[id].tile_c;
+            assert!(!b.injured_allies_in_keys(&[key], u, false).contains(&id));
+        };
+        check(&mut b, t);
+        b.retreat(t, reason, true, false);
+        b.run_scheduled();
+        assert_eq!(b.ally_units.len(), 2);
+        b.tick_count += 1;
+        b.time += b.dt;
+        b.run_scheduled();
+        let wrecks = b.ally_units.iter().copied().filter(|&a| a != t && a != u).collect::<Vec<_>>();
+        assert!(!wrecks.is_empty(), "expected a free adjacent tile");
+        for w in wrecks {
+            check(&mut b, w);
+            assert!(b.units[w].profile.as_ref().unwrap().no_attack);
+        }
+        b.time = 17.1;
+        b.run_scheduled();
+        assert!(b.units[t].alive && b.units[t].deployed);
+        check(&mut b, t);
+    }
+}
+
+#[test]
 fn placed_car_is_the_only_reinforcement_and_returns_after_destruction() {
     let (mut b, u, t) = board_token("chess_char_2_17_a", "token_10037_mitm_trshrb");
     assert_eq!(b.units[u].reinforcement, Some(t));
@@ -1397,5 +1440,444 @@ fn placed_car_is_the_only_reinforcement_and_returns_after_destruction() {
     b.run_scheduled();
     assert_eq!(b.units[u].reinforcement, Some(t));
     assert!(b.units[t].alive && b.units[t].deploy_seq > seq);
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
+}
+
+// Regression cases use the released combat tables and real damage hooks.
+#[test]
+fn regulation_mirror_guard_resistance_starts_on_the_second_stack() {
+    for (key, cap) in [("enemy_1329_cbshld", 80), ("enemy_1329_cbshld_2", 85)] {
+        let (mut b, e, _) = battle(key, 1);
+        let def = b.units[e].s().def;
+        let res = b.units[e].s().res;
+        for n in 1..=cap+1 {
+            b.deal_damage(None, e, DmgOpts { amount: 1., typ: "true".into(), ..Default::default() });
+            let stacks = b.units[e].find_buff("ab:defDecay").unwrap().borrow().stacks;
+            assert_eq!(stacks, n.min(cap) as f64, "{key}, after hit {n}");
+            if n <= 3 {
+                let active = if n == 1 { 0. } else { stacks };
+                assert_eq!(b.units[e].s().def, def - 50. * active, "{key}, after hit {n}");
+                assert_eq!(b.units[e].s().res, res - 2. * active);
+            }
+        }
+    }
+}
+
+#[test]
+fn regulation_phalanx_counts_other_grades_and_excludes_self() {
+    let (mut b, e, _) = battle("enemy_1169_duphlx", 1);
+    let def = b.units[e].s().def;
+    for _ in 0..17 { tick(&mut b); }
+    assert_eq!(b.units[e].s().def, def);
+    b.queue_spawn(&json!({"enemyKey":"enemy_1169_duphlx_2","time":0,"count":1,"routeIndex":0}), true);
+    b.process_spawns();
+    let ally = b.enemies[1];
+    let other = b.units[ally].s().def;
+    for _ in 0..17 { tick(&mut b); }
+    assert_eq!(b.units[e].s().def, def + 200.);
+    assert_eq!(b.units[ally].s().def, other + 200.);
+}
+
+#[test]
+fn regulation_stealthed_ranged_enemies_skip_flyers_but_attack_ground() {
+    for key in ["enemy_1283_sgkill", "enemy_1283_sgkill_2", "enemy_1019_jshoot",
+                "enemy_1019_jshoot_2", "enemy_1023_jmage"] {
+        let (mut b, e, us) = battle(key, 1);
+        let u = us[0];
+        b.units[e].x = b.units[u].x + 0.6;
+        b.units[e].y = b.units[u].y;
+        b.units[e].atk_cd = 0.;
+        b.units[u].motion = "FLY".into();
+        let dt = b.dt;
+        for _ in 0..6 { stronghold_rs::sim::ai::update_enemy(&mut b, e, dt); }
+        assert!(b.projectiles.is_empty() && !b.units[e].swing && b.units[e].atk_cd <= 0., "{key}");
+        b.units[u].motion = "WALK".into();
+        for _ in 0..6 { stronghold_rs::sim::ai::update_enemy(&mut b, e, dt); }
+        assert!(b.units[e].swing || b.units[e].atk_cd > 0. || !b.projectiles.is_empty(), "{key}");
+    }
+}
+
+#[test]
+fn regulation_skullshatterer_gains_attack_at_exactly_half_hp_once() {
+    let (mut b, e, _) = battle("enemy_1500_skulsr", 1);
+    let atk = b.units[e].s().atk;
+    let hp = b.units[e].s().max_hp;
+    b.units[e].hp = hp / 2. + 2.;
+    for expected in [atk, atk * 1.5, atk * 1.5] {
+        b.deal_damage(None, e, DmgOpts { amount: 1., typ: "true".into(), ..Default::default() });
+        assert_eq!(b.units[e].s().atk, expected);
+    }
+}
+
+#[test]
+fn regulation_sunt_discount_rounds_up_and_preserves_other_costs() {
+    let (mut b, _, us) = battle("enemy_1500_skulsr", 1);
+    let u = us[0];
+    b.units[u].mem.insert("bond:suntShip".into(), true.into());
+    for (base, expected) in [(0., 0.), (1., 1.), (3., 3.), (10., 7.), (11., 8.)] {
+        let sk = b.units[u].skill.as_mut().unwrap();
+        sk.base_sp_cost = base;
+        sk.sp_cost_mul = 0.7;
+        assert_eq!(b.skill_sp_cost(u), expected);
+    }
+    b.units[u].mem.remove("bond:suntShip");
+    assert_eq!(b.skill_sp_cost(u), 7.);
+}
+
+#[test]
+fn regulation_heart_candle_is_only_selectable_by_its_caster() {
+    let (mut b, e, us) =
+        battle_with_bonds("enemy_1500_skulsr", 2, "chess_char_5_16_a", 2, json!({}));
+    let u = us[1];
+    b.units[e].is_boss = false;
+    b.build_enemy_index();
+    assert!(b.skill_activate(u, "test", true));
+    let candle = b.enemies.iter().copied()
+        .find(|&id| b.units[id].mem.get("candleOwner") == Some(&json!(u)))
+        .expect("a non-boss in range must have a candle");
+    assert!(b.can_target_enemy(Some(u), candle, None));
+    assert!(!b.can_target_enemy(Some(us[0]), candle, None));
+    assert!(!b.can_target_enemy(None, candle, None));
+    assert!(b.can_target_enemy(Some(us[0]), e, None));
+}
+
+#[test]
+fn regulation_pepe_s3_adds_seconds_to_the_attack_interval() {
+    let (mut b, _, us) =
+        battle_with_bonds("enemy_1500_skulsr", 1, "chess_char_5_06_a", 2, json!({}));
+    let u = us[0];
+    let base = b.units[u].s().bat;
+    assert!(b.skill_activate(u, "test", true));
+    assert!((b.units[u].s().bat - base - 0.2).abs() < 1e-6);
+}
+
+#[test]
+fn regulation_warfarin_does_not_reroll_a_blocked_ally() {
+    let (mut b, e, us) = battle_roster("enemy_1500_skulsr", vec![
+        json!({"uid":1,"col":3,"row":9,"chessId":"chess_char_4_26_a","skillIndex":0}),
+        json!({"uid":2,"col":4,"row":9,"chessId":"chess_char_1_01_a","skillIndex":1}),
+        json!({"uid":3,"col":5,"row":9,"chessId":"chess_char_1_01_a","skillIndex":1}),
+    ], json!({}));
+    let (caster, busy, ready) = (us[0], us[1], us[2]);
+    b.units[caster].range_keys = (3..=5).map(|col| 9 * stronghold_rs::sim::COLS + col).collect();
+    let s = b.units[busy].skill.as_mut().unwrap();
+    s.kind = "duration".into();
+    s.active = true;
+    for &u in &[busy, ready] {
+        let s = b.units[u].skill.as_mut().unwrap();
+        s.sp = 0.;
+        s.charges = 0.;
+    }
+    // Exercise both outcomes without depending on a magic battle seed.
+    for index in [0, 1] {
+        while b.rng.clone().pick_idx(2) != Some(index) { b.rng.next(); }
+        b.emit("death", &mut Ctx { unit: Some(e), reason: Some("killed".into()), ..Default::default() });
+        assert_eq!(b.units[busy].skill.as_ref().unwrap().sp, 0.);
+        assert_eq!(b.units[ready].skill.as_ref().unwrap().sp, index as f64 * 2.);
+    }
+}
+
+#[test]
+fn regulation_greyy_rolls_for_each_physical_splash_and_aftershock() {
+    let (mut b, e, us) = battle_with_op("enemy_1500_skulsr", 1, "chess_char_2_14_a");
+    for phase in ["ball", "initial", "aftershock"] {
+        b.remove_buff_key(e, "sluggish");
+        while !b.rng.clone().chance(0.25) { b.rng.next(); }
+        b.deal_damage(Some(us[0]), e, DmgOpts {
+            amount: 10.,
+            typ: if phase == "ball" { "arts" } else { "phys" }.into(),
+            is_attack: phase == "initial",
+            is_splash: true,
+            tags: vec![phase.into()],
+            ..Default::default()
+        });
+        assert_eq!(b.units[e].find_buff("sluggish").is_some(), phase != "ball", "{phase}");
+    }
+}
+
+#[test]
+fn regulation_eye_cost_tie_grants_the_deployment_bonus() {
+    let (mut b, _, us) = battle_roster("enemy_1500_skulsr", vec![
+        json!({"uid":1,"col":3,"row":9,"chessId":"chess_char_5_08_a","skillIndex":1}),
+        json!({"uid":2,"col":4,"row":9,"chessId":"chess_char_1_01_a","skillIndex":1}),
+    ], json!({}));
+    let (source, ally) = (us[0], us[1]);
+    let eye = b.units[source].mem.get("eyeCost").unwrap().as_f64().unwrap();
+    for delta in [1., 0., -1.] {
+        b.units[ally].base.cost = eye + delta;
+        let s = b.units[ally].skill.as_mut().unwrap();
+        s.sp = 0.;
+        s.charges = 0.;
+        b.emit("deploy", &mut Ctx { unit: Some(ally), ..Default::default() });
+        assert_eq!(b.units[ally].skill.as_ref().unwrap().sp > 0., delta <= 0., "delta {delta}");
+    }
+}
+
+#[test]
+fn regulation_cold_blast_keeps_its_origin_and_checks_targets_at_impact() {
+    for (key, delay, duration, both) in [
+        ("enemy_1067_snslime", 1.0, 10., false),
+        ("enemy_1067_snslime_2", 1.0, 10., false),
+        ("enemy_1191_krgrg", 1.2, 5., true),
+        ("enemy_1191_krgrg_2", 1.2, 5., true),
+    ] {
+        let (mut b, e, us) = battle_wave(key, 2, vec![
+            json!({"uid":1,"col":3,"row":9,"chessId":"chess_char_1_01_a","skillIndex":1}),
+            json!({"uid":2,"col":4,"row":9,"chessId":"chess_char_1_01_a","skillIndex":1}),
+        ], json!({}));
+        let other = b.enemies[1];
+        let (x, y) = (b.units[e].x, b.units[e].y);
+        let (enters, leaves) = (us[0], us[1]);
+        b.units[enters].x = x + 3.;
+        b.units[leaves].x = x;
+        for t in [enters, leaves, other] { b.units[t].y = y; }
+        b.units[other].x = x;
+        b.kill(e, None);
+        b.units[e].x = x + 5.;
+        b.units[enters].x = x + 1.5;
+        b.units[leaves].x = x + 3.;
+        b.time += delay - 0.01;
+        b.run_scheduled();
+        for u in [enters, leaves, other] {
+            assert!(b.units[u].find_buff("cold").is_none(), "early blast on {key}");
+        }
+        b.time += 0.02;
+        b.run_scheduled();
+        let cold = b.units[enters].find_buff("cold").expect(key);
+        assert_eq!(cold.borrow().time_left, duration, "{key}");
+        assert!(b.units[enters].find_buff("freeze").is_none());
+        assert!(b.units[leaves].find_buff("cold").is_none());
+        assert_eq!(b.units[other].find_buff("cold").is_some(), both, "{key}");
+        assert_eq!(b.error_count, 0, "{:?}", b.errors);
+    }
+}
+
+#[test]
+fn regulation_hostile_cold_converts_only_the_incoming_application() {
+    let (mut b, e, us) = battle("enemy_1500_skulsr", 1);
+    let u = us[0];
+    let cold = |b: &mut Battle, t, seconds| {
+        assert!(b.apply_status(t, "cold", StatusOpts { duration: Some(seconds), ..Default::default() }));
+    };
+    cold(&mut b, u, 5.);
+    cold(&mut b, u, 2.);
+    assert_eq!(b.units[u].find_buff("freeze").unwrap().borrow().time_left, 2.);
+    assert_eq!(b.units[u].find_buff("cold").unwrap().borrow().time_left, 5.);
+    b.remove_buff_key(u, "cold");
+    cold(&mut b, u, 4.);
+    assert!(b.units[u].find_buff("cold").is_none());
+    assert_eq!(b.units[u].find_buff("freeze").unwrap().borrow().time_left, 4.);
+    cold(&mut b, e, 5.);
+    cold(&mut b, e, 2.);
+    assert_eq!(b.units[e].find_buff("freeze").unwrap().borrow().time_left, 5.);
+    assert!(b.units[e].find_buff("cold").is_none());
+}
+
+fn blood_hit(b: &mut Battle, caster: UId, target: UId) {
+    b.deal_damage(Some(caster), target, DmgOpts {
+        amount: 10., typ: "true".into(), is_attack: true, ..Default::default()
+    });
+}
+
+#[test]
+fn regulation_hp_steal_precedes_damage_and_uses_independent_caps() {
+    use stronghold_rs::sim::unit::BuffSpec;
+    let (mut b, e, us) = battle_wave("enemy_1500_skulsr", 2, vec![
+        json!({"uid":1,"col":3,"row":9,"chessId":"chess_char_5_16_a","skillIndex":2}),
+        json!({"uid":2,"col":4,"row":9,"chessId":"chess_char_5_16_a","skillIndex":2}),
+    ], json!({}));
+    let (first, second, other) = (us[0], us[1], b.enemies[1]);
+    for u in [first, e, other] {
+        b.units[u].base.max_hp = 10000.;
+        let mut m = BuffSpec::new("test:double");
+        m.mods = Some(vec![("hpPct".into(), 1.)]);
+        b.add_buff(u, m);
+        b.units[u].s();
+    }
+    let (start, initial) = (b.units[first].s().max_hp, b.units[e].s().max_hp);
+    b.units[e].hp = initial / 2.;
+    blood_hit(&mut b, first, e);
+    let gain = b.units[first].s().max_hp - start;
+    assert!(gain > 0.);
+    assert_eq!(gain, b.units[first].mem.get("stolen").unwrap().as_f64().unwrap());
+    assert_eq!(b.units[e].s().max_hp, initial - gain);
+    assert!((b.units[e].hp - ((initial - gain) / 2. - 10.)).abs() < 1e-6);
+    blood_hit(&mut b, second, e);
+    assert_eq!(b.units[e].s().max_hp, initial - gain);
+    for _ in 0..30 { blood_hit(&mut b, first, e); }
+    let capped = b.units[first].s().max_hp;
+    let before = b.units[other].s().max_hp;
+    blood_hit(&mut b, first, other);
+    assert_eq!(b.units[first].s().max_hp, capped);
+    assert_eq!(b.units[other].s().max_hp, before - gain);
+}
+
+#[test]
+fn regulation_hit_count_blocks_steal_and_limits_candle_transfer() {
+    let (mut b, e, us) = battle_wave("enemy_1500_skulsr", 2, vec![
+        json!({"uid":1,"col":3,"row":9,"chessId":"chess_char_5_16_a","skillIndex":2})
+    ], json!({}));
+    let (u, candle) = (us[0], b.enemies[1]);
+    stronghold_rs::sim::content::ekits::hit_count(&mut b, e, true, false);
+    let before = b.units[e].s().max_hp;
+    let hp = b.units[e].hp;
+    blood_hit(&mut b, u, e);
+    assert_eq!(b.units[e].s().max_hp, before);
+    assert_eq!(b.units[e].hp, hp - 1.);
+    b.units[candle].mem.insert("candleOwner".into(), json!(u));
+    b.units[candle].mem.insert("candleOf".into(), json!(e));
+    blood_hit(&mut b, u, candle);
+    assert_eq!(b.units[e].hp, hp - 2.);
+    assert_eq!(b.units[u].mem.get("stolen").unwrap().as_f64(), Some(0.));
+}
+
+fn activate_after_intro(b: &mut Battle, u: UId) {
+    assert!(b.skill_activate(u, "test", true));
+    for _ in 0..90 {
+        if b.units[u].skill.as_ref().unwrap().active { return; }
+        b.time += b.dt;
+        b.skill_tick(u, b.dt);
+    }
+    panic!("skill did not start after its intro");
+}
+
+#[test]
+fn regulation_tocka_transfers_rearm_a_single_mark_outside_s3_attacks() {
+    let (mut b, e, us) = battle_roster("enemy_1500_skulsr", vec![
+        json!({"uid":1,"col":3,"row":9,"chessId":"chess_char_5_25_a","skillIndex":2}),
+        json!({"uid":2,"col":4,"row":9,"chessId":"chess_char_1_01_a","skillIndex":1}),
+        json!({"uid":3,"col":5,"row":9,"chessId":"chess_char_1_01_a","skillIndex":1}),
+    ], json!({}));
+    let u = us[0];
+    b.units[u].range_keys = (3..=5).map(|col| 9 * stronghold_rs::sim::COLS + col).collect();
+    activate_after_intro(&mut b, u);
+    let shot = |b: &mut Battle| {
+        b.emit("attack", &mut Ctx { attacker: Some(u), targets: vec![e], ..Default::default() });
+    };
+    assert!(b.units[u].find_buff("tocka:snow").is_some());
+    shot(&mut b);
+    assert_eq!(b.remove_buff_key(u, "tocka:snow"), 1);
+    let key = format!("tocka:s3:{}", b.units[u].id);
+    for _ in 0..2 {
+        let holder = *us[1..].iter().find(|&&a| b.units[a].find_buff(&key).is_some()).unwrap();
+        b.emit("skillStart", &mut Ctx { unit: Some(holder), ..Default::default() });
+    }
+    assert_eq!(b.units[u].buffs.iter().filter(|x| x.borrow().key == "tocka:snow").count(), 1);
+    b.units[u].skill.as_mut().unwrap().active = false;
+    shot(&mut b);
+    assert!(b.units[u].find_buff("tocka:snow").is_none());
+}
+
+#[test]
+fn regulation_gladiia_vortex_has_six_damage_ticks_and_a_pull_only_tail() {
+    let (mut b, e, us) = battle_with_bonds("enemy_1500_skulsr", 1, "chess_char_5_09_a", 2, json!({}));
+    let u = us[0];
+    b.units[u].range_keys = (3..=6).map(|col| 9 * stronghold_rs::sim::COLS + col).collect();
+    b.units[e].base.max_hp = 1e6;
+    b.units[e].mark_dirty();
+    b.units[e].s();
+    b.units[e].hp = 1e6;
+    let hits = Rc::new(std::cell::Cell::new(0));
+    let observed = hits.clone();
+    b.on("damaged", Rc::new(move |_, c| {
+        if c.target == Some(e) && c.info.as_ref().is_some_and(|d| d.borrow().tags.iter().any(|t| t == "tornado")) {
+            observed.set(observed.get() + 1);
+        }
+    }), 0., stronghold_rs::sim::hooks::Owner::None, false);
+    b.build_enemy_index();
+    activate_after_intro(&mut b, u);
+    assert_eq!(hits.get(), 1);
+    for _ in 0..(7.6 / b.dt).ceil() as usize { b.time += b.dt; b.run_scheduled(); }
+    assert_eq!(hits.get(), 6);
+    assert!(b.units[e].find_buff("bind").is_some());
+    for _ in 0..(2. / b.dt).ceil() as usize { b.time += b.dt; b.run_scheduled(); }
+    assert_eq!(hits.get(), 6);
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
+}
+
+#[test]
+fn reconstruction_starts_losing_hp_on_its_first_interval() {
+    let spec = json!({
+        "kind":"normal", "stageId":"act3autochess_m02", "round":1, "timeLimit":90,
+        "players":[{"playerId":"probe", "coords":"field", "units":[
+            {"uid":1,"col":3,"row":9,"chessId":"chess_char_5_20_a","potential":1},
+            {"uid":2,"col":4,"row":9,"kind":"token","tokenId":"token_10050_monstr_prosts","ownerUid":1}
+        ]}],
+        "spawns":[{"enemyKey":"enemy_1019_jshoot","time":10,"count":1,"routeIndex":0}]
+    });
+    let mut b = Battle::new(data(), &spec, 1, "probe");
+    b.start();
+    let t = b.players[0].units.iter().copied().find(|&i| b.units[i].owner_unit.is_some()).unwrap();
+    assert!(b.units[t].deployed);
+    let hp = b.units[t].hp;
+    // Check nominal deadlines independently from the battle's fixed step.
+    for (time, lost) in [(0.09, 0.), (0.10, 8.), (0.19, 8.), (0.20, 16.)] {
+        b.time = time;
+        b.run_scheduled();
+        assert!((b.units[t].hp - (hp - lost)).abs() < 1e-5, "time {time}");
+    }
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
+}
+
+#[test]
+fn salt_cannon_can_board_a_stealthed_passenger_but_not_a_hidden_one() {
+    let route = json!({"motion":"WALK","start":[12,6],"end":[12,2],"checkpoints":[]});
+    let spec = json!({
+        "kind":"normal", "stageId":"act3autochess_m10", "round":1, "timeLimit":90,
+        "rect":{"r0":9,"r1":12,"c0":0,"c1":10},
+        "waveTemplate":{"routes":[route]}, "routes":[route],
+        "players":[{"playerId":"probe","coords":"field","units":[
+            {"uid":1,"col":2,"row":9,"chessId":"chess_char_1_01_a","skillIndex":1,"potential":1}
+        ]}],
+        "spawns":[{"enemyKey":"enemy_1019_jshoot_2","time":0,"count":1,"routeIndex":0}]
+    });
+    let mut b = Battle::new(data(), &spec, 1, "probe");
+    b.start();
+    b.process_spawns();
+    let e = b.enemies.iter().copied().find(|&i| b.units[i].kind == stronghold_rs::sim::unit::Kind::Enemy).unwrap();
+    assert!(b.enemy_stealthed(e));
+    assert!(!b.can_target_enemy(None, e, None));
+    b.units[e].hidden = true;
+    b.emit("tick", &mut Ctx { dt: 0.03, ..Default::default() });
+    assert!(!b.units[e].mem.contains_key("carrier"));
+    b.units[e].hidden = false;
+    b.emit("tick", &mut Ctx { dt: 0.03, ..Default::default() });
+    assert!(b.units[e].mem.contains_key("carrier") && b.units[e].hidden);
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
+}
+
+#[test]
+fn santalla_keeps_dropping_icicles_without_a_target() {
+    let (mut b, e, us) = battle_with_bonds("enemy_1019_jshoot", 1, "chess_char_4_27_a", 1, json!({}));
+    let u = us[0];
+    b.units[e].alive = false;
+    b.build_enemy_index();
+    assert!(b.skill_activate(u, "test", true));
+    for _ in 0..60 {
+        b.time += b.dt;
+        b.skill_tick(u, b.dt);
+    }
+    assert!(b.units[u].ustats.attacks >= 2.);
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
+}
+
+#[test]
+fn santalla_can_start_s2_with_a_stealthed_enemy_in_its_trigger_area() {
+    let unit = json!({"uid":1,"col":3,"row":9,"dir":"RIGHT","chessId":"chess_char_4_27_a","skillIndex":1,"potential":1});
+    let (mut b, e, us) = battle_roster("enemy_1019_jshoot_2", vec![unit], json!({}));
+    let u = us[0];
+    assert!(b.enemy_stealthed(e));
+    assert!(!b.can_target_enemy(Some(u), e, None));
+    b.time = 3.;
+    b.skill_add_charge(u, 1.);
+    b.units[e].alive = false;
+    b.build_enemy_index();
+    b.skill_tick(u, b.dt);
+    assert!(!b.units[u].skill.as_ref().unwrap().active);
+    b.units[e].alive = true;
+    b.build_enemy_index();
+    b.skill_tick(u, b.dt);
+    assert!(b.units[u].skill.as_ref().unwrap().active);
+    assert!(!b.can_target_enemy(Some(u), e, None));
     assert_eq!(b.error_count, 0, "{:?}", b.errors);
 }

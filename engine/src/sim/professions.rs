@@ -23,6 +23,7 @@ pub type EachHitFn = Rc<dyn Fn(&mut Battle, UId, UId, &EachHit)>;
 #[derive(Clone, Debug)]
 pub struct EachHit { pub dealt: f64, pub kind: &'static str, pub main: Option<UId>, pub attack_id: u64, pub is_skill: bool }
 /// ai.js throwBoomerang ctx for boomerangOnward
+#[derive(Clone)]
 pub struct BoomCtx { pub unit: UId, pub target: Option<UId>, pub x: f64, pub y: f64, pub attack_id: u64, pub is_skill: bool,
     pub home: Rc<dyn Fn(&Battle) -> bool>, pub come_back: Rc<dyn Fn(&mut Battle, f64, f64)>, pub hit: Rc<dyn Fn(&mut Battle, Option<UId>, f64, f64)>, pub profile: Rc<Profile> }
 pub type BoomFn = Rc<dyn Fn(&mut Battle, &BoomCtx)>;
@@ -90,22 +91,30 @@ fn install_funnel(b: &mut Battle, u: UId) {
     b.on("deploy", Rc::new(move |bt: &mut Battle, c: &mut super::hooks::Ctx| { if c.unit == Some(u) { reset(bt, u); } }), 0.0, super::hooks::Owner::Unit(u), false);
 }
 
-
-
 /// installTactician: the engine's generic 援军 (token_tactician_reinforce, an inline def) on a tactical point
 fn install_tactician(b: &mut Battle, u: UId) {
     b.on("deploy", Rc::new(move |bt: &mut Battle, c: &mut super::hooks::Ctx| {
         if c.unit != Some(u) { return; }
-        if !bt.units[u].alive || !bt.units[u].deployed { return; }
-        if let Some(r) = bt.units[u].reinforcement { if bt.units[r].alive { return; } }
-        let tile = match bt.find_tactical_point(u) { Some(t) => t, None => return };
-        let base = bt.units[u].base.clone();
-        let inline = serde_json::json!({ "name": "援军", "stats": { "maxHp": base.max_hp * 0.7, "atk": base.atk * 0.5, "def": base.def, "magicResistance": 0,
-            "blockCnt": 1, "baseAttackTime": 1.2, "attackSpeed": 100, "respawnTime": 999, "cost": 0 }, "rangeGrid": [[0, 0]], "dmgType": "phys", "attackKind": "melee", "profession": "TOKEN" });
-        let def = Rc::new(super::summons::normalize_inline_token("token_tactician_reinforce", &inline));
-        let r = bt.spawn_token_with(u, "token_tactician_reinforce", tile.0, tile.1, super::summons::SpawnOpts { def: Some(def), ..Default::default() });
-        bt.units[u].reinforcement = r;
+        if crate::calibration::full() && bt.start_deploying { return; }
+        spawn_reinforcement(bt, u);
     }), 0.0, super::hooks::Owner::Unit(u), false);
+    if crate::calibration::full() {
+        b.on("battleStart", Rc::new(move |bt: &mut Battle, _: &mut super::hooks::Ctx| {
+            spawn_reinforcement(bt, u);
+        }), 0.0, super::hooks::Owner::Unit(u), false);
+    }
+}
+
+fn spawn_reinforcement(bt: &mut Battle, u: UId) {
+    if !bt.units[u].alive || !bt.units[u].deployed { return; }
+    if let Some(r) = bt.units[u].reinforcement { if bt.units[r].alive { return; } }
+    let tile = match bt.find_tactical_point(u) { Some(t) => t, None => return };
+    let base = bt.units[u].base.clone();
+    let inline = serde_json::json!({ "name": "援军", "stats": { "maxHp": base.max_hp * 0.7, "atk": base.atk * 0.5, "def": base.def, "magicResistance": 0,
+        "blockCnt": 1, "baseAttackTime": 1.2, "attackSpeed": 100, "respawnTime": 999, "cost": 0 }, "rangeGrid": [[0, 0]], "dmgType": "phys", "attackKind": "melee", "profession": "TOKEN" });
+    let def = Rc::new(super::summons::normalize_inline_token("token_tactician_reinforce", &inline));
+    let r = bt.spawn_token_with(u, "token_tactician_reinforce", tile.0, tile.1, super::summons::SpawnOpts { def: Some(def), ..Default::default() });
+    bt.units[u].reinforcement = r;
 }
 
 /// resolveProfile(def, kitTrait)
@@ -181,7 +190,8 @@ pub fn resolve_profile(b: &mut Battle, u: UId, kit_trait: Option<&super::content
                 for i in 1..=n {
                     b.after(0.3 * i as f64, Rc::new(move |bt: &mut Battle, _s| {
                         let r = bt.units[u].profile.as_ref().map(|p| p.splash_radius).filter(|r| *r != 0.0).unwrap_or(1.0);
-                        for e in bt.foes_in_radius(x, y, r, true) {
+                        let victims = { bt.foes_in_radius(x, y, r, true) };
+                        for e in victims {
                             if bt.units[e].is_flying() { continue; }
                             let sc = bt.units[u].profile.as_ref().and_then(|p| p.shock_scale).unwrap_or(0.5);
                             let atk = bt.units[u].s().atk;
@@ -651,7 +661,18 @@ fn install_reaper_heal(b: &mut Battle, u: UId) {
             if lim == 0.0 { return; }
             let mut s = st.borrow_mut(); s.window_end = bt.time + 0.05; s.accepted = 0.0;
         }
-        { let mut s = st.borrow_mut(); if s.accepted >= s.limit { return; } s.accepted += 1.0; }
+        let accept = { let s = st.borrow(); s.accepted < s.limit };
+        if bt.has_hook("reaperCredit") {
+            let value = {
+                let s = st.borrow();
+                let info = c.info.as_ref().unwrap().borrow();
+                serde_json::json!([accept, s.accepted, s.limit, s.queue.len(), info.attack_type, info.tags])
+            };
+            let mut event = super::hooks::Ctx { source: Some(u), target: Some(t), amount: c.amount, value, ..Default::default() };
+            bt.emit("reaperCredit", &mut event);
+        }
+        if !accept { return; }
+        st.borrow_mut().accepted += 1.0;
         let v = prof_extra(bt, u, "selfHeal", 50.0);
         st.borrow_mut().queue.push_back(v);
         schedule(bt, u, &st);
@@ -675,6 +696,6 @@ fn install_merchant(b: &mut Battle, u: UId) {
         }
         if !bt.units[u].alive || !bt.units[u].deployed || c.as_ref().map(|x| x.cancel).unwrap_or(false) { return; }
         let pay = match c.as_ref().and_then(|x| x.extra.get("cost")).and_then(|x| x.as_f64()).filter(|x| x.is_finite()) { Some(v) => crate::jsmath::max(0.0, v), None => cost };
-        if bt.players[pi].dp >= pay { bt.add_dp(oid.as_deref(), -pay); } else { bt.retreat(u, "merchant", false, false); }
+        if bt.players[pi].dp - bt.players[pi].dp_floor >= pay { bt.add_dp(oid.as_deref(), -pay); } else { bt.retreat(u, "merchant", false, false); }
     }), super::hooks::Owner::Unit(u), false);
 }

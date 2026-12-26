@@ -37,6 +37,14 @@ fn area_selectable(b: &mut Battle, src: UId, a: UId) -> bool {
     !(f.has("liftoff") && b.evades_ground(Some(src), a))
 }
 
+fn trace_passenger(b: &mut Battle, cannon: UId, passenger: UId, stage: &str) {
+    if !b.has_hook("passengerTrace") { return; }
+    let u = &b.units[passenger];
+    let mut ctx = Ctx { source: Some(cannon), target: Some(passenger), amount: u.hp,
+        value: json!([stage, u.y, u.x, u.route.leg_idx]), ..Default::default() };
+    b.emit("passengerTrace", &mut ctx);
+}
+
 fn release(b: &mut Battle, c: UId, st: &CannonRef, passenger: Option<UId>, x: f64, y: f64) {
     let p = match passenger { Some(p) => p, None => return };
     if carrier_of(b, p) != Some(c) { return; }
@@ -60,6 +68,7 @@ fn release(b: &mut Battle, c: UId, st: &CannonRef, passenger: Option<UId>, x: f6
     let t = b.time + REBOARD_DELAY;
     b.units[p].mem.insert("cannonBoardAfter".into(), json!(t));
     b.set_hidden(p, false);
+    trace_passenger(b, c, p, "unload");
     // Client sailor_t[move_speed_up]: the release marker grants a FINAL_SCALER, not an additive speed bonus.
     if b.units[p].def_id == "enemy_10043_sailor" {
         let (speed, duration) = match &b.units[p].def {
@@ -77,12 +86,24 @@ fn finish(b: &mut Battle, c: UId, st: &CannonRef, flight: &FlightRef, cancelled:
     if flight.borrow().done { return; }
     flight.borrow_mut().done = true;
     st.borrow_mut().flights.retain(|f| !Rc::ptr_eq(f, flight));
-    let (passenger, final_) = { let f = flight.borrow(); (f.passenger, f.final_) };
+    let (launched, final_) = { let f = flight.borrow(); (f.passenger, f.final_) };
+    // PRTS 盐坨子炮: inspect the carrier at impact. In particular a
+    // projectile fired from an empty cannon may gain a passenger in flight.
+    // Never allow the old flight to pull a unit out of another carrier.
+    let current = st.borrow().passenger;
+
+    let passenger = { launched };
+    if b.has_hook("saltImpact") {
+        let mut ctx = Ctx { source: Some(c), target: passenger,
+            value: json!([launched, current, cancelled, final_]), ..Default::default() };
+        b.emit("saltImpact", &mut ctx);
+    }
     if cancelled {
-        // Only *_death projectiles have DurBusAbilityKillPassengers (_ev 4).
-        // [ASSUMED] An ordinary cancelled shot leaves Eat's passenger in the cannon for its next shot.
+        // Native death projectiles kill the passenger. Separately test
+        // the wiki's broader wording for ordinary projectile cancellation.
         if let Some(p) = passenger {
-            if final_ && b.units[p].alive && carrier_of(b, p) == Some(c) {
+            if (final_)
+                && b.units[p].alive && carrier_of(b, p) == Some(c) {
                 b.units[p].mem.remove("carrier");
                 b.kill(p, None);
                 st.borrow_mut().passenger = None;
@@ -147,9 +168,16 @@ fn spawn(b: &mut Battle, d: &crate::sim::defs::DeviceDef) -> Option<(UId, Cannon
     u.lpr = 0.0;
     u.mem.insert("noLeak".into(), json!(true));
     u.mem.insert("fixedDeviceTile".into(), json!([d.row, d.col]));
+    // Trial: a map fixture charges from the opening, even when battleStart
+    // waits for staggered deployments. The tick hook still runs this frame.
+    // Keep spawn order, passenger selection and subsequent cycles intact.
+    let mut sp = crate::jsmath::max(0.0, num("initSp").unwrap_or(f64::NAN));
+    if b.kind == "normal" && crate::calibration::full() {
+        sp += b.tick_count as f64 * b.dt * num("spRecovery").unwrap();
+    }
     let st: CannonRef = Rc::new(RefCell::new(Cannon {
         route: Some(crate::sim::ai::normalize_route(&data["route"])), sp_cost: num("spCost").unwrap(), to,
-        sp: crate::jsmath::max(0.0, num("initSp").unwrap_or(f64::NAN)), passenger: None, flights: vec![], floor: false, dying: false,
+        sp, passenger: None, flights: vec![], floor: false, dying: false,
     }));
     let id = b.units.len();
     b.units.push(u);
@@ -203,7 +231,12 @@ pub fn install(b: &mut Battle) {
                     i += 1;
                     if bt.units[e].kind != Kind::Enemy || e == c || bt.units[e].mem.contains_key("carrier") || bt.units[e].is_flying() || !(bt.units[e].weight() <= MAX_WEIGHT) { continue; }
                     if bt.units[e].mem.get("cannonBoardAfter").and_then(|x| x.as_f64()).map(|t| t > bt.time + 1e-9).unwrap_or(false) { continue; }
-                    if !bt.can_target_enemy(None, e, None) { continue; }
+                    // Passengers are on the cannon's side. Stealth prevents
+                    // opposing target selection, not boarding by an ally.
+                    let passenger = &mut bt.units[e];
+                    if !passenger.alive || !passenger.deployed || passenger.hidden { continue; }
+                    let flags = passenger.s().flags;
+                    if flags.has("untargetable") || flags.has("sleep") { continue; }
                     if !(crate::detmath::hypot(bt.units[e].x - cx, bt.units[e].y - cy) <= BOARD_RADIUS + 1e-9) { continue; }
                     found = Some(e);
                     break;
@@ -213,6 +246,7 @@ pub fn install(b: &mut Battle) {
                     bt.units[p].mem.insert("carrier".into(), json!(c as u64));
                     bt.units[p].swing = false;
                     bt.cut_attack_stand(p);
+                    trace_passenger(bt, c, p, "board");
                     bt.set_hidden(p, true);
                 }
             }

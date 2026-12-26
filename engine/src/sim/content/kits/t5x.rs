@@ -435,7 +435,7 @@ pub fn etlchi(b: &mut Battle, u: UId) -> Kit {
                     bt.units[cd].mem.insert("candleOwner".into(), json!(unit as u64));
                     bt.units[cd].mem.insert("candleOf".into(), json!(e as u64));
                     bt.units[cd].mem.insert("noLeak".into(), json!(true));
-                    let mut bs = BuffSpec::new("etlchi:candle"); bs.flags = Some(Flags::of(&["unblockable", "noMove"]));
+                    let mut bs = BuffSpec::new("etlchi:candle"); bs.flags = Some(Flags::of(&["unblockable", "noMove", "untargetable"]));
                     bt.add_buff(cd, bs);
                     c1.borrow_mut().as_mut().unwrap().push(cd);
                 }
@@ -452,6 +452,41 @@ pub fn etlchi(b: &mut Battle, u: UId) -> Kit {
     let (steal, cap, dot, dot_dur, dot_iv) = (num5(t0.get("attack@steal_hp"), 0.0), num5(t0.get("attack@steal_hp_max"), 0.0), num5(t0.get("magic_value"), 0.0), num5(t0.get("dot_duration"), 5.0), num5(t0.get("interval"), 1.0));
     let t_blood: crate::sim::content::InstallFn = Rc::new(move |bt: &mut Battle, unit: UId| { // 萃血
         bt.on("deploy", Rc::new(move |b2: &mut Battle, c: &mut Ctx| { if c.unit == Some(unit) { b2.units[unit].mem.insert("stolen".into(), json!(0)); } }), 0.0, Owner::Unit(unit), false);
+        // PRTS 隐德来希 / 萃血: both max-HP changes precede the successful hit.
+        // The caster's gain and each victim's loss have independent caps.
+        bt.on("hpDamage", Rc::new(move |b: &mut Battle, c: &mut Ctx| {
+            if c.source != Some(unit) || c.amount <= 0.0 || !on5(b, unit) { return; }
+            let Some(info) = &c.info else { return; };
+            if !info.borrow().is_attack || info.borrow().typ == "element" { return; }
+            let Some(e) = c.target else { return; };
+            let target = &b.units[e];
+            if target.side != Side::Enemy || !target.alive || target.boss_pool
+                || target.kind == Kind::Device || candle_owner(b, e).is_some() { return; }
+            let flags = b.units[e].s().flags;
+            if flags.has("hitCount") || flags.has("hitCountArts") { return; }
+
+            let key = format!("etlchi:steal:{}", b.units[unit].id);
+            let lost = b.units[e].find_buff(&key)
+                .and_then(|x| x.borrow().data.get("total").and_then(Value::as_f64)).unwrap_or(0.0);
+            let stolen = num5(b.units[unit].mem.get("stolen"), 0.0);
+            if steal > 0.0 && lost < cap {
+                let total = (lost + steal).min(cap);
+                let mut loss = BuffSpec::new(&key);
+                loss.mods = Some(vec![("hpStealLoss".into(), total)]);
+                loss.data.insert("total".into(), json!(total));
+                b.add_buff(e, loss);
+                // Recompute now so the hit is subtracted from the rescaled HP.
+                b.units[e].s();
+            }
+            if steal > 0.0 && stolen < cap {
+                let total = (stolen + steal).min(cap);
+                b.units[unit].mem.insert("stolen".into(), json!(total));
+                let mut gain = BuffSpec::new("etlchi:gain");
+                gain.mods = Some(vec![("hpStealGain".into(), total)]);
+                b.add_buff(unit, gain);
+                b.units[unit].s();
+            }
+        }), 0.0, Owner::Unit(unit), false);
         bt.on("damaged", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
             if c.source != Some(unit) || !c.info.as_ref().map(|d| d.borrow().is_attack).unwrap_or(false) || c.extra.get("type").and_then(|x| x.as_str()) == Some("element") { return; }
             let e = match c.target { Some(e) => e, None => return };
@@ -460,20 +495,6 @@ pub fn etlchi(b: &mut Battle, u: UId) -> Kit {
                 let mut bs = BuffSpec::new(&format!("etlchi:dot:{}", b2.units[unit].id)); bs.duration = Some(dot_dur); bs.interval = dot_iv; bs.refresh = Some(Refresh::Extend);
                 bs.on_tick = Some(Rc::new(move |b3: &mut Battle, x: UId, _bf: &BuffRef, _dt: f64| { b3.deal_damage(Some(unit), x, DmgOpts { amount: dot, typ: "arts".into(), tags: vec!["talent".into(), "dot".into()], ..Default::default() }); }));
                 b2.add_buff(e, bs);
-            }
-            let stolen = num5(b2.units[unit].mem.get("stolen"), 0.0);
-            let emh = b2.units[e].s().max_hp;
-            let n = crate::jsmath::min(crate::jsmath::min(steal, cap - stolen), (emh - 1.0).floor());
-            if n > 0.0 && !b2.units[e].boss_pool {
-                b2.units[unit].mem.insert("stolen".into(), json!(stolen + n));
-                let key = format!("etlchi:steal:{}", b2.units[unit].id);
-                let lost = num5(b2.units[e].find_buff(&key).and_then(|x| x.borrow().data.get("total").cloned()).as_ref(), 0.0) + n;
-                let hp0 = b2.units[e].hp;
-                let mut bs = BuffSpec::new(&key); bs.mods = Some(vec![("hpFlat".into(), -lost)]); bs.data.insert("total".into(), json!(lost));
-                b2.add_buff(e, bs);
-                if b2.units[e].alive { let mh = b2.units[e].s().max_hp; b2.units[e].hp = crate::jsmath::min(hp0, mh); }
-                let mut g = BuffSpec::new("etlchi:gain"); g.mods = Some(vec![("hpFlat".into(), stolen + n)]);
-                b2.add_buff(unit, g);
             }
         }), 0.0, Owner::Unit(unit), false);
     });
@@ -509,7 +530,9 @@ pub fn etlchi(b: &mut Battle, u: UId) -> Kit {
         }), -20.0, Owner::Unit(unit), false);
         bt.on("damaged", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
             if !mine(b2, c.target) || !(c.amount > 0.0) || c.extra.get("type").and_then(|x| x.as_str()) == Some("element") { return; }
-            if let Some(o) = candle_of(b2, c.target.unwrap()) { if b2.units[o].alive { b2.deal_hp_lose(o, c.amount, Some(unit), vec![], false); } }
+            if let Some(o) = candle_of(b2, c.target.unwrap()) {
+                b2.transfer_fixed_damage(unit, o, c.amount);
+            }
         }), 0.0, Owner::Unit(unit), false);
         let cd = cs.clone();
         bt.on("death", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
@@ -517,18 +540,6 @@ pub fn etlchi(b: &mut Battle, u: UId) -> Kit {
             if b2.units[x].side != Side::Enemy || candle_owner(b2, x).is_some() { return; }
             let list = cd.borrow().clone().unwrap_or_default();
             for k in list { if b2.units[k].alive && candle_of(b2, k) == Some(x) { b2.kill(k, None); } }
-        }), 0.0, Owner::Unit(unit), false);
-        let cd = cs.clone();
-        bt.on("beforeAttack", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
-            let a = match c.attacker { Some(a) => a, None => return };
-            if a == unit || b2.units[a].side != Side::Ally || cd.borrow().as_ref().map(|v| v.is_empty()).unwrap_or(true) { return; }
-            if !c.targets.iter().any(|&t| mine(b2, Some(t))) { return; }
-            let mut out: Vec<UId> = vec![];
-            for &t in &c.targets {
-                if !mine(b2, Some(t)) { if !out.contains(&t) { out.push(t); } continue; }
-                if let Some(o) = candle_of(b2, t) { if b2.units[o].alive && !out.contains(&o) && !c.targets.contains(&o) { out.push(o); } }
-            }
-            c.targets = out;
         }), 0.0, Owner::Unit(unit), false);
     });
     Kit {
