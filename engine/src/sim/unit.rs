@@ -93,7 +93,7 @@ pub fn make_buff(b: &BuffSpec, seq: u64) -> Buff {
 /// aggregateMods(buffs)
 /// the summed / multiplied buff mods. Only the keys a reader asks for exist (recalc, and the two kits that re-aggregate
 /// a subset); a key no reader names is skipped. Per key the sum / product runs in buff order, as JS does.
-pub struct Agg { pub add: [f64; 28], pub mul: [f64; 21], pub flags: Flags, pub shield: f64, pub perm_range_extend: f64 }
+pub struct Agg { pub add: [f64; 30], pub mul: [f64; 21], pub flags: Flags, pub shield: f64, pub perm_range_extend: f64 }
 #[inline(always)]
 fn add_idx(k: &str) -> Option<usize> {
     match k {
@@ -125,6 +125,8 @@ fn add_idx(k: &str) -> Option<usize> {
         "spCostFlat" => Some(25),
         "hpRegen" => Some(26),
         "hpRegenRatio" => Some(27),
+        "hpStealGain" => Some(28),
+        "hpStealLoss" => Some(29),
         _ => None,
     }
 }
@@ -161,7 +163,7 @@ impl Agg {
     #[inline(always)] pub fn m(&self, k: &str) -> f64 { match mul_idx(k) { Some(i) => self.mul[i], None => panic!("Agg::m: unknown mod key {}", k) } }
 }
 pub fn aggregate_mods(buffs: &[BuffRef]) -> Agg {
-    let mut add = [0.0f64; 28]; let mut mul = [1.0f64; 21];
+    let mut add = [0.0f64; 30]; let mut mul = [1.0f64; 21];
     let mut flags = Flags::default(); let mut shield = 0.0; let mut perm = 0.0;
     // dodge: (n, p, miss)
     let mut dodge: [Option<(f64, f64, f64)>; 2] = [None, None];
@@ -179,7 +181,12 @@ pub fn aggregate_mods(buffs: &[BuffRef]) -> Agg {
                     match &mut dodge[i] { None => dodge[i] = Some((st, p, powi(1.0 - p, st))), Some(d) => { d.0 += st; d.2 *= powi(1.0 - p, st); } }
                 } else {
                     let add_v = v * st;
-                    if let Some(i) = add_idx(k) { add[i] += add_v; }
+                    if let Some(i) = add_idx(k) {
+                        // Separate casters keep independent totals; only the largest
+                        // stolen-HP penalty applies to the victim (PRTS, 偷取).
+                        if k == "hpStealLoss" { add[i] = add[i].max(add_v); }
+                        else { add[i] += add_v; }
+                    }
                     if k == "rangeExtend" && b.persist && b.duration == f64::INFINITY { perm += v * st; }
                 }
             }
@@ -313,7 +320,9 @@ impl Unit {
         let b = self.base;
         let (cm_atk, cm_def, cm_hp) = self.cult_mul.unwrap_or((1.0, 1.0, 1.0));
         let b_hp = if fin(b.max_hp, 1.0) > 0.0 { fin(b.max_hp, 1.0) } else { 1.0 };
-        let max_hp = crate::jsmath::max(1.0, fin((b_hp + a("hpFlat")) * crate::jsmath::max(0.0, 1.0 + a("hpPct")) * m("hpMul") * cm_hp, b_hp));
+        let scaled_hp = (b_hp + a("hpFlat")) * crate::jsmath::max(0.0, 1.0 + a("hpPct")) * m("hpMul") * cm_hp;
+        // Stolen HP is a final additive term, independent of both units' multipliers.
+        let max_hp = crate::jsmath::max(1.0, fin(scaled_hp + a("hpStealGain") - a("hpStealLoss"), b_hp));
         let atk = crate::jsmath::max(0.0, fin(((b.atk + a("atkFlat")) * crate::jsmath::max(0.0, 1.0 + a("atkPct")) + a("atkFinal")) * m("atkMul") * cm_atk, fin(b.atk, 0.0)));
         let def = crate::jsmath::max(0.0, fin((b.def + a("defFlat")) * crate::jsmath::max(0.0, 1.0 + a("defPct")) * m("defMul") * cm_def, fin(b.def, 0.0)));
         let res = clamp(fin((b.res + a("resFlat")) * m("resMul"), fin(b.res, 0.0)), 0.0, 100.0);

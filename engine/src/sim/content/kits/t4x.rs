@@ -257,8 +257,26 @@ pub fn glady(b: &mut Battle, u: UId) -> Kit {
         drag(bt, unit, e, moved);
     };
     let (slow, scale) = (crate::jsmath::max(0.0, 1.0 + num(bb.get("move_speed"), -0.5)), num(bb.get("atk_scale"), 0.85));
-    let tornado: Rc<RefCell<Option<(f64, f64, f64)>>> = Default::default();
-    let (to1, to2, to3) = (tornado.clone(), tornado.clone(), tornado.clone());
+    // PRTS 歌蕾蒂娅 S3: the independent vortex lasts nine seconds.
+    // The eighth-second net is still tied to the end of the skill.
+    let lifetime = num(bb.get("hit_duration"), 9.0);
+    let net = Rc::new(Cell::new(None));
+    let net_start = net.clone();
+    let pulse = move |bt: &mut Battle, unit: UId, tx: f64, ty: f64, damage: bool| {
+        for e in bt.foes_in_radius(tx, ty, R, false) {
+            if damage {
+                let atk = bt.units[unit].s().atk;
+                bt.deal_damage(Some(unit), e, crate::sim::attack::DmgOpts {
+                    amount: atk * scale, typ: "arts".into(), is_skill: true,
+                    tags: vec!["skill".into(), "tornado".into()], ..Default::default()
+                });
+            }
+            if bt.units[e].alive {
+                let moved = bt.pull(e, force, (tx, ty), None, 0.05);
+                drag(bt, unit, e, moved);
+            }
+        }
+    };
     let sk = SkillSpec {
         kind: Some("duration".into()),
         on_start: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
@@ -269,30 +287,46 @@ pub fn glady(b: &mut Battle, u: UId) -> Kit {
             bt.sort_enemy_targets(unit, &mut foes, pr.as_deref());
             let (ux, uy) = (bt.units[unit].x, bt.units[unit].y);
             foes.sort_by(|&a, &b2| { let (da, db) = (crate::sim::body::body_dist(&bt.units[a], ux, uy), crate::sim::body::body_dist(&bt.units[b2], ux, uy)); crate::sim::queries::js_chain(&[db - da, bt.units[a].id as f64 - bt.units[b2].id as f64]) });
-            let t = foes.first().copied();
-            *to1.borrow_mut() = t.map(|t| (bt.units[t].x, bt.units[t].y, 0.0));
-            if let Some(t) = t { let dur = bt.units[unit].skill.as_ref().map(|s| s.duration).unwrap_or(0.0); bt.apply_status(t, "bind", crate::sim::status::StatusOpts { duration: Some(dur), source: Some(unit), ..Default::default() }); }
-        })),
-        on_tick: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
-            let unit = c.unit;
-            let (tx, ty, acc) = match *to2.borrow() { Some(t) => t, None => return };
-            let inside = bt.foes_in_radius(tx, ty, R, false);
+            net_start.set(None);
+            let Some(&t) = foes.first() else { return; };
+            let (tx, ty) = (bt.units[t].x, bt.units[t].y);
+            net_start.set(Some((tx, ty)));
+            let dur = bt.units[unit].skill.as_ref().map(|s| s.duration).unwrap_or(0.0);
+            bt.apply_status(t, "bind", crate::sim::status::StatusOpts { duration: Some(dur), source: Some(unit), ..Default::default() });
+
+            let deployment = bt.units[unit].deploy_seq;
+            let start = bt.time;
             let key = format!("glady:slow:{}", bt.units[unit].id);
-            for &e in &inside { let mut bs = BuffSpec::new(&key); bs.mods = Some(vec![("moveMul".into(), slow)]); bs.duration = Some(0.25); bt.add_buff(e, bs); }
-            let acc = acc + c.dt;
-            if acc + 1e-9 < iv { *to2.borrow_mut() = Some((tx, ty, acc)); return; }
-            *to2.borrow_mut() = Some((tx, ty, acc - iv));
-            for e in inside {
-                if !bt.units[e].alive || bt.units[e].s().flags.has("untargetable") { continue; }
-                let atk = bt.units[unit].s().atk;
-                bt.deal_damage(Some(unit), e, crate::sim::attack::DmgOpts { amount: atk * scale, typ: "arts".into(), is_skill: true, tags: vec!["skill".into(), "tornado".into()], ..Default::default() });
-                if bt.units[e].alive { let moved = bt.pull(e, force, (tx, ty), None, 0.05); drag(bt, unit, e, moved); }
-            }
+            let slow_field = move |bt: &mut Battle| {
+                for e in bt.foes_in_radius(tx, ty, R, false) {
+                    let mut bs = BuffSpec::new(&key);
+                    bs.mods = Some(vec![("moveMul".into(), slow)]);
+                    bs.duration = Some(2.0 * bt.dt);
+                    bt.add_buff(e, bs);
+                }
+            };
+            slow_field(bt);
+            pulse(bt, unit, tx, ty, true);
+            // Anchor each pulse to launch time, without rounding every interval to frames.
+            let next = Cell::new(iv);
+            bt.every(bt.dt, Rc::new(move |b, timer| {
+                let age = b.time - start;
+                if !b.units[unit].deployed || b.units[unit].deploy_seq != deployment {
+                    timer.borrow_mut().cancelled = true;
+                    return;
+                }
+                if age < lifetime { slow_field(b); }
+                if age + 1e-9 >= next.get() {
+                    // Six damaging pulls including the immediate one, then a pull only.
+                    pulse(b, unit, tx, ty, next.get() < lifetime - 1e-9);
+                    next.set(next.get() + iv);
+                }
+                if age + 1e-9 >= lifetime { timer.borrow_mut().cancelled = true; }
+            }), Owner::Unit(unit), false);
         })),
         on_end: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
-            let t = to3.borrow_mut().take();
             let unit = c.unit;
-            let (tx, ty, _) = match t { Some(t) => t, None => return };
+            let Some((tx, ty)) = net.take() else { return; };
             if c.reason == "death" || !bt.units[unit].alive { return; }
             for e in bt.foes_in_radius(tx, ty, NET_R, false) { pull_self(bt, unit, e, force); }
         })),

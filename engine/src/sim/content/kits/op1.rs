@@ -1,6 +1,6 @@
-//! High-frequency operator kits: op-heyak (S1, S2), op-vvana (S3), op-amgoat (S3), op-ebnhlz (S1), ver-greyy2.
+//! High-frequency operator kits: op-heyak (S1, S2), op-vvana (S1, S3), op-amgoat (S3), op-ebnhlz (S1), ver-greyy2.
 //! Only the skills the V3_1 bot loadouts select are ported; the others are todo.
-use super::{bat_mod, give_sp, is_elite_enemy, module_bb, num, on_hit_by, rec_bb, selected_skill_id, skill_rec, stat_buff, tagged, talent_bb, toggle_buff, trait_bb, up, allies_for, install_aura, enemies_in_grid, is_main_hit, charge_kind, pos_dur};
+use super::{bat_mod, give_sp, is_elite_enemy, module_bb, num, on_hit_by, rec_bb, selected_skill_id, skill_rec, stat_buff, tagged, talent_bb, toggle_buff, trait_bb, up, allies_for, install_aura, enemies_in_grid, charge_kind, pos_dur};
 use crate::sim::attack::DmgOpts;
 use crate::sim::content::{Kit, ProfileOv};
 use crate::sim::defs::Grid;
@@ -122,16 +122,13 @@ pub fn heyak(b: &mut Battle, u: UId) -> Kit {
                 return;
             }
             if sid_rt.as_deref() != Some("skchr_heyak_1") { return; }
-            let lift: Rc<Cell<Option<UId>>> = Rc::new(Cell::new(None));
-            let l2 = lift.clone();
-            bt.on("beforeAttack", Rc::new(move |_b2: &mut Battle, c: &mut Ctx| {
-                if c.attacker != Some(unit) || !c.is_skill { return; }
-                lift.set(if c.targets.len() == 1 { Some(c.targets[0]) } else { None });
-            }), -10.0, Owner::Unit(unit), false);
             on_hit_by(bt, unit, Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
                 let d = c.info.clone().unwrap();
-                if !d.borrow().is_attack || !d.borrow().is_skill || l2.get() != c.target { return; }
-                l2.set(None);
+                let single = {
+                    let d = d.borrow();
+                    d.is_attack && d.is_skill && tagged(&d, "heyak:single")
+                };
+                if !single { return; }
                 if lev > 0.0 { status(b2, c.target.unwrap(), "levitate", lev, None, Some(unit)); }
             }), 10.0);
         })),
@@ -156,13 +153,41 @@ fn vvana_set_layers(b: &mut Battle, unit: UId, n: f64) {
     }));
     b.add_buff(unit, bs);
 }
+// PRTS 薇薇安娜 · 光影迅捷剑. A charge is not a second stored cast.
+// The regular skill engine has consumed one charge by the time on_start runs.
+fn vvana_s1(scale: f64, normal: Grid) -> SkillSpec {
+    let triple = Rc::new(Cell::new(false));
+    let hit_count = triple.clone();
+    SkillSpec {
+        kind: Some("instant".into()), charges: Some(2.0),
+        attack: Some(ProfileOv {
+            atk_scale: Some(scale),
+            hits_fn: Some(Rc::new(move |_, _, _| if hit_count.get() { 3.0 } else { 2.0 })),
+            ..Default::default()
+        }),
+        on_start: Some(Rc::new(move |bt, c| {
+            let s = bt.units[c.unit].skill.as_mut().unwrap();
+            // An uncharged cast spends only the first bar. Keep progress
+            // towards the next cast unless both bars were full.
+            triple.set(s.charges >= 1.0);
+            if triple.get() {
+                s.charges = 0.0;
+                s.sp = 0.0;
+                set_grid(bt, c.unit, &RANGE_3_2.to_vec());
+            }
+        })),
+        on_end: Some(Rc::new(move |bt, c| set_grid(bt, c.unit, &normal))),
+        ..Default::default()
+    }
+}
 pub fn vvana(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let (t0, t1) = (talent_bb(&chess, 0), talent_bb(&chess, 1));
     let tb = trait_bb(&chess);
     let b3 = rec_bb(skill_rec(&chess, "skchr_vvana_3").as_ref());
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some("skchr_vvana_3") { todo!("vvana skill {:?}", sid); }
+    let first = sid.as_deref() == Some("skchr_vvana_1");
+    if !first && sid.as_deref() != Some("skchr_vvana_3") { todo!("vvana skill {:?}", sid); }
     let casts = Rc::new(Cell::new(0.0)); let later = Rc::new(Cell::new(false));
     let own = b.units[u].def.op().range_grid.clone();
     let r32: Grid = RANGE_3_2.to_vec();
@@ -189,6 +214,10 @@ pub fn vvana(b: &mut Battle, u: UId) -> Kit {
         })),
         ..Default::default()
     }));
+    let skill = if first {
+        let bb = rec_bb(skill_rec(&chess, "skchr_vvana_1").as_ref());
+        Some(Rc::new(vvana_s1(num(bb.get("atk_scale"), 1.0), own.clone())))
+    } else { skill };
     let (dsm, drp, sup, ep) = (num(t0.get("damage_scale_m"), 0.0), num(t0.get("damage_resistance_pm"), 0.0), num(t0.get("super_scale"), 1.0), num(t0.get("ep_damage_ratio_m"), 0.0));
     let (p, max) = (num(t1.get("prob"), 0.0), crate::jsmath::max(1.0, num(t1.get("max_stack_cnt"), 1.0).floor()));
     let s3_scale = num(b3.get("talent_scale"), 1.0);
@@ -231,6 +260,19 @@ pub fn vvana(b: &mut Battle, u: UId) -> Kit {
             }),
         ],
         install: Some(Rc::new(move |bt: &mut Battle, unit: UId| {
+            if first {
+                // Expand before target acquisition. No enemy in melee range is required.
+                let far = RANGE_3_2.to_vec();
+                bt.on("tick", Rc::new(move |b2, _| {
+                    if !up(b2, unit) { return; }
+                    let s = b2.units[unit].skill.as_ref().unwrap();
+                    // Enter charged range even when silenced. Retain it
+                    // through SP loss until skill end or redeployment.
+                    if !s.active && s.charges >= 2.0 && b2.units[unit].range_grid != far {
+                        set_grid(b2, unit, &far);
+                    }
+                }), 0.0, Owner::Unit(unit), false);
+            }
             let (c3, l4, own3) = (casts.clone(), later.clone(), own.clone());
             bt.on("deploy", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
                 if c.unit != Some(unit) { return; }
@@ -556,7 +598,7 @@ pub fn ebnhlz(b: &mut Battle, u: UId) -> Kit {
     }
 }
 
-// ---------------------------------------------------------------- 灰烬 greyy2 (ver-greyy2)
+// ---------------------------------------------------------------- 承曦格雷伊 greyy2 (ver-greyy2)
 fn launch_ball(b: &mut Battle, unit: UId, sbb: &Value) {
     let aim = match enemies_in_grid(b, unit, None, 0, None, false, true).first() { Some(&a) => a, None => return };
     let (x, y) = (b.units[aim].x, b.units[aim].y);
@@ -603,7 +645,13 @@ pub fn greyy2(b: &mut Battle, u: UId) -> Kit {
             if !(slow_p > 0.0) || !(slow_d > 0.0) { return; }
             on_hit_by(bt, unit, Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
                 let t = c.target.unwrap();
-                if !c.info.as_ref().map(|d| is_main_hit(&d.borrow())).unwrap_or(false) || !b2.units[t].alive { return; }
+                // Roll per target for both phases of a normal attack, including
+                // the initial splash. The S2 lightning ball is a separate hit.
+                let eligible = c.info.as_ref().is_some_and(|info| {
+                    let d = info.borrow();
+                    tagged(&d, "aftershock") || (d.is_attack && d.typ == "phys" && !tagged(&d, "chain"))
+                });
+                if !eligible || !b2.units[t].alive { return; }
                 if !b2.rng.chance(slow_p) { return; }
                 status(b2, t, "sluggish", slow_d, None, Some(unit));
             }), 0.0);

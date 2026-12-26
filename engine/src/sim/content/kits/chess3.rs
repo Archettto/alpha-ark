@@ -182,8 +182,15 @@ pub fn bldsk(b: &mut Battle, u: UId) -> Kit {
                 let keys = b2.units[unit].range_keys.clone();
                 if !super::body_in_range(b2, e, &keys) { return; }
                 if b2.units[unit].skill.is_some() { b2.skill_gain_sp(unit, sp_self, "talent", false, false); }
-                let cands: Vec<UId> = allies_in_grid(b2, unit).into_iter().filter(|&a| a != unit && b2.units[a].skill.as_ref().map(|s| !s.no_skill && s.kind != "passive" && !(s.active && s.is_timed())).unwrap_or(false)).collect();
-                if let Some(i) = b2.rng.pick_idx(cands.len()) { b2.skill_gain_sp(cands[i], sp_rand, "talent", false, false); }
+                // Blood Sample Recycle can waste the roll on a non-isolated
+                // ally with no skill or with SP gain blocked. Never reroll it.
+                let cands: Vec<UId> = allies_in_grid(b2, unit).into_iter().filter(|&a| a != unit).collect();
+                if let Some(i) = b2.rng.pick_idx(cands.len()) {
+                    let a = cands[i];
+                    if b2.units[a].skill.is_some() {
+                        b2.skill_gain_sp(a, sp_rand, "talent", false, false);
+                    }
+                }
             }), 0.0, Owner::Unit(unit), false);
         })],
         install: Some(Rc::new(move |bt: &mut Battle, unit: UId| {
@@ -386,7 +393,8 @@ pub fn pasngr(b: &mut Battle, u: UId) -> Kit {
     let (t0, t1) = (t6(b, u, 0), t6(b, u, 1));
     let tb = serde_json::Value::Object(d.trait_bb.clone());
     let sid = d.skill.as_ref().map(|s| s.id.clone());
-    if sid.as_deref() != Some("skchr_pasngr_1") { todo!("pasngr skill {:?}", sid); }
+    let second = sid.as_deref() == Some("skchr_pasngr_2");
+    if !second && sid.as_deref() != Some("skchr_pasngr_1") { todo!("pasngr skill {:?}", sid); }
     let cnt = crate::jsmath::max(1.0, bv(&bb, "max_target", 4.0).floor()); let slug = bv(&bb, "sluggish", 0.5);
     let falloff = tb.get("skill@pasngr_s_1.chain.atk_scale").filter(|x| !x.is_null()).map(|x| 1.0 - num(Some(x), 0.0));
     let sk = SkillSpec { kind: Some("instant".into()), attack: Some(ProfileOv { atk_scale: Some(bv(&bb, "atk_scale", 1.0)), ..Default::default() }),
@@ -398,7 +406,25 @@ pub fn pasngr(b: &mut Battle, u: UId) -> Kit {
             if let Some(a) = spec.attack.as_mut() { a.chain = Some(ch); }
             sr.spec = Some(Rc::new(spec));
         })), ..Default::default() };
-    let skill = select_spec(b, u, None, vec![("skchr_pasngr_1", sk)]);
+    let skill = if second {
+        let count = num(bb.get("attack@max_target"), 5.0);
+        Some(Rc::new(SkillSpec {
+            kind: Some("duration".into()),
+            mods: Some(vec![("atkPct".into(), num(bb.get("atk"), 0.0)),
+                            ("batPct".into(), num(bb.get("base_attack_time"), 0.0))]),
+            targeting: Some(crate::sim::skills::Targeting {
+                range_extend: num(bb.get("ability_range_forward_extend"), 1.0), ..Default::default()
+            }),
+            attack: Some(ProfileOv::default()),
+            on_start: Some(Rc::new(move |bt, c| {
+                // Preserve the equipped module's chain decay and slow.
+                let mut chain = bt.units[c.unit].profile.as_ref().unwrap().chain.clone().unwrap();
+                chain.count = count;
+                let s = bt.units[c.unit].skill.as_mut().unwrap();
+                Rc::make_mut(s.spec.as_mut().unwrap()).attack.as_mut().unwrap().chain = Some(chain);
+            })), ..Default::default()
+        }))
+    } else { select_spec(b, u, None, vec![("skchr_pasngr_1", sk)]) };
     let (thr, ds, dur) = (num(t0.get("hp_ratio"), 0.8), bv(&t0, "damage_scale", 1.0), bv(&t0, "duration", 3.0));
     let (atk, spr) = (num(t1.get("atk"), 0.0), num(t1.get("sp_recovery_per_sec"), 0.0));
     Kit {

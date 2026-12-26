@@ -76,7 +76,7 @@ fn grid_keys(b: &Battle, grid: &[(f64, f64)], u: UId) -> Vec<i32> { let x = &b.u
 /// 3_12 瑕光: S3 先贤化身 (ATK / DEF, bonus arts per hit, heals another nearby ally per attack), 剑盾骑士 (hurt-SP allies gain SP
 /// on attack), 仁慈 (sleepers first, ×atk_scale), GUA-Y damage taken −, GUA-X heals ×
 pub fn blemsh(b: &mut Battle, u: UId) -> Kit {
-    need_skill(b, u, "blemsh", &["skchr_blemsh_3"]);
+    need_skill(b, u, "blemsh", &["skchr_blemsh_2", "skchr_blemsh_3"]);
     let d = b.units[u].def.op_rc();
     let bb = sel_bb(b, u);
     let (t0, t1) = (tbb(b, u, 0), tbb(b, u, 1));
@@ -85,6 +85,7 @@ pub fn blemsh(b: &mut Battle, u: UId) -> Kit {
     let heal = n3(bb.get("heal_scale"), 0.0);
     let heal_grid: Vec<(f64, f64)> = d.skill.as_ref().and_then(|s| s.range_grid.clone()).filter(|g| !g.is_empty()).unwrap_or_else(|| NINE.to_vec());
     let mercy = n3(t1.get("atk_scale"), 1.0);
+    let aura_grid = heal_grid.clone();
     let sk = SkillSpec {
         kind: Some("duration".into()), trigger_rule: Some("DEFAULT".into()),
         mods: Some(vec![("atkPct".into(), n3(bb.get("atk"), 0.0)), ("defPct".into(), n3(bb.get("def"), 0.0))]), heal: Some(false),
@@ -104,7 +105,53 @@ pub fn blemsh(b: &mut Battle, u: UId) -> Kit {
         })),
         ..Default::default()
     };
-    let skill = select_spec(b, u, Some(sk), vec![]);
+    let ratio = n3(bb.get("attack@atk_to_hp_recovery_ratio"), 0.0);
+    let aura = format!("blemsh:s2:{}", b.units[u].id);
+    let end_key = aura.clone();
+    let s2 = SkillSpec {
+        kind: Some("duration".into()), heal: Some(false),
+        mods: Some(vec![("atkPct".into(), n3(bb.get("atk"), 0.0))]),
+        on_start: Some(Rc::new(|bt, c| {
+            let unit = &bt.units[c.unit];
+            let (r, col) = (unit.tile_r, unit.tile_c);
+            let duration = unit.skill.as_ref().unwrap().duration;
+            // Snapshot before sleep releases the first blocked enemy.
+            let held = unit.blocking.clone();
+            let targets: Vec<_> = bt.enemies.clone().into_iter().filter(|&e| {
+                let t = &mut bt.units[e];
+                t.alive && !t.hidden && (held.contains(&e)
+                    || (!t.is_flying() && bt.body_in_range_tile(e, r, col)))
+            }).collect();
+            for t in targets {
+                bt.apply_status(t, "sleep", crate::sim::status::StatusOpts {
+                    source: Some(c.unit), duration: Some(duration), ..Default::default()
+                });
+            }
+        })),
+        on_tick: Some(Rc::new(move |bt, c| {
+            let keys = grid_keys(bt, &aura_grid, c.unit);
+            let regen = bt.units[c.unit].s().atk * ratio;
+            // Regeneration is a stat, independent of direct heal modifiers.
+            for a in super::super::allies_for(bt, c.unit) {
+                let in_area = super::super::body_in_range(bt, a, &keys);
+                let current = bt.units[a].find_buff(&aura);
+                let same = current.as_ref().and_then(|v| v.borrow().mods.as_ref()
+                    .and_then(|m| m.first().map(|m| m.1))) == Some(regen);
+                if in_area && !same {
+                    let mut bs = BuffSpec::new(&aura);
+                    bs.source = Some(c.unit);
+                    bs.mods = Some(vec![("hpRegen".into(), regen)]);
+                    bt.add_buff(a, bs);
+                } else if !in_area && current.is_some() {
+                    bt.remove_buff_key(a, &aura);
+                }
+            }
+        })),
+        on_end: Some(Rc::new(move |bt, _| {
+            for a in bt.ally_units.clone() { bt.remove_buff_key(a, &end_key); }
+        })), ..Default::default()
+    };
+    let skill = select_spec(b, u, Some(sk), vec![("skchr_blemsh_2", s2)]);
     let sp = n3(t0.get("sp"), 1.0);
     let dr = n3(tb.get("damage_resistance"), 0.0);
     let (ths, thr) = (n3(tb.get("heal_scale"), 0.0), n3(tb.get("hp_ratio"), 0.5));

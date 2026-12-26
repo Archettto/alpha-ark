@@ -55,7 +55,13 @@ impl Battle {
     pub fn can_target_enemy(&mut self, attacker: Option<UId>, e: UId, p: Option<TargetRule>) -> bool {
         { let u = &self.units[e]; if !u.alive || u.hidden || !u.deployed { return false; } }
         let f = self.units[e].s().flags;
-        if f.has("untargetable") || (f.has("sleep") && !p.map(|p| p.hit_sleep).unwrap_or(false)) { return false; }
+        if f.has("untargetable") {
+            // Only the S3 caster can select her own heart candles. Other
+            // operators must choose a legal enemy at acquisition time.
+            let owner = self.units[e].mem.get("candleOwner").and_then(|v| v.as_u64());
+            if owner.is_none() || owner != attacker.map(|a| a as u64) { return false; }
+        }
+        if f.has("sleep") && !p.map(|p| p.hit_sleep).unwrap_or(false) { return false; }
         if f.has("stealth") && self.enemy_stealthed(e) { return false; }
         let fly = self.units[e].is_flying();
         if fly && !p.map(|p| p.can_hit_fly || (p.doll_hits_fly && attacker.map(|a| crate::jsv::truthy(self.units[a].mem.get("_trait_doll"))).unwrap_or(false))).unwrap_or(false) { return false; }

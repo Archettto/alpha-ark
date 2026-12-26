@@ -203,7 +203,12 @@ pub fn install(b: &mut Battle) {
                     i += 1;
                     if bt.units[e].kind != Kind::Enemy || e == c || bt.units[e].mem.contains_key("carrier") || bt.units[e].is_flying() || !(bt.units[e].weight() <= MAX_WEIGHT) { continue; }
                     if bt.units[e].mem.get("cannonBoardAfter").and_then(|x| x.as_f64()).map(|t| t > bt.time + 1e-9).unwrap_or(false) { continue; }
-                    if !bt.can_target_enemy(None, e, None) { continue; }
+                    // Passengers are on the cannon's side. Stealth prevents
+                    // opposing target selection, not boarding by an ally.
+                    let passenger = &mut bt.units[e];
+                    if !passenger.alive || !passenger.deployed || passenger.hidden { continue; }
+                    let flags = passenger.s().flags;
+                    if flags.has("untargetable") || flags.has("sleep") { continue; }
                     if !(crate::detmath::hypot(bt.units[e].x - cx, bt.units[e].y - cy) <= BOARD_RADIUS + 1e-9) { continue; }
                     found = Some(e);
                     break;

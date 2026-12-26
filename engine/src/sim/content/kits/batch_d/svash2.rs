@@ -28,6 +28,9 @@ fn num0(b: &Battle, u: UId, k: &str) -> f64 { memf(b, u, k).unwrap_or(0.0) }
 fn cost_base(b: &Battle, u: UId) -> Option<f64> { b.units[u].mem.get("svashCostBase").filter(|x| !x.is_null()).map(|x| x.as_f64().unwrap_or(f64::NAN)) }
 fn profession_pref(b: &Battle, a: UId) -> bool { PREF.contains(&b.units[a].def.op().profession.as_str()) }
 
+// PRTS 开放性开局: the Eye is the last entry at its current DP cost.
+fn precedes_eye(cost: f64, eye: f64) -> bool { cost <= eye }
+
 /// waitingArea(battle, unit): the knocked-out ops of his player split around the eye cost, and the one nearest to the eye
 struct Waiting { waiting: Vec<UId>, left: Vec<UId>, pick: Option<UId> }
 fn waiting_area(b: &Battle, unit: UId) -> Waiting {
@@ -35,9 +38,9 @@ fn waiting_area(b: &Battle, unit: UId) -> Waiting {
     let oid = b.units[unit].owner_id.clone();
     let waiting: Vec<UId> = b.ally_units.iter().copied().filter(|&a| { let x = &b.units[a]; x.kind == Kind::Op && a != unit && x.owner_id == oid && !x.alive && !x.removed }).collect();
     let cmp = |x: f64, y: f64| crate::sim::queries::js_chain(&[x, y]);
-    let mut right: Vec<UId> = waiting.iter().copied().filter(|&a| b.units[a].base.cost >= eye).collect();
+    let mut right: Vec<UId> = waiting.iter().copied().filter(|&a| !precedes_eye(b.units[a].base.cost, eye)).collect();
     right.sort_by(|&x, &y| cmp(b.units[x].base.cost - b.units[y].base.cost, b.units[x].id as f64 - b.units[y].id as f64));
-    let mut left: Vec<UId> = waiting.iter().copied().filter(|&a| b.units[a].base.cost < eye).collect();
+    let mut left: Vec<UId> = waiting.iter().copied().filter(|&a| precedes_eye(b.units[a].base.cost, eye)).collect();
     left.sort_by(|&x, &y| cmp(b.units[y].base.cost - b.units[x].base.cost, b.units[x].id as f64 - b.units[y].id as f64));
     let pick = right.iter().copied().find(|&a| profession_pref(b, a)).or(right.first().copied()).or(left.first().copied());
     Waiting { waiting, left, pick }
@@ -178,7 +181,7 @@ pub fn svash2(b: &mut Battle, u: UId) -> Kit {
     // T1 开放性开局 (CSR-X stages 2 / 3: + ATK)
     let (sp, mul, atk) = (num5(t0.get("sp"), 0.0), num5(t0.get("respawn_time"), 1.0), num5(t0.get("atk"), 0.0));
     let t_open: crate::sim::content::InstallFn = Rc::new(move |bt: &mut Battle, unit: UId| {
-        let left = move |b2: &Battle, a: UId| { let x = &b2.units[a]; x.kind == Kind::Op && x.owner_id == b2.units[unit].owner_id && (a == unit || x.base.cost < num0(b2, unit, "eyeCost")) };
+        let left = move |b2: &Battle, a: UId| { let x = &b2.units[a]; x.kind == Kind::Op && x.owner_id == b2.units[unit].owner_id && (a == unit || precedes_eye(x.base.cost, num0(b2, unit, "eyeCost"))) };
         let gift = move |b2: &mut Battle, a: UId| {
             if sp > 0.0 && b2.units[a].skill.is_some() { b2.skill_gain_sp(a, sp, "talent", false, false); }
             if atk != 0.0 { let mut bs = BuffSpec::new("svash2:open"); bs.mods = Some(vec![("atkPct".into(), atk)]); bs.source = Some(unit); bs.tags = vec!["talent".into()]; b2.add_buff(a, bs); }

@@ -35,9 +35,18 @@ fn sweep(b: &mut Battle, owner: UId) {
     let list: Vec<UId> = b.ally_units.iter().copied().filter(|&a| b.units[a].alive && is_mine(b, a, owner)).collect();
     for a in list { b.retreat(a, "retreat", true, false); }
 }
+// PRTS 樱桃三号: HEAL_FREE applies to both the vehicle and its wrecks.
+// Reuse the target-selection and hit-time flags. Regeneration is independent.
+fn vehicle_flags(b: &mut Battle, car: UId) {
+    let mut spec = BuffSpec::new("mitm:healFree");
+    spec.flags = Some(Flags::of(&["noHeal", "healFree"]));
+    spec.persist = true;
+    spec.allow_dead = true;
+    b.add_buff(car, spec);
+}
 fn wreck_kit() -> Kit {
     Kit { trait_: Some(ProfileOv { no_attack: Some(true), ..Default::default() }),
-        install: Some(Rc::new(|b: &mut Battle, w: UId| { b.units[w].mem.insert("mitmWreck".into(), true.into()); })), ..Default::default() }
+        install: Some(Rc::new(|b: &mut Battle, w: UId| { vehicle_flags(b, w); b.units[w].mem.insert("mitmWreck".into(), true.into()); })), ..Default::default() }
 }
 fn spawn_wrecks(b: &mut Battle, owner: UId, car: UId) {
     let bb = merged_bb(b, car);
@@ -71,7 +80,15 @@ fn on_car_down(b: &mut Battle, owner: UId, car: UId, st: &Sr) {
     { let s = st.borrow(); if s.sweep || s.leave || is_wreck(b, car) { return; } }
     if st.borrow().car == Some(car) { st.borrow_mut().car = None; }
     if b.units[owner].reinforcement == Some(car) { b.units[owner].reinforcement = None; }
-    spawn_wrecks(b, owner, car);
+    // Death and manual/skill removal both leave a tactical point.
+    // Wrecks occupy adjacent tiles on the next tick, after contact release.
+    let generation = st.borrow().gen;
+    let next = st.clone();
+    b.after(b.dt, Rc::new(move |bt, _| {
+        if next.borrow().gen == generation && up(bt, owner) {
+            spawn_wrecks(bt, owner, car);
+        }
+    }), Owner::Unit(owner), false);
     if !up(b, owner) || st.borrow().wait { return; }
     st.borrow_mut().wait = true;
     let gen = st.borrow().gen;
@@ -85,6 +102,7 @@ fn on_car_down(b: &mut Battle, owner: UId, car: UId, st: &Sr) {
 }
 fn car_kit(owner: UId, st: Sr) -> Kit {
     Kit { install: Some(Rc::new(move |b: &mut Battle, car: UId| {
+        vehicle_flags(b, car);
         let bb = merged_bb(b, car);
         let block = num(bb.get("block_cnt"), 0.0);
         if block != 0.0 && !block.is_nan() {

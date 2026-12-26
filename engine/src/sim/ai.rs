@@ -348,6 +348,13 @@ pub fn perform_attack(b: &mut Battle, u: UId, prof: &Profile, mut targets: Vec<U
         targets = c.targets.into_iter().filter(|&t| b.units[t].alive).collect();
         if targets.is_empty() || !b.units[u].alive { return; }
     }
+    // Ho'olheyak S1 counts missiles fired. A later cast cannot change the
+    // lift eligibility of a projectile that is still in flight.
+    if is_skill && targets.len() == 1 && b.units[u].kind == Kind::Op
+        && b.units[u].def.op().skill.as_ref().is_some_and(|s| s.id == "skchr_heyak_1")
+    {
+        owned.get_or_insert_with(|| prof.clone()).tags.push("heyak:single".into());
+    }
     let prof: &Profile = owned.as_ref().unwrap_or(prof);
     b.units[u].last_attack_at = b.time;
     b.units[u].ustats.attacks += 1.0;
@@ -471,10 +478,20 @@ pub fn resolve_hit(b: &mut Battle, u: UId, prof: &Profile, target: Option<UId>, 
     }
     if prof.splash_radius > 0.0 && (!info.fortress_melee || prof.fortress_melee_splash) {
         let r = prof.splash_radius; let sc = prof.splash_scale;
-        for e in b.foes_in_radius(x, y, r, true) {
+        // Pepe S3 includes every other enemy she is blocking, even outside
+        // the splash radius or in the air. Apply the hit once per target.
+        let mut victims = b.foes_in_radius(x, y, r, true);
+        let blocked_splash = info.is_skill && b.units[u].kind == Kind::Op
+            && b.units[u].def.op().skill.as_ref().is_some_and(|s| s.id == "skchr_pepe_3");
+        if blocked_splash {
+            for &e in &b.units[u].blocking {
+                if b.units[e].alive && !victims.contains(&e) { victims.push(e); }
+            }
+        }
+        for e in victims {
             if Some(e) == target { continue; }
-            if prof.ground_only && b.units[e].is_flying() { continue; }
-            if !prof.can_hit_fly && b.units[e].is_flying() && !prof.splash_hits_fly { continue; }
+            let blocked = blocked_splash && b.units[u].blocking.contains(&e);
+            if !blocked && b.units[e].is_flying() && (prof.ground_only || (!prof.can_hit_fly && !prof.splash_hits_fly)) { continue; }
             if b.units[e].s().flags.has("untargetable") { continue; }
             let d = b.deal_damage(Some(u), e, DmgOpts { amount: atk * scale * sc * skill_mul, typ: base_type.clone(), is_attack: true, is_splash: true, is_skill: info.is_skill, attack_id: info.attack_id, ..Default::default() });
             dealt_total += d;

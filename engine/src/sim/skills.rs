@@ -204,7 +204,14 @@ impl Battle {
     pub fn skill_sp_cost(&mut self, u: UId) -> f64 {
         let flat = self.units[u].s().sp_cost_flat;
         let s = self.units[u].skill.as_ref().unwrap();
-        let c = (s.base_sp_cost * s.sp_cost_mul + flat).floor();
+        let raw = s.base_sp_cost * s.sp_cost_mul + flat;
+        let c = if s.sp_cost_mul < 1.0 && self.units[u].mem.contains_key("bond:suntShip")
+            && s.base_sp_cost > 0.0 && s.base_sp_cost + flat > 0.0
+        {
+            // 绝技: round the discounted cost up, keeping a minimum of one.
+            // Ignore tiny residues from multiplying integer costs by 0.7.
+            (raw - 1e-9).ceil().max(1.0)
+        } else { raw.floor() };
         if c.is_finite() { crate::jsmath::max(0.0, c) } else { s.base_sp_cost }
     }
     pub fn skill_sp_total(&mut self, u: UId) -> f64 {
@@ -262,8 +269,15 @@ impl Battle {
     }
     /// gainSp(amount, reason, silent, { ignoreLock })
     pub fn skill_gain_sp(&mut self, u: UId, amount: f64, reason: &str, silent: bool, ignore_lock: bool) -> f64 {
+        self.gain_sp_inner(u, amount, reason, silent, ignore_lock, false)
+    }
+    // 迅捷 bypasses 阻回 without overriding a new cast or a timed skill.
+    pub(crate) fn swift_sp(&mut self, u: UId, amount: f64) -> f64 {
+        self.gain_sp_inner(u, amount, "bond", false, false, true)
+    }
+    fn gain_sp_inner(&mut self, u: UId, amount: f64, reason: &str, silent: bool, ignore_lock: bool, bypass_no_sp: bool) -> f64 {
         { let s = sk(self, u); if s.no_skill || s.kind == "passive" || !(amount > 0.0) { return 0.0; } if ((s.active && s.is_timed()) || s.cast.is_some()) && reason != "init" && !ignore_lock { return 0.0; } }
-        if reason != "init" && !ignore_lock && self.units[u].s().flags.has("noSp") { return 0.0; }
+        if reason != "init" && !ignore_lock && !bypass_no_sp && self.units[u].s().flags.has("noSp") { return 0.0; }
         let mut cost = self.skill_sp_cost(u);
         { let s = sk(self, u); if s.charges >= s.max_charges && s.sp >= cost { return 0.0; } }
         let mut amt = amount;
@@ -425,6 +439,11 @@ impl Battle {
             if !self.injured_allies_in_keys(&keys, u, el).is_empty() { return true; }
             if sk(self, u).trigger_enemies { todo!("triggerEnemies"); }
             return false;
+        }
+        // Santalla S2 checks for presence in its configured trigger area.
+        // It does not need a selectable target for an ordinary attack.
+        if sk(self, u).id == "skchr_sntlla_2" {
+            return self.any_enemy_in_keys(&keys, u) || self.skill_ally_target_in(u, &keys);
         }
         // canTargetEnemy with unit.profile: its skipEnemy(e) (矩 / 嵯峨 kit trait) too
         let skip = prof.skip_enemy.clone();
@@ -678,4 +697,35 @@ impl Battle {
         s.charges = crate::jsmath::max(0.0, crate::jsmath::min(s.max_charges, s.charges + n));
         if s.charges >= s.max_charges { s.sp = cost; }
     }
+}
+
+#[test]
+fn swift_credit_only_skips_the_no_sp_flag() {
+    use crate::sim::{defs::SimData, unit::{BuffSpec, Flags}, Battle};
+    use std::rc::Rc;
+    let data = Rc::new(SimData::load(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json"
+    )));
+    let spec = serde_json::json!({"kind":"normal","stageId":"act3autochess_m03",
+        "players":[{"playerId":"probe","coords":"field","units":[{
+            "uid":1,"kind":"chess","chessId":"chess_char_1_01_a","skillIndex":1,
+            "row":9,"col":6,"dir":"RIGHT","items":[]
+        }]}]});
+    let mut b = Battle::new(data, &spec, 1, "probe");
+    b.start();
+    let u = b.ally_units[0];
+    let mut lock = BuffSpec::new("test:sp");
+    lock.flags = Some(Flags::of(&["noSp"]));
+    b.add_buff(u, lock);
+    let skill = b.units[u].skill.as_mut().unwrap();
+    skill.sp = 0.;
+    skill.charges = 0.;
+    skill.active = false;
+    assert_eq!(b.skill_gain_sp(u, 12., "bond", false, false), 0.);
+    assert_eq!(b.swift_sp(u, 12.), 12.);
+    let skill = b.units[u].skill.as_mut().unwrap();
+    skill.kind = "duration".into();
+    skill.active = true;
+    assert_eq!(b.swift_sp(u, 15.), 0.);
+    assert_eq!(b.units[u].skill.as_ref().unwrap().sp, 12.);
 }

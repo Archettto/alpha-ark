@@ -176,7 +176,11 @@ fn def_decay(ab: &EnemyAb) -> Ability {
     Ability { taken: ab_fn(move |_c, bt, e, _a| {
         if !(max > 0.0) { return false; }
         let mut bs = BuffSpec::new("ab:defDecay"); bs.refresh = Some(Refresh::Stack); bs.stacks = Some(1.0); bs.max_stacks = Some(max); bs.persist = true;
-        bs.mods = Some(vec![("defFlat".into(), def / max), ("resFlat".into(), res / max)]);
+        // 弧光镜卫: the first hit stores a stack. Starting at two stacks,
+        // every stack contributes to the reduction on subsequent hits.
+        if bt.units[e].find_buff("ab:defDecay").is_some() {
+            bs.mods = Some(vec![("defFlat".into(), def / max), ("resFlat".into(), res / max)]);
+        }
         bt.add_buff(e, bs);
         false
     }), ..Default::default() }
@@ -272,8 +276,10 @@ fn phalanx(b: &Battle, e: UId, ab: &EnemyAb) -> Vec<Ability> {
     let r = b.units[e].def.enemy().raw.get("stats").and_then(|s| s.get("rawRangeRadius")).and_then(|x| x.as_f64()).filter(|x| *x != 0.0).unwrap_or(1.5);
     vec![refraction(ab.t(&["refracting.magic_resistance", "Refracting.magic_resistance"]).unwrap_or(0.0), 0.0), Ability { iv: 0.5, tick: tick_fn(move |bt, e2, _a, _dt| {
         let (x, y) = (bt.units[e2].x, bt.units[e2].y);
-        let id = bt.units[e2].def_id.clone();
-        let n = bt.enemies_in_radius(x, y, r, false).into_iter().filter(|&o| o != e2 && bt.units[o].def_id == id).count();
+        // Both phalanx grades share the aura. The bearer never counts itself.
+        let n = bt.enemies_in_radius(x, y, r, false).into_iter().filter(|&o| {
+            o != e2 && matches!(bt.units[o].def_id.as_str(), "enemy_1169_duphlx" | "enemy_1169_duphlx_2")
+        }).count();
         if n > 0 { aura_buff(bt, e2, "ab:phalanx", 0.5, vec![("defFlat".into(), def * n as f64)]); }
     }), ..Default::default() }]
 }
@@ -371,7 +377,7 @@ fn husk_with(hits: f64, delay: f64, stealthy: bool, unblock: bool, key: &'static
         // The Prop mode starts invisible. Releasing the old form's blocker
         // after attaching its successor would create a spurious stealthOff.
         let release_first = super::enemy_timing::enabled("ember")
-            && matches!(bt.units[e].def_id.as_str(), "enemy_1288_duskls" | "enemy_1288_duskls_2");
+            && matches!(bt.units[e].def_id.as_str(), "enemy_1288_duskls" | "enemy_1288_duskls_2" | "enemy_1292_duskld");
         if release_first { bt.unblock(e); }
         let mut fl = vec!["disarm"]; if stealthy { fl.push("stealth"); } if unblock { fl.push("unblockable"); }
         let mut bs = BuffSpec::new(key); bs.visible = true; bs.persist = true; bs.flags = Some(Flags::of(&fl)); bt.add_buff(e, bs);
@@ -387,22 +393,45 @@ fn husk_with(hits: f64, delay: f64, stealthy: bool, unblock: bool, key: &'static
         true
     }), ..Default::default() }
 }
-/// regulation.js kitKrgrg: a death blast (arts, cold, freeze) + bleed while 失衡
+/// PRTS 冰爆源石虫 / 冰原卫法者. Anchor the blast on death, but resolve
+/// the targets after the delay. It survives the caster being removed.
+fn cold_blast(scale: f64, seconds: f64, caster: bool) -> Ability {
+    Ability { sil: true, death: ab_fn(move |c, bt, e, _a| {
+        if !matches!(c.reason.as_deref(), Some("killed" | "falldown")) { return false; }
+        let (x, y) = (bt.units[e].x, bt.units[e].y);
+        let amount = bt.units[e].s().atk * scale;
+        let delay = if caster { 1.2 } else { 1.0 };
+        bt.after(delay, Rc::new(move |b, _| {
+            let mut targets = b.allies_in_radius(x, y, 1.65, None, false);
+            if caster { targets.extend(b.enemies_in_radius(x, y, 1.65, false)); }
+            let source = caster.then_some(e);
+            for t in targets {
+                if t == e || !b.units[t].alive || b.units[t].removed || b.units[t].is_flying()
+                    || b.units[t].s().flags.has("liftoff") { continue; }
+                b.deal_damage(source, t, crate::sim::attack::DmgOpts {
+                    amount, typ: if caster { "arts" } else { "phys" }.into(),
+                    is_splash: true, is_skill: true, sourceless: !caster,
+                    apply_way: Some("NONE".into()), tags: vec!["enemyAbility".into()],
+                    ..Default::default()
+                });
+                // 御法者 applies friendly cold to enemies and hostile cold to allies.
+                if b.units[t].alive && seconds > 0.0 {
+                    b.apply_status(t, "cold", crate::sim::status::StatusOpts {
+                        duration: Some(seconds), source, ..Default::default()
+                    });
+                }
+            }
+        }), crate::sim::hooks::Owner::None, true);
+        false
+    }), ..Default::default() }
+}
+
+/// 冰原卫法者 / 冰原御法者: cold blast and bleed while unbalanced.
 fn krgrg(ab: &EnemyAb) -> Vec<Ability> {
     let tv = |k: &str, d: f64| super::kits::num(ab.t.get(k), d);
-    let (scale, cold, freeze, bleed, iv) = (tv("boom.atk_scale", 1.0), tv("boom.cold", 0.0), tv("boom.freeze", 0.0), tv("unbalanced_bleed.damage", 0.0), tv("unbalanced_bleed.interval", 0.066));
+    let (bleed, iv) = (tv("unbalanced_bleed.damage", 0.0), tv("unbalanced_bleed.interval", 0.066));
     vec![
-        Ability { sil: true, death: ab_fn(move |c, bt, e, _a| {
-            if c.reason.as_deref() != Some("killed") { return false; }
-            let (x, y) = (bt.units[e].x, bt.units[e].y);
-            for u in area_allies(bt, e, x, y, 1.25) {
-                if scale > 0.0 { let atk = bt.units[e].s().atk; hurt(bt, e, u, atk * scale, "arts"); }
-                if !bt.units[u].alive { continue; }
-                if cold > 0.0 { bt.apply_status(u, "cold", crate::sim::status::StatusOpts { duration: Some(cold), source: Some(e), ..Default::default() }); }
-                if freeze > 0.0 && bt.units[u].alive { bt.apply_status(u, "freeze", crate::sim::status::StatusOpts { duration: Some(freeze), source: Some(e), ..Default::default() }); }
-            }
-            false
-        }), ..Default::default() },
+        cold_blast(tv("boom.atk_scale", 1.0), tv("boom.cold", 5.0), true),
         Ability { tick: tick_fn(move |bt, e, a, dt| {
             if !(bleed > 0.0) || !(iv > 0.0) || !unbalanced_now(bt, e) { return; }
             let mut acc = a.getn("acc") + dt;
@@ -592,8 +621,12 @@ fn splash_attack_each(scale: f64, melee_scale: f64, unblocked: bool, tiles: i32,
 }
 /// archetypes.js lowHpBuff(ratio, mods, key): below `ratio` HP once, a persistent buff
 fn low_hp_buff(ratio: f64, mods: Mods, key: &'static str) -> Ability {
+    hp_threshold(ratio, mods, key, false)
+}
+fn hp_threshold(ratio: f64, mods: Mods, key: &'static str, inclusive: bool) -> Ability {
     Ability { taken: ab_fn(move |_c, bt, e, a| {
-        if a.getb("on") || !(bt.units[e].hp_ratio() < ratio) { return false; }
+        let hp = bt.units[e].hp_ratio();
+        if a.getb("on") || !(hp < ratio || (inclusive && hp == ratio)) { return false; }
         a.set("on", true.into());
         let mut bs = BuffSpec::new(key); bs.mods = Some(mods.clone()); bs.persist = true; bs.visible = true; bt.add_buff(e, bs);
         false
@@ -2803,7 +2836,9 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
     match key {
         "enemy_1116_liprr" | "enemy_1116_liprr_2" | "enemy_1118_lidbox_2" | "enemy_1119_vofsd" => vec![prisoner(&ab, false)],
         "enemy_1121_lifbos" | "enemy_1121_lifbos_2" => vec![prisoner(&ab, true)],
-        "enemy_1009_lurker" | "enemy_1019_jshoot" | "enemy_1019_jshoot_2" | "enemy_1023_jmage" | "enemy_1389_winbab_2" | "enemy_10042_prtrop" | "enemy_10042_prtrop_2" | "enemy_1283_sgkill" | "enemy_1283_sgkill_2" => vec![stealth()],
+        "enemy_1009_lurker" | "enemy_1389_winbab_2" | "enemy_10042_prtrop" | "enemy_10042_prtrop_2" => vec![stealth()],
+        "enemy_1019_jshoot" | "enemy_1019_jshoot_2" | "enemy_1023_jmage" |
+        "enemy_1283_sgkill" | "enemy_1283_sgkill_2" => vec![stealth(), no_air_targets()],
         "enemy_1299_ymkilr" | "enemy_1299_ymkilr_2" => vec![stealth(), shadow_killer(&ab)],
         "enemy_10027_vtsk" => vtsk(&ab),
         "enemy_1222_dpvt" | "enemy_1222_dpvt_2" | "enemy_1223_dmech" | "enemy_1223_dmech_2" => vec![death_rattle(&ab)],
@@ -2821,8 +2856,9 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
             }), true, None) { v.push(a); }
             v
         }
-        "enemy_1067_snslime" => { let r = _b.units[_e].def.enemy().raw.get("stats").and_then(|x| x.get("rawRangeRadius")).and_then(|x| x.as_f64()).filter(|v| *v != 0.0 && !v.is_nan()).unwrap_or(1.25);
-            vec![death_boom_st(ab.t(&["boom.atk_scale"]).unwrap_or(0.0), "phys", r, Some(("cold", ab.t(&["boom.freeze"]).unwrap_or(0.0))))] }
+        "enemy_1067_snslime" | "enemy_1067_snslime_2" => vec![
+            cold_blast(rtv(&ab, "boom.atk_scale", 2.0), rtv(&ab, "boom.freeze", 10.0), false)
+        ],
         "enemy_2021_syfish" => vec![ep("erosion", ab.t(&["EpDamage.attack@ep_damage_ratio"]).unwrap_or(0.0))],
         "enemy_1081_sotisd" => { let n = ab.t(&["taunt.taunt_level"]).unwrap_or(0.0); vec![Ability { spawn: spawn_fn(move |bt, e, _a| { if n != 0.0 && !n.is_nan() { let mut bs = BuffSpec::new("ab:taunt"); bs.mods = Some(vec![("taunt".into(), n)]); bs.persist = true; bt.add_buff(e, bs); } }), ..Default::default() }] }
         "enemy_1288_duskls" | "enemy_1288_duskls_2" | "enemy_1292_duskld" => vec![husk(ab.t(&["Revive[Trigger].prop_max_hp"]).unwrap_or(f64::NAN), ab.t(&["Revive[Trigger].interval"]).unwrap_or(f64::NAN), true, false, "ab:ember")],
@@ -2881,11 +2917,6 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
         "enemy_1363_spnshd_2" => spnshd(&ab),
         "enemy_1360_dfello" => dfello(&ab),
         "enemy_1064_snsbr" => vec![snsbr(&ab)],
-        "enemy_1067_snslime_2" => { // regulation.js kitSnslime(ab, e): the 冰爆源石虫 death blast, its radius the rawRangeRadius
-            let (scale, cold) = (rtv(&ab, "boom.atk_scale", 0.0), rtv(&ab, "boom.freeze", 0.0));
-            let r = _b.units[_e].def.enemy().raw.get("stats").and_then(|x| x.get("rawRangeRadius")).and_then(|x| x.as_f64()).filter(|v| *v > 0.0).unwrap_or(BOOM_RADIUS);
-            vec![death_boom_st(scale, "phys", r, if cold > 0.0 { Some(("cold", cold)) } else { None })]
-        }
         "enemy_1385_winbom" | "enemy_1385_winbom_2" => winbom(&ab),
         "enemy_1429_lrwzrd" | "enemy_1429_lrwzrd_2" => lrwzrd(&ab),
         "enemy_1220_dzoms" | "enemy_1220_dzoms_2" | "enemy_1221_dzomg" | "enemy_1221_dzomg_2" => vec![reborn_creation(&ab)],
@@ -3232,13 +3263,13 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
                 }
             }), ..Default::default() }]
         }
-        "enemy_1500_skulsr" => { // leaders.js 碎骨: ATK up below half; no air targets; unblocked grenades (26 %, 3×3) + DEF down 5 s
+        "enemy_1500_skulsr" => { // 碎骨: ATK up at or below half; no air targets; unblocked grenades (26 %, 3×3) + DEF down 5 s
             let dd = -ab.t(&["defdown.def"]).unwrap_or(0.0);
             vec![
-                low_hp_buff(ab.t(&["atkup.hp_ratio"]).unwrap_or(0.5), vec![("atkPct".into(), ab.t(&["atkup.atk"]).unwrap_or(0.0))], "ab:lowhp"),
+                hp_threshold(ab.t(&["atkup.hp_ratio"]).unwrap_or(0.5), vec![("atkPct".into(), ab.t(&["atkup.atk"]).unwrap_or(0.0))], "ab:lowhp", true),
                 Ability { spawn: spawn_fn(|bt, e, _a| { bt.units[e].mem.insert("_canTarget".into(), "noFly".into()); }), ..Default::default() },
                 splash_attack_each(0.26, 1.0, true, 1, 0.0, false, false, Some(Rc::new(move |bt: &mut Battle, e2: UId, u: UId| {
-                    if dd != 0.0 && !dd.is_nan() { bt.apply_status(u, "defDown", crate::sim::status::StatusOpts { duration: Some(5.0), source: Some(e2), value: Some(dd), ..Default::default() }); }
+                    if dd != 0.0 && !dd.is_nan() { bt.apply_status(u, "defDownPct", crate::sim::status::StatusOpts { duration: Some(5.0), source: Some(e2), value: Some(dd), ..Default::default() }); }
                 }))),
             ]
         }

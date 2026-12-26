@@ -47,7 +47,6 @@ const M_S3: &str = "skchr_monstr_3";
 pub const PROSTS: &str = "token_10050_monstr_prosts";
 const S2_EXTRA_DELAY: f64 = 0.6;
 const PROSTS_BLEED_IV: f64 = 0.1;
-const PROSTS_BLEED_FIRST: f64 = 1.0;
 const PROSTS_AURA_IV: f64 = 0.1;
 const S3_BLEED_IV: f64 = 0.1;
 const RETURN_UNDEAD: f64 = 1.0;
@@ -95,12 +94,14 @@ fn prosts_kit(owner: UId, atk: f64) -> Kit {
         bt.on("deploy", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
             if c.unit != Some(t) { return; }
             let seq = b2.units[t].deploy_seq;
-            b2.after(PROSTS_BLEED_FIRST, Rc::new(move |b3: &mut Battle, _h: &SchedRef| {
-                if b3.units[t].deploy_seq != seq || !up(b3, t) { return; }
-                b3.every(PROSTS_BLEED_IV, Rc::new(move |b4: &mut Battle, sched: &SchedRef| {
-                    if b4.units[t].deploy_seq != seq || !up(b4, t) { sched.borrow_mut().cancelled = true; return; }
-                    b4.deal_hp_lose(t, dps * PROSTS_BLEED_IV, Some(t), vec![TAG_PROSTS_BLEED.into()], false);
-                }), Owner::Unit(t), true);
+            // The token loses 8 HP per 0.1 s starting with its first interval.
+            // A redeployment owns a fresh timer, even for the same token ID.
+            b2.every(PROSTS_BLEED_IV, Rc::new(move |b3: &mut Battle, sched: &SchedRef| {
+                if b3.units[t].deploy_seq != seq || !up(b3, t) {
+                    sched.borrow_mut().cancelled = true;
+                    return;
+                }
+                b3.deal_hp_lose(t, dps * PROSTS_BLEED_IV, Some(t), vec![TAG_PROSTS_BLEED.into()], false);
             }), Owner::Unit(t), false);
         }), 0.0, Owner::Unit(t), false);
         install_return(bt, t, owner, RETRY);

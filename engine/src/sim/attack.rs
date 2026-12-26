@@ -458,6 +458,19 @@ impl Battle {
         }
         self.apply_hp_decrease(source, credit, target, dmg, fin, true)
     }
+    /// Already resolved, unmodifiable sourceless true damage (e.g. 心烛).
+    /// Skip a second mitigation pass, but apply damage rules at the HP boundary.
+    pub(crate) fn transfer_fixed_damage(&mut self, credit: UId, target: UId, amount: f64) -> f64 {
+        if !self.units[target].alive || !amount.is_finite() || amount <= 0.0
+            || self.leader_hit_cancelled(target, amount) {
+            return 0.0;
+        }
+        let dmg = make_damage_info(&DmgOpts {
+            amount, typ: "true".into(), sourceless: true, can_dodge: Some(false),
+            no_sp: true, ..Default::default()
+        });
+        self.apply_hp_decrease(None, Some(credit), target, Rc::new(RefCell::new(dmg)), amount, true)
+    }
     /// applyHpDecrease(battle, ctx, amount, mark)
     pub fn apply_hp_decrease(&mut self, source: Option<UId>, credit: Option<UId>, target: UId, dmg: Rc<RefCell<DamageInfo>>, amount: f64, is_damage: bool) -> f64 {
         if !self.units[target].alive { return 0.0; }

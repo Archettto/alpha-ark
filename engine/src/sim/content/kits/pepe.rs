@@ -1,6 +1,6 @@
 //! kits/ops/chess_char_6_06-pepe.js — 佩佩 (char_4058_pepe): S3 时光震荡, 往昔传承, 弥漫莲香, the 晴雨 module.
 //! S1 / S2 are todo.
-use super::chess3::{aura6, bat_of, live};
+use super::chess3::{aura6, live};
 use super::num;
 use crate::sim::content::{Kit, ProfileOv};
 use crate::sim::hooks::{Ctx, Owner};
@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 pub fn pepe(b: &mut Battle, u: UId) -> Kit {
     let d = b.units[u].def.op_rc();
+    // The S3 blackboard expresses the delay in seconds, while batPct is a ratio.
     let bb = Value::Object(d.skill.as_ref().map(|s| s.bb.clone()).unwrap_or_default());
     let (t0, t1) = (super::chess3::t6_pub(b, u, 0), super::chess3::t6_pub(b, u, 1));
     let tb = d.v.get("traitBb").cloned().unwrap_or(Value::Null);
@@ -45,7 +46,7 @@ pub fn pepe(b: &mut Battle, u: UId) -> Kit {
     let (r3, ps) = (r0.clone(), past_sp.clone());
     let skill = SkillSpec {
         kind: Some("duration".into()),
-        mods: Some(vec![("atkPct".into(), num(bb.get("atk"), 0.0)), ("batPct".into(), bat_of(bb.get("base_attack_time"), &d, false))]),
+        mods: Some(vec![("atkPct".into(), num(bb.get("atk"), 0.0)), ("batPct".into(), num(bb.get("base_attack_time"), 0.0) / d.stats.bat)]),
         attack: Some(ProfileOv { splash_radius: Some(1.0), on_hit: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
             if let Some(t) = c.target { if bt.units[t].alive && stun_main > 0.0 { bt.apply_status(t, "stun", StatusOpts { duration: Some(stun_main), source: Some(c.unit), ..Default::default() }); } }
         })), ..Default::default() }),
