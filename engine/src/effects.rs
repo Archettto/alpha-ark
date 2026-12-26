@@ -640,11 +640,13 @@ impl<'d> Game<'d> {
             if step != 0.0 { self.inc_counter(&format!("passbook:{}", uid), step); }
         }
     }
-    /// commandMetaHandler: the band's prep keys read from the live row (bands/meta.js: 华法琳 prep_finish_char_bond_add_layer
-    /// on onPrepEnd, crate::command), then commandPassive (复奏: promote_char_extra_award on onMerge; the item onPrice
+    /// commandMetaHandler: the band's prep keys read from the live row (bands/meta.js: 杰西卡 / 变形者集群
+    /// preparation_start_gain_chess_from_round on onPrepStart, 华法琳 prep_finish_char_bond_add_layer on onPrepEnd,
+    /// crate::command), then commandPassive (复奏: promote_char_extra_award on onMerge; the item onPrice
     /// discount, none queued)
     fn band_handler(&mut self, hook: Hook, ev: &mut Ev) {
         match hook {
+            Hook::PrepStart => self.band_prep_start(),
             Hook::PrepEnd => self.band_prep_end(),
             Hook::Merge => {
                 if ev.kind == Some("chess") {
