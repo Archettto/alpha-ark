@@ -174,7 +174,9 @@ pub fn setup_unit_kit(b: &mut Battle, u: UId) -> Kit {
             // selectSkillSpec: a selected skill that is neither a `skills` entry nor the default one runs the generic
             // spec, its generic install (counter damage) chained after the kit's own
             let src_generic = def.v.get("skillSource").and_then(|x| x.as_str()) == Some("generic");
-            if src_generic && !generic::skill_is_default(&def) { generic::with_generic_skill(b, u, kit) } else { kit }
+            // V3_1_1's JS exporter has no overrides for these skills. Rust does.
+            let native = matches!(def.skill.as_ref().map(|s| s.id.as_str()), Some("skchr_skgoat_2" | "skchr_rosesa_1"));
+            if src_generic && !native && !generic::skill_is_default(&def) { generic::with_generic_skill(b, u, kit) } else { kit }
         }
         // no kit of its own: fallbackKit (the generic kit; a stand-in / 自选 piece also its exact stat talents)
         None => generic::fallback_kit(b, u),

@@ -23,7 +23,7 @@ fn cuts(b: &mut Battle) -> Rc<Cuts> {
 
 /// 2_05 哈洛德: S2 重症优先 (ASPD, heaviest element load first, extra element recovery on half-full gauges), 我即军营
 pub fn harold(b: &mut Battle, u: UId) -> Kit {
-    need_skill(b, u, "harold", &["skchr_harold_2"]);
+    need_skill(b, u, "harold", &["skcom_heal_up[3]", "skchr_harold_2"]);
     let chess = b.units[u].def.op().raw.clone();
     let bb = sel_bb(b, u);
     let t = talent_bb(&chess, 0);

@@ -67,7 +67,7 @@ impl Battle {
     pub fn add_dp(&mut self, pid: Option<&str>, n: f64) -> f64 {
         let pi = match self.player_index(pid) { Some(p) => p, None => return 0.0 };
         if !n.is_finite() { return 0.0; }
-        let dp = crate::jsmath::max(0.0, crate::jsmath::min(self.flags.dp_max, self.players[pi].dp + n));
+        let dp = crate::jsmath::max(self.players[pi].dp_floor, crate::jsmath::min(self.flags.dp_max, self.players[pi].dp + n));
         self.players[pi].dp = dp;
         dp
     }
@@ -93,9 +93,9 @@ impl Battle {
         let cost = self.units[unit].base.cost * cm;
         let mut paid = 0.0;
         if !free {
-            let pi = match pi { Some(p) if self.players[p].dp + 1e-9 >= cost => p, _ => return false };
-            paid = crate::jsmath::min(self.players[pi].dp, cost);
-            self.players[pi].dp = crate::jsmath::max(0.0, self.players[pi].dp - cost);
+            let pi = match pi { Some(p) if self.players[p].dp - self.players[p].dp_floor + 1e-9 >= cost => p, _ => return false };
+            paid = crate::jsmath::min(self.players[pi].dp - self.players[pi].dp_floor, cost);
+            self.players[pi].dp = crate::jsmath::max(self.players[pi].dp_floor, self.players[pi].dp - cost);
         }
         let keep = if keep_sp { match self.units[unit].skill.as_ref() { Some(sk) if !sk.no_skill && sk.kind != "passive" => Some((sk.sp, sk.charges)), _ => None } } else { None };
         if self.deploy(unit, DeployOpts { initial: false, tile: at, keep_sp: keep, ..Default::default() }) { return true; }

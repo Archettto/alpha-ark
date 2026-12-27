@@ -27,7 +27,7 @@ fn elite_in_range(b: &mut Battle, unit: UId) -> bool {
 pub fn alga(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some(S2) { todo!("alga skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some(S2 | "skchr_alga_1")) { todo!("alga skill {:?}", sid); }
     let t0 = talent_bb(&chess, 0);
     let aura_grid = talent_grid(&chess, 0).filter(|g| !g.is_empty());
     let base_up = num(t0.get("alga[atk_up].atk"), 0.0);

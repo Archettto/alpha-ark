@@ -54,6 +54,8 @@ pub fn status_tpl(key: &str) -> Option<StatusTpl> {
         "weaken" => StatusTpl { mods: Some(|v| m1("atkMul", 1.0 - clamp01(v.unwrap_or(0.3)))), valued: Some(0.3), ..t(&[], None) },
         "aspdDown" => StatusTpl { mods: Some(|v| m1("aspd", v.unwrap_or(-30.0))), valued: Some(-30.0), ..t(&[], None) },
         "defDown" => StatusTpl { mods: Some(|v| m1("defMul", 1.0 - clamp01(v.unwrap_or(0.3)))), valued: Some(0.3), ..t(&[], None) },
+    // Skullshatterer shares the additive DEF percentage term with DEF buffs.
+        "defDownPct" => StatusTpl { mods: Some(|v| m1("defPct", -clamp01(v.unwrap_or(0.3)))), valued: Some(0.3), ..t(&[], None) },
         "resDown" => StatusTpl { mods: Some(|v| m1("resFlat", -v.unwrap_or(20.0))), valued: Some(20.0), ..t(&[], None) },
         "unblockable" => t(&["unblockable"], None),
         "attract" => StatusTpl { attract: true, ..t(&["attract", "unblockable"], extra("attract")) },
@@ -222,6 +224,15 @@ impl Battle {
         if RESIST_STATUSES.contains(&key) && !opts.resist_applied { let rv = self.resist_of(target); if rv > 0.0 { duration *= 1.0 - rv; } }
         if (key == "levitate" || key == "groundbind") && self.units[target].s().mass_level > LEVITATE_HALF_WEIGHT { duration /= 2.0; }
         if !(duration > 0.0) { return false; }
+        // Hostile cold on operators converts only the incoming application.
+        // Do not refresh the first cold, inherit its duration, or resist twice.
+        if key == "cold" && self.units[target].side == Side::Ally && !self.units[target].def.immune_has("frozen")
+            && (self.units[target].find_buff("cold").is_some() || self.units[target].find_buff("freeze").is_some()) {
+            return self.apply_status(target, "freeze", StatusOpts {
+                duration: Some(duration), source: opts.source, force: opts.force, resist_applied: true,
+                ..Default::default()
+            });
+        }
         if key == "cold" && self.units[target].find_buff("cold").is_some() && !self.units[target].def.immune_has("frozen") {
             // 友方寒冷 pairs into 冻结 for the longer of the two durations; on an enemy the pair BECOMES the freeze
             let prev = self.units[target].find_buff("cold").unwrap().borrow().time_left;
@@ -258,7 +269,18 @@ impl Battle {
         }
         if let Some(f) = tpl.flags {
             let side = self.units[target].side;
-            if side == Side::Enemy && (f.has("levitate") || f.has("unblockable") || f.has("fear") || f.has("sleep")) { self.unblock(target); }
+            if side == Side::Enemy && f.has("levitate") && self.kind == "normal"
+                && crate::calibration::full() {
+                // PRTS: the target is airborne immediately but drops an
+                // existing block one frame later. Start stealth recovery
+                // when the block actually ends, never twice on early exit.
+                if let Some(blocker) = self.units[target].blocked_by {
+                    let seq = self.units[blocker].deploy_seq;
+                    self.lift_releases.push((target, blocker, seq));
+                }
+            } else if side == Side::Enemy && (f.has("unblockable") || f.has("fear") || f.has("sleep")) {
+                self.unblock(target);
+            }
             if side == Side::Ally && f.has("noBlock") { self.release_blocked(target); }
         }
         if self.has_hook("statusApplied") {

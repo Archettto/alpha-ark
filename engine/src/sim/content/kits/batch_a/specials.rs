@@ -1,4 +1,4 @@
-//! 自选 特种 / 辅助 / 狙击 kits: op-lmlee.js (老鲤 S2), op-weedy.js (温蒂 S3), op-ironmn.js (白铁 S3), op-cqbw.js (W S2, with
+//! 自选 特种 / 辅助 / 狙击 kits: op-lmlee.js (老鲤 S2/S3), op-weedy.js (温蒂 S3), op-ironmn.js (白铁 S3), op-cqbw.js (W S2, with
 //! her summon 此面向敌) — with their talents, traits and modules. The other skills are todo; the summon pieces placed on
 //! the board (温蒂's cannon, 白铁's devices) are todo with the board token pieces themselves.
 use super::super::{body_in_range, give_sp, module_bb, num, select_spec, selected_skill_id, skill_rec, stat_buff, talent_bb, talent_grid, trait_bb, up};
@@ -58,7 +58,8 @@ pub fn lmlee(b: &mut Battle, u: UId) -> Kit {
     let max_n = crate::jsmath::max(1.0, num(b2.get("max_stack_cnt"), 20.0).floor());
     let p = B2 { scale: num(b2.get("default_atk_scale"), 0.0), factor: num(b2.get("factor_atk_scale"), 0.0) };
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some(S2) { todo!("lmlee skill {:?}", sid); }
+    const S3: &str = "skchr_lmlee_3";
+    if !matches!(sid.as_deref(), Some(S2 | S3)) { todo!("lmlee skill {:?}", sid); }
     let mark: Rc<RefCell<Option<MarkRef>>> = Default::default(); // mem.lmleeMark
     let dur = num(b2.get("paper_duration"), 5.0);
     let s2 = SkillSpec { kind: Some("instant".into()),
@@ -78,7 +79,42 @@ pub fn lmlee(b: &mut Battle, u: UId) -> Kit {
             bt.after(dur, Rc::new(move |b2: &mut Battle, _s: &SchedRef| burst_mark(b2, unit, &m, p, None)), Owner::Unit(unit), false);
         }) }),
         ..Default::default() };
-    let skill = select_spec(b, u, None, vec![(S2, s2)]);
+    let skill = if sid.as_deref() == Some(S3) {
+        let bb = bb_of(&chess, S3);
+        let dodge = num(bb.get("prob"), 0.0);
+        let force = num(bb.get("attack@force"), 0.0);
+        let chance = num(bb.get("attack@prob_knockback"), 1.0);
+        let grid = b.units[u].def.op().skill.as_ref().and_then(|s| s.range_grid.clone()).unwrap_or_else(|| grid_lit(&X4));
+        Some(Rc::new(SkillSpec {
+            kind: Some("toggle".into()),
+            targeting: Some(crate::sim::skills::Targeting { range_grid: Some(grid), ..Default::default() }),
+            mods: Some(vec![("atkPct".into(), num(bb.get("atk"), 0.0)),
+                            ("defPct".into(), num(bb.get("def"), 0.0)),
+                            ("taunt".into(), num(bb.get("taunt_level"), 1.0))]),
+            on_start: Some(Rc::new(move |bt, c| {
+                let unit = c.unit;
+                let mut buff = BuffSpec::new("lmlee:s3:outside");
+                buff.injury_fn = Some(Rc::new(move |b2, ev| {
+                    let Some(src) = ev.source else { return };
+                    if (ev.typ == "phys" || ev.typ == "arts")
+                        && !body_in_range(b2, src, &b2.units[unit].range_keys) {
+                        ev.dodge(b2, Some(dodge));
+                    }
+                }));
+                bt.add_buff(unit, buff);
+            })),
+            on_end: Some(Rc::new(|bt, c| { bt.remove_buff_key(c.unit, "lmlee:s3:outside"); })),
+            on_attack: Some(Rc::new(move |bt, c| {
+                let keys = bt.units[c.unit].range_keys.clone();
+                for e in bt.enemies_in_keys(&keys, Some(c.unit), Some(ground())) {
+                    if c.targets.first() == Some(&e) { continue; }
+                    if chance >= 1.0 || bt.rng.chance(chance) {
+                        bt.push(e, force, PushOpts { from: Some(c.unit), ..Default::default() });
+                    }
+                }
+            })), ..Default::default()
+        }))
+    } else { select_spec(b, u, None, vec![(S2, s2)]) };
     let peace = Rc::new(move |b: &mut Battle, unit: UId| {
         let (foe, slf) = (num(t0.get("lmlee_t_1[enemy].attack_speed"), 0.0), num(t0.get("lmlee_t_1[self].attack_speed"), 0.0));
         let alone = crate::jsmath::max(1.0, num(t0.get("cnt"), 1.0).floor());
@@ -87,7 +123,35 @@ pub fn lmlee(b: &mut Battle, u: UId) -> Kit {
         let foe_key = format!("talent:lmlee:foe:{}", b.units[unit].id);
         b.on("tick", Rc::new(move |bt: &mut Battle, _c: &mut Ctx| {
             let blocked: Vec<UId> = if up(bt, unit) { bt.units[unit].blocking.iter().copied().filter(|&e| bt.units[e].alive).collect() } else { vec![] };
-            if blocked.is_empty() { if bt.units[unit].find_buff(SELF_KEY).is_some() { bt.remove_buff_key(unit, SELF_KEY); } return; }
+            if blocked.is_empty() {
+                if bt.units[unit].find_buff(SELF_KEY).is_none() { return; }
+                // Independent probe for losing the last blocker during recovery.
+                // Preserve elapsed time and any pending hit. Do not start a new
+                // cooldown when the attack was already ready.
+                let probe = bt.kind == "normal" && crate::calibration::full()
+                    && up(bt, unit) && bt.units[unit].atk_cd > 0.;
+                let old = if probe { bt.units[unit].s().interval } else { 0. };
+                bt.remove_buff_key(unit, SELF_KEY);
+                if probe {
+                    let new = bt.units[unit].s().interval;
+                    let dt = bt.dt;
+                    let period = |s| {
+
+                        if crate::calibration::full() {
+                            crate::sim::period_on_grid(s, dt)
+                        } else { s }
+                    };
+                    let delta = (period(new) - period(old)).max(0.);
+                    bt.units[unit].atk_cd += delta;
+                    if bt.has_hook("leeRecovery") {
+                        let mut c = Ctx { source: Some(unit), amount: delta,
+                            value: serde_json::json!([period(old), period(new), bt.units[unit].atk_cd]),
+                            ..Default::default() };
+                        bt.emit("leeRecovery", &mut c);
+                    }
+                }
+                return;
+            }
             let around = { let x = &bt.units[unit]; absolute_range_keys(&grid_lit(&X4), x.tile_r, x.tile_c, x.dir, 0.0) };
             let mut n = 0.0;
             let mut __li = 0usize; while __li < bt.enemies.len() { let e = bt.enemies[__li]; __li += 1; if bt.units[e].alive && !bt.units[e].hidden && body_in_range(bt, e, &around) { n += 1.0; } }

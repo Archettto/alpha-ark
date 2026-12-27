@@ -45,7 +45,7 @@ pub fn snhunt(b: &mut Battle, u: UId) -> Kit {
     let d = b.units[u].def.op_rc();
     let sel = d.skill.as_ref().map(|s| s.id.clone()).or_else(|| d.raw.get("skill").and_then(|s| s.get("skillId")).and_then(|x| x.as_str()).map(|s| s.to_string()));
     let on_s2 = sel.is_none() || sel.as_deref() == Some(S2);
-    if !on_s2 { todo!("snhunt skill {:?}", sel); }
+    if !on_s2 && sel.as_deref() != Some("skchr_snhunt_1") { todo!("snhunt skill {:?}", sel); }
     let bb = Value::Object(d.skill.as_ref().map(|s| s.bb.clone()).unwrap_or_default());
     let t0 = Value::Object(d.talents.first().map(|t| t.bb.clone()).unwrap_or_default());
     let tb = Value::Object(d.trait_bb.clone());

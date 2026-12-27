@@ -1,5 +1,5 @@
 //! 第一期 charId kits (ops/ver-*.js, shared/version.js kitSkills): 阿米娅(医疗) amiya3 S2, 晨曦 ctrail S2, 奥斯塔 aosta S2,
-//! 海沫 hbound S1 / S2, 吉星 kichi S2, 历阵锐枪芬 fang2 S2. Only the bot loadouts' skills are ported; the others todo.
+//! 海沫 hbound S1 / S2, 吉星 kichi S2, 历阵锐枪芬 fang2 S1 / S2.
 use super::{allies_for, bat_mod, desc_of, enemies_in_grid, is_main_hit, module_bb, num, on_hit_by, pos_dur, rec_bb, selected_skill_id, skill_rec, talent_bb, toggle_buff, up};
 use super::t1x::{make_zone, sp_time_bonus};
 use crate::sim::attack::DmgOpts;
@@ -169,7 +169,7 @@ pub fn aosta(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let t0 = talent_bb(&chess, 0);
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some(S2) { todo!("aosta skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some(S2 | "skcom_quickattack[3]")) { todo!("aosta skill {:?}", sid); }
     let rec = skill_rec(&chess, S2); let sbb = rec_bb(rec.as_ref());
     let frozen = num(sbb.get("attack@frozen_duration"), 0.0);
     let s2 = SkillSpec {
@@ -355,7 +355,14 @@ pub fn fang2(b: &mut Battle, u: UId) -> Kit {
         else if chess.get("trait").and_then(|t| t.get("desc")).and_then(|x| x.as_str()).map(|s| s.contains("撤退时返还")).unwrap_or(false) { 1.0 } else { 0.0 };
     let extra = num(rec_bb(skill_rec(&chess, S1).as_ref()).get("cost"), 0.0);
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some(S2) { todo!("fang2 skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some(S1 | S2)) { todo!("fang2 skill {:?}", sid); }
+    let bb = rec_bb(skill_rec(&chess, S1).as_ref());
+    let s1 = SkillSpec {
+        id: Some(S1.into()), kind: Some("charges".into()),
+        charges: Some(num(bb.get("cnt"), 1.0)),
+        attack: Some(ProfileOv { hits: Some(2.0), atk_scale: Some(num(bb.get("atk_scale"), 1.0)), ..Default::default() }),
+        ..Default::default()
+    };
     let rec = skill_rec(&chess, S2); let sbb = rec_bb(rec.as_ref());
     let s2 = SkillSpec {
         id: Some(S2.into()), kind: Some("duration".into()), duration: pos_dur(rec.as_ref()), activate_on_deploy: true,
@@ -363,7 +370,7 @@ pub fn fang2(b: &mut Battle, u: UId) -> Kit {
         attack: Some(ProfileOv { hit_all_blocked: Some(true), ..Default::default() }),
         ..Default::default()
     };
-    let skill = super::select_spec(b, u, None, vec![(S2, s2)]);
+    let skill = super::select_spec(b, u, None, vec![(S1, s1), (S2, s2)]);
     Kit {
         skill,
         install: Some(Rc::new(move |bt: &mut Battle, unit: UId| {

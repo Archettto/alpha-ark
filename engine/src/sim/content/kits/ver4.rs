@@ -45,7 +45,9 @@ fn rampage(b: &mut Battle, unit: UId, target: Option<UId>, ratio: f64, tags: &[&
 }
 
 pub fn caledo(b: &mut Battle, u: UId) -> Kit {
-    if crate::devfix::on(crate::devfix::MIRROR) { return caledo_dev(b, u); }
+    if crate::devfix::on(crate::devfix::MIRROR) || (b.kind == "normal" && crate::calibration::full()) {
+        return caledo_dev(b, u);
+    }
     let chess = b.units[u].def.op().raw.clone();
     let t0 = talent_bb(&chess, 0);
     let ep_scale = num(trait_bb(&chess).get("ep_damage_scale"), 1.0);
@@ -175,6 +177,7 @@ fn set_craft(b: &mut Battle, unit: UId, el: Option<&str>, ratio1: f64, ratio2: f
 }
 
 fn caledo_dev(b: &mut Battle, u: UId) -> Kit {
+    let convert = b.kind == "normal" && crate::calibration::full();
     let chess = b.units[u].def.op().raw.clone();
     let t0 = talent_bb(&chess, 0);
     let ep_scale = num(trait_bb(&chess).get("ep_damage_scale"), 1.0);
@@ -191,11 +194,37 @@ fn caledo_dev(b: &mut Battle, u: UId) -> Kit {
                     on_each_hit: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| { let k = c.kind.clone(); anger_on_main(bt, c.unit, c.target, &k, atk_ep) })), ..Default::default() }),
                 on_start: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
                     let unit = c.unit;
+                    // Independent timing probe. Entering the all-blocked attack
+                    // mode may replace both the previous swing and its recovery.
+                    if bt.kind == "normal" && crate::calibration::full() {
+                        bt.units[unit].windup = None;
+                        bt.units[unit].ally_swing = None;
+                        bt.units[unit].atk_cd = 0.0;
+                    }
                     // mirrorCut(unit, resist, ep)
                     let mut bs = BuffSpec::new(MIRROR_KEY); bs.tags = vec!["skill".into()];
                     bs.injury_fn = Some(Rc::new(move |battle: &mut Battle, ev: &mut crate::sim::attack::InjuryEvent| {
                         if ev.typ != "phys" && ev.typ != "arts" { return; }
                         let before = ev.amount;
+                        // PRTS 多面镜: self-inflicted elemental damage is applied
+                        // before the cut, even when the attacker is gone.
+                        if convert {
+                            let raw = before * ep;
+                            let added = if raw > 0.0 {
+                                battle.deal_damage_req(Some(unit), Some(unit), unit, DmgOpts {
+                                    amount: raw, typ: "element".into(), element: Some(RAMPAGE.into()),
+                                    tags: vec!["skill".into(), "caledo:self".into()], ..Default::default()
+                                }, None)
+                            } else { 0.0 };
+                            ev.amount = before * (1.0 - resist);
+                            if battle.has_hook("mirrorConvert") {
+                                let mut c = Ctx { source: ev.source, target: Some(unit), amount: before,
+                                    value: serde_json::json!([ev.amount, raw, added, battle.units[unit].elem[5]]),
+                                    ..Default::default() };
+                                battle.emit("mirrorConvert", &mut c);
+                            }
+                            return;
+                        }
                         ev.amount = before * (1.0 - resist);
                         // the unit that was hit takes the 狂躁, from the damage before the
                         // reduction; hits without a source count too
@@ -240,7 +269,8 @@ fn caledo_dev(b: &mut Battle, u: UId) -> Kit {
                     let d = match &c.info { Some(d) => d.clone(), None => return };
                     if d.borrow().typ != "element" { return; }
                     let t = match c.target { Some(t) => t, None => return };
-                    if b2.units[t].side != Side::Enemy || b2.units[unit].blocking.is_empty() { return; }
+                    if b2.units[unit].blocking.is_empty() { return; }
+                    if b2.units[t].side != Side::Enemy && !(convert && t == unit) { return; }
                     d.borrow_mut().mul *= ep_scale;
                 }), 0.0, Owner::Unit(unit), false);
             }
@@ -414,7 +444,7 @@ fn bdhkgt_dev(b: &mut Battle, u: UId) -> Kit {
                     let (r, cc) = wheel_tile_dev(bt, unit);
                     let (x, y) = (cc as f64, r as f64);
                     let born = bt.time;
-                    bt.every(iv, Rc::new(move |b2: &mut Battle, sc: &crate::sim::hooks::SchedRef| {
+                    let wheel = bt.every(iv, Rc::new(move |b2: &mut Battle, sc: &crate::sim::hooks::SchedRef| {
                         let on = up(b2, unit) && b2.units[unit].skill.as_ref().map(|s| s.active && s.id == BDHKGT_S2).unwrap_or(false);
                         if !on || b2.time > born + life + 1e-9 { sc.borrow_mut().cancelled = true; return; }
                         let amount = b2.units[unit].s().atk * scale;
@@ -424,6 +454,14 @@ fn bdhkgt_dev(b: &mut Battle, u: UId) -> Kit {
                             if slow > 0.0 && b2.units[e].alive { b2.apply_status(e, "slow", StatusOpts { value: Some(slow), duration: Some(slow_dur), source: Some(unit), ..Default::default() }); }
                         }
                     }), Owner::Unit(unit), true);
+                    // PRTS 截云 · 掷旧尘. The active upstream kit assumed
+                    // immediate landing. Shift the first area pulse only,
+                    // retaining the existing cadence and skill expiry.
+                    if bt.kind == "normal" && crate::calibration::full() {
+                        let u = &bt.units[unit];
+                        let distance = crate::detmath::hypot(x - u.x, y - u.y);
+                        wheel.borrow_mut().due = born + distance / WHEEL_SPEED;
+                    }
                 })),
                 ..Default::default() };
         }

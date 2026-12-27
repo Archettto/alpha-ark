@@ -1,4 +1,4 @@
-//! op-bgsnow (S2), op-logos (S3), chess_char_6_12 rosmon (S2), chess_char_4_24 billro (S3).
+//! op-bgsnow (S2), op-logos (S3), chess_char_6_12 rosmon (S1, S2), chess_char_4_24 billro (S3).
 use super::{give_sp, module_bb, num, rec_bb, selected_skill_id, skill_rec, talent_bb, trait_bb, up, select_spec, is_elite_enemy};
 use crate::sim::attack::DmgOpts;
 use crate::sim::content::{Kit, ProfileOv};
@@ -231,7 +231,8 @@ pub fn rosmon(b: &mut Battle, u: UId) -> Kit {
     let bb = Value::Object(d.skill.as_ref().map(|s| s.bb.clone()).unwrap_or_default());
     let (t0, t1) = (super::chess3::t6_pub(b, u, 0), super::chess3::t6_pub(b, u, 1));
     let sid = d.raw.get("skill").and_then(|s| s.get("skillId")).and_then(|x| x.as_str()).map(|s| s.to_string()).or(d.skill.as_ref().map(|s| s.id.clone()));
-    if sid.as_deref() != Some("skchr_rosmon_2") { todo!("rosmon skill {:?}", sid); }
+    let first = sid.as_deref() == Some("skchr_rosmon_1");
+    if !first && sid.as_deref() != Some("skchr_rosmon_2") { todo!("rosmon skill {:?}", sid); }
     let (prob, stun) = (num(bb.get("attack@prob"), 0.0), num(bb.get("attack@stun"), 0.0));
     let add = num(bb.get("add_times"), 0.0).floor();
     let saved: Rc<RefCell<Option<(f64, Option<f64>)>>> = Rc::new(RefCell::new(None));
@@ -247,7 +248,26 @@ pub fn rosmon(b: &mut Battle, u: UId) -> Kit {
         on_end: Some(Rc::new(move |bt: &mut Battle, c: &mut SkillCtx| {
             if let Some((r, n)) = s2.borrow_mut().take() { let mut p = (**bt.units[c.unit].profile.as_ref().unwrap()).clone(); p.splash_radius = r; p.shock_times = n; bt.units[c.unit].profile = Some(Rc::new(p)); }
         })), ..Default::default() };
-    let skill = select_spec(b, u, Some(sk), vec![]);
+    // The projectile retains this override after skillEnd. Its normal physical
+    // aftershock is scheduled by the bombarder profession, without another bonus.
+    let scale = num(bb.get("extra_atk_scale"), 0.0);
+    let skill = if first {
+        Some(Rc::new(SkillSpec {
+            kind: Some("instant".into()),
+            attack: Some(ProfileOv {
+                on_each_hit: Some(Rc::new(move |bt, c| {
+                    let Some(t) = c.target else { return };
+                    if !bt.units[t].alive { return; }
+                    let atk = bt.units[c.unit].s().atk;
+                    bt.deal_damage(Some(c.unit), t, DmgOpts {
+                        amount: atk * scale, typ: "arts".into(), is_skill: true,
+                        is_splash: c.kind == "splash", attack_id: c.attack_id,
+                        tags: vec!["rosmon:s1".into()], ..Default::default()
+                    });
+                })), ..Default::default()
+            }), ..Default::default()
+        }))
+    } else { select_spec(b, u, Some(sk), vec![]) };
     let pen = num(t0.get("def_penetrate_fixed"), 0.0); let atk = num(t1.get("atk"), 0.0);
     Kit {
         skill,
