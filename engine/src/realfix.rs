@@ -142,8 +142,9 @@ pub const RELIEF: u64 = 1 << 49;
 /// Everything else granted, 阿米娅's extra layers above all, does stack per granter (devfix `garrison`, upstream #1089, whose
 /// recording shows 阿米娅 only) — sim/content/garrisons.rs; the predictions (lpfeat.rs, lpfeat.py) always follow it
 pub const WFLSAME: u64 = 1 << 50;
-/// `shieldchain` (the real client, 2026-12-27; the web remake differs): hidden 假想敌：鳍: a blow that a shield takes still brings its
-/// nerve damage and its jumps — sim/content/regbosses.rs kit_eel
+/// `shieldchain` (the real client; the web remake differs): hidden 假想敌：鳍 uses the ranged damage route on the initial attack and
+/// every jump, at contact too, so a shield that takes melee attacks only (薇薇安娜's 散华) lets them through — sim/content/regbosses.rs
+/// kit_eel. Off = the route is inferred from the flight, as in the remake (at contact: melee).
 pub const SHIELDCHAIN: u64 = 1 << 51;
 /// the granting trait of 华法琳 (规程 garrison_122, 盟约 garrison_72)
 #[inline]

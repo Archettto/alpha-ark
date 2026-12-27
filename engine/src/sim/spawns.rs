@@ -122,7 +122,7 @@ impl Battle {
         self.spawn_seq += 1; e.spawn_seq = self.spawn_seq;
         self.deploy_seq += 1; e.deploy_seq = self.deploy_seq;
         e.deployed_at = self.time; e.atk_cd = 0.0;
-        e.eprofile = EnemyProfile { no_attack: def.dmg_type == "none", max_targets: 1.0, atk_scale: 1.0, dmg_type: None, block_free: false };
+        e.eprofile = EnemyProfile { no_attack: def.dmg_type == "none", max_targets: 1.0, atk_scale: 1.0, ..Default::default() };
         e.route = super::ai::RouteState { legs: route.as_ref().map(|rt| super::ai::compile_route(rt, Some(self.rect))).unwrap_or_default(), ..Default::default() };
         if e.route.legs.is_empty() { todo!("enemy without route legs"); }
         e.counted = p.count_in_total.unwrap_or(!def.not_count_in_total && e.tag.as_deref() != Some("boss") && e.tag.as_deref() != Some("part"));
