@@ -337,7 +337,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let route = json!({"motion":"WALK","start":[9,5],"end":[9,2],"checkpoints":[]});
-        let spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":90,
+        let spec = json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02","round":1,"timeLimit":90,
             "waveTemplate":{"routes":[route]}, "routes":[route],
             "players":[{"playerId":"test","coords":"field","units":units,"bonds":{}}],
             "spawns":[{"enemyKey":"enemy_1165_duhond","time":0,"count":1,"routeIndex":0}]});

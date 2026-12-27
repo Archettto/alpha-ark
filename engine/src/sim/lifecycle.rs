@@ -196,10 +196,9 @@ impl Battle {
             }
         }
         if self.phase_ok() { super::ai::note_attack_commit(self, dt); }
-        let normal = self.kind == "normal";
         // Resolve one contact scan after movement and retirement, before allies
         // and projectile impacts. The optional trace only samples positions.
-        let contacts_after_move = normal && crate::calibration::full();
+        let contacts_after_move = self.ground_contacts_after_move();
         if self.phase_ok() {
             if contacts_after_move && self.has_hook("scanDelta") {
                 self.contact_positions.resize(self.units.len(), None);

@@ -411,6 +411,11 @@ impl Battle {
         match self.units[u].range_extend_seen { None => false, Some((re, bre)) => { let s = self.units[u].s(); re != s.range_extend || bre != s.base_range_extend } }
     }
     // ------------------------------------------------------------------ blocking.js
+    // Only a field with a post-movement scan can defer stationary ground contacts.
+    pub(super) fn ground_contacts_after_move(&self) -> bool {
+        self.kind == "normal" && crate::calibration::full()
+    }
+
     /// _checkBlock(e)
     pub fn check_block(&mut self, e: UId) -> bool {
         if self.units[e].blocked_by.is_some() || self.units[e].hidden || !self.units[e].alive { return self.units[e].blocked_by.is_some(); }
@@ -421,7 +426,7 @@ impl Battle {
         let mut best: Option<UId> = None; let mut bd = f64::INFINITY;
         let fly = self.units[e].is_flying();
         // Flying targets and moving pursuit tokens retain the engine's own contact path.
-        if fly || !crate::calibration::full() {
+        if fly || !self.ground_contacts_after_move() {
             for r in r0 - 1..=r0 + 1 {
                 if r < 0 || r >= ROWS { continue; }
                 for c in c0 - 1..=c0 + 1 {

@@ -454,7 +454,7 @@ mod layer_tests {
                 env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json")));
         }
         let route = json!({"motion":"WALK","start":[9,5],"end":[9,2],"checkpoints":[]});
-        let spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":90,
+        let spec = json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02","round":1,"timeLimit":90,
             "waveTemplate":{"routes":[route]}, "routes":[route],
             "players":[{"playerId":"test","coords":"field","bonds":{},"units":[
                 {"uid":1,"row":9,"col":2,"chessId":"chess_char_1_01_a","skillIndex":1,"potential":1}
