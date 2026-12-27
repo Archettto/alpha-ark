@@ -1,4 +1,5 @@
 //! Behavior tests on the shipped V3_1_1 training roster. No replay files required.
+mod support;
 use serde_json::{json, Value};
 use std::{path::Path, rc::Rc, sync::Once};
 use stronghold_rs::sim::{defs::SimData, Battle};
@@ -21,7 +22,7 @@ fn field(player: Value) -> Battle {
     let d = Rc::new(SimData::load(file.to_str().unwrap()));
     let mut battle = Battle::new(
         d,
-        &json!({"kind":"normal","stageId":"act3autochess_m02","round":7,
+        &json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02","round":7,
         "players":[player],"spawns":[{"time":120,"enemyKey":"enemy_1000_gopro_2",
         "route":{"motion":"WALK","start":[9,0],"end":[9,9]}}]}),
         1,
@@ -190,7 +191,7 @@ fn enemy(b: &mut Battle, col: i32) -> usize {
         "route":{"motion":"WALK","start":[9,col],"end":[9,9]}}),
         true,
     );
-    b.process_spawns();
+    support::spawn_at_zero(b);
     b.build_enemy_index();
     *b.enemies.last().unwrap()
 }

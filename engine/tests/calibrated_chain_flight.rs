@@ -15,6 +15,12 @@ fn setup() -> (Battle, UId, UId, UId, Hits) {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         std::env::set_var("SH_CALIBRATION", "full");
+        // These tests measure clip timing, including in historical audit builds.
+        #[cfg(feature = "audit-switches")]
+        {
+            let fixes = std::env::var("SH_REAL_FIXES").unwrap_or_default();
+            std::env::set_var("SH_REAL_FIXES", format!("{fixes},strikeclip"));
+        }
     });
     thread_local! {
         static DATA: Rc<SimData> = {

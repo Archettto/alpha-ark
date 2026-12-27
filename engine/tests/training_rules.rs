@@ -1,4 +1,5 @@
 //! V3_1_1 offline training. Separate test binary so the process-wide switch cache is isolated.
+mod support;
 use serde_json::json;
 use std::{cell::RefCell, rc::Rc, sync::Once};
 use stronghold_rs::sim::{
@@ -48,7 +49,7 @@ fn spawn(b: &mut Battle, key: &str, hp_mul: f64, boss: bool) -> usize {
         "route":{"motion":"WALK", "start":[r,0], "end":[r,9]}}),
         true,
     );
-    b.process_spawns();
+    support::spawn_at_zero(b);
     *b.enemies.last().unwrap()
 }
 
@@ -58,9 +59,10 @@ fn leader_only_step_and_integer_damage_in_all_pool_modes() {
     let rules = json!({"timeScale":2.0});
     assert_eq!(stronghold_rs::teach::boss_time_scale(&rules, true), 1.5);
     assert_eq!(stronghold_rs::teach::boss_time_scale(&rules, false), 2.0);
-    for kind in ["normal", "unite"] {
-        assert_eq!(field(d.clone(), kind, None).dt, NORMAL_DT);
-    }
+    let calibrated = std::env::var("SH_CALIBRATION").as_deref() == Ok("full");
+    let normal_dt = if calibrated { stronghold_rs::sim::TICK } else { NORMAL_DT };
+    assert_eq!(field(d.clone(), "normal", None).dt, normal_dt);
+    assert_eq!(field(d.clone(), "unite", None).dt, NORMAL_DT);
     for kind in ["boss", "hidden"] {
         let hp = 1_000_000.0;
         for pool in [

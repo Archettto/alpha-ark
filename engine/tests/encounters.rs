@@ -1,4 +1,5 @@
 //! Focused tests exercise the actual spawn hooks, targeting and clock.
+mod support;
 use serde_json::json;
 use std::{rc::Rc, sync::Once};
 use stronghold_rs::sim::{
@@ -55,13 +56,13 @@ fn battle_roster(key: &str, units: Vec<serde_json::Value>, bonds: serde_json::Va
 fn battle_wave(key: &str, count: usize, units: Vec<serde_json::Value>, bonds: serde_json::Value) -> (Battle, UId, Vec<UId>) {
     let n = units.len();
     let route = json!({"motion":"WALK","start":[9,5],"end":[9,2],"checkpoints":[]});
-    let spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":90,
+    let spec = json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02","round":1,"timeLimit":90,
         "waveTemplate":{"routes":[route]}, "routes":[route],
         "players":[{"playerId":"probe","coords":"field","units":units,"bonds":bonds}],
         "spawns":[{"enemyKey":key,"time":0,"count":count,"routeIndex":0}]});
     let mut b = Battle::new(data(), &spec, 1, "probe");
     b.start();
-    b.process_spawns();
+    support::spawn_at_zero(&mut b);
     let e = b.enemies[0];
     // Some operators (e.g. Closure) deploy a token at battle start.
     let us: Vec<_> = b.players[0].units.iter().copied()
@@ -204,7 +205,7 @@ fn bgsnow_block_reveals_but_does_not_override_ranged_selection() {
         &json!({"enemyKey":"enemy_1381_winman","time":0,"routeIndex":0,"pos":[9,4]}),
         true,
     );
-    b.process_spawns();
+    support::spawn_at_zero(&mut b);
     let other = b.enemies[1];
     let profile = stronghold_rs::sim::ai::effective_profile(&b, u);
     assert!(b.enemy_stealthed(e));
@@ -215,7 +216,9 @@ fn bgsnow_block_reveals_but_does_not_override_ranged_selection() {
     b.sort_enemy_targets(u, &mut candidates, profile.priority.as_deref());
     assert_eq!(candidates, [other, e]);
     b.sort_enemy_targets(u, &mut candidates, None);
-    assert_eq!(candidates, [e, other]);
+    // Calibrated ranged units ignore block priority even without hatredDesc.
+    let expected = if b.dt == stronghold_rs::sim::TICK { [other, e] } else { [e, other] };
+    assert_eq!(candidates, expected);
     b.units[u].range_keys.clear();
     assert!(stronghold_rs::sim::ai::acquire_targets(&mut b, u, &profile).is_empty());
 }
@@ -412,7 +415,12 @@ fn terminal_clock_matches_integer_oracle_and_respects_silence() {
     let (mut b, e, _) = battle(TERMINAL, 1);
     let skill = kit(&b, e)[0].clone();
     let step = (b.dt * FP_SCALE) as i64;
-    assert_eq!(b.dt * FP_SCALE, step as f64);
+    // Even at 30 Hz the enemy skill clock consumes whole Q32.32 units.
+    if b.dt == stronghold_rs::sim::TICK {
+        assert_eq!(step, (1_i64 << 32) / 30);
+    } else {
+        assert_eq!(b.dt * FP_SCALE, step as f64);
+    }
     for (n, seconds) in [(1, 3_i64), (2, 5), (3, 5)] {
         // Independent integer reference for abs(remaining) < round(2^32/100000).
         let epsilon = ((1_i64 << 32) + 50_000) / 100_000;
@@ -679,9 +687,10 @@ fn giant_spider_restarts_its_five_second_timer_on_the_summoning_frame() {
         let (mut b, e, _) = battle(id, 1);
         let list = kit(&b, e);
         let summon = list.iter().find(|a| a.cd == Some(5.)).unwrap();
-        // At 150 ordinary frames the raw remainder is +20,480. That is
-        // inside the zero window, one frame before strict zero.
-        assert_eq!((5. - 150. * b.dt) * FP_SCALE, 20_480.);
+        // The Q32.32 skill clock truncates each step, including a nominal 1/30 s.
+        let step = (b.dt * FP_SCALE) as i64;
+        let remainder = 5 * (1_i64 << 32) - 150 * step;
+        assert_eq!(remainder, if b.dt == stronghold_rs::sim::TICK { 80 } else { 20_480 });
         for n in 1..=3 {
             for _ in 0..149 {
                 tick(&mut b);
@@ -704,7 +713,8 @@ fn full_frame_updates_position_before_spawn_and_does_not_tick_child_twice() {
     let u = us[0];
     b.units[u].base.atk = 0.;
     b.units[u].mark_dirty();
-    b.units[e].x = 4.51;
+    // Cross the rounding boundary even on the first acceleration-limited step.
+    b.units[e].x = 4.501;
     b.units[e].base.move_speed = 1.;
     b.units[e].mark_dirty();
     let timer = kit(&b, e)[0].clone();
@@ -753,14 +763,14 @@ fn active_bond(bond: &str) -> (Battle, UId) {
         })
         .collect();
     let route = json!({"motion":"WALK","start":[9,5],"end":[9,2]});
-    let spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":60,
+    let spec = json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02","round":1,"timeLimit":60,
         "waveTemplate":{"routes":[route]},"routes":[route],
         "players":[{"playerId":"probe","coords":"field","units":units,
             "bonds":{(bond):{"active":true,"count":6,"tier":2,"layers":1}}}],
         "spawns":[{"enemyKey":"enemy_1000_gopro_2","time":0,"count":1,"routeIndex":0}]});
     let mut b = Battle::new(data, &spec, 1, "probe");
     b.start();
-    b.process_spawns();
+    support::spawn_at_zero(&mut b);
     assert_eq!(b.players[0].units.len(), 6);
     assert_eq!(b.error_count, 0, "{:?}", b.errors);
     let e = b.enemies[0];
@@ -850,8 +860,10 @@ fn retreat_during_intro_discards_pending_skill() {
 }
 
 fn update_attack(b: &mut Battle, u: UId, tick: u64) {
-    b.tick_count = tick;
-    b.time = tick as f64 * b.dt;
+    // Frame zero here is the first eligible attack frame, after deployment recovery.
+    let origin = (b.units[u].attack_ready_at.max(0.) / b.dt).round() as u64;
+    b.tick_count = origin + tick;
+    b.time = b.tick_count as f64 * b.dt;
     stronghold_rs::sim::ai::update_ally(b, u, b.dt);
 }
 
@@ -873,11 +885,13 @@ fn windup_fixture() -> (Battle, UId, UId) {
 fn normal_attack_waits_for_event_and_keeps_locked_target_out_of_range() {
     let (mut b, e, u) = windup_fixture();
     b.units[e].x += 4.;
-    for tick in 1..=22 {
+    // The clip marker is at 22/30 s. The shorter fixed step needs one more frame.
+    let hit = if b.dt == stronghold_rs::sim::TICK { 22 } else { 23 };
+    for tick in 1..hit {
         update_attack(&mut b, u, tick);
         assert!(!b.units[u].last_attack_at.is_finite());
     }
-    update_attack(&mut b, u, 23);
+    update_attack(&mut b, u, hit);
     assert_eq!(b.units[u].last_attack_at, b.time);
 }
 
@@ -894,7 +908,7 @@ fn interrupted_attack_restarts_and_lost_target_is_not_hit() {
     assert!(!b.units[u].last_attack_at.is_finite());
     b.units[e].alive = false;
     b.queue_spawn(&json!({"enemyKey":"enemy_1381_winman","time":0,"routeIndex":0}), true);
-    b.process_spawns();
+    support::spawn_at_zero(&mut b);
     let replacement = *b.enemies.last().unwrap();
     assert_ne!(replacement, e);
     b.units[replacement].x = b.units[u].x;
@@ -909,6 +923,7 @@ fn action_locks_cancel_the_pending_attack_but_keep_the_timer() {
     for status in ["stun", "freeze", "sleep", "levitate", "disarm", "forceDisarm", "doze", "palsying"] {
         let (mut b, e, u) = windup_fixture();
         let full = b.units[u].atk_cd;
+        let ready_at = b.time + full;
         let hp = b.units[e].hp;
         assert!(b.apply_status(u, status, StatusOpts { duration: Some(0.3), ..Default::default() }));
         for tick in 1..=6 {
@@ -925,7 +940,7 @@ fn action_locks_cancel_the_pending_attack_but_keep_the_timer() {
             update_attack(&mut b, u, tick);
             if b.units[u].last_attack_at.is_finite() { break; }
         }
-        assert!(b.units[u].last_attack_at >= full && b.units[u].last_attack_at.is_finite());
+        assert!(b.units[u].last_attack_at >= ready_at && b.units[u].last_attack_at.is_finite());
         assert!(b.units[e].hp < hp);
     }
 }
@@ -966,7 +981,7 @@ fn target_at_release(chess: &str, original_dies: bool) -> (UId, UId, Vec<UId>) {
     b.units[e].x += 8.;
     b.units[e].alive = !original_dies;
     b.queue_spawn(&json!({"enemyKey":"enemy_1381_winman","time":0,"routeIndex":0}), true);
-    b.process_spawns();
+    support::spawn_at_zero(&mut b);
     let next = *b.enemies.last().unwrap();
     assert_ne!(e, next);
     b.units[next].x = b.units[u].x;
@@ -1041,7 +1056,7 @@ fn halo_pair() -> (Battle, UId, UId, UId) {
     let (mut b, e, us) = battle_with_bonds("enemy_1381_winman", 1, "chess_char_5_18_a", 2, json!({}));
     let u = us[0];
     b.queue_spawn(&json!({"enemyKey":"enemy_1381_winman","time":0,"routeIndex":0}), true);
-    b.process_spawns();
+    support::spawn_at_zero(&mut b);
     let other = *b.enemies.last().unwrap();
     assert_ne!(e, other);
     for t in [e, other] {
@@ -1073,11 +1088,11 @@ fn halo_mode_change_discards_both_pending_swings_and_reacquires() {
     b.on("attack", Rc::new(move |_: &mut Battle, c: &mut Ctx| {
         seen.borrow_mut().extend(c.targets.iter().copied());
     }), -1000., stronghold_rs::sim::hooks::Owner::None, false);
-    // At tick 2 begin the base 21/30 s windup. The fixed step is
-    // just below 1/30 s, so the marker is first observed after 22 ticks.
-    for tick in 2..24 { update_attack(&mut b, u, tick); }
+    // At tick 2 begin the base 21/30 s windup, one frame longer on the fixed clock.
+    let hit = 2 + if b.dt == stronghold_rs::sim::TICK { 21 } else { 22 };
+    for tick in 2..hit { update_attack(&mut b, u, tick); }
     assert!(targets.borrow().is_empty());
-    update_attack(&mut b, u, 24);
+    update_attack(&mut b, u, hit);
     assert_eq!(*targets.borrow(), vec![other]);
 }
 
@@ -1120,7 +1135,7 @@ fn halo_copy_of_talulah_damage_does_not_repeat_burn() {
     ], json!({}));
     let (halo, talulah) = (us[0], us[1]);
     b.queue_spawn(&json!({"enemyKey":"enemy_1381_winman","time":0,"routeIndex":0}), true);
-    b.process_spawns();
+    support::spawn_at_zero(&mut b);
     let other = *b.enemies.last().unwrap();
     for t in [e, other] {
         b.units[t].x = b.units[halo].x;
@@ -1225,6 +1240,8 @@ fn gun_can_be_blocked_by_pallas_after_charge_but_springs_cannot() {
         let mult = b.units[u].profile.as_ref().unwrap().dmg_mul.clone().unwrap();
         assert!((mult(&mut b, u, e) - 1.2).abs() < 1e-6);
         if key.contains("achunt") {
+            // Full mode attaches ground blockers in the post-movement scan.
+            b.step();
             assert!(b.check_block(e));
             assert_eq!(b.units[e].blocked_by, Some(u));
             assert_eq!(mult(&mut b, u, e), 1.);
@@ -1276,7 +1293,7 @@ fn gun_charge_uses_field_cooldowns() {
     for key in ["enemy_9017_achunt", "enemy_9017_achunt_2"] {
         for (first, repeat) in [(10., 30.), (999., 999.)] {
             let route = json!({"motion":"WALK","start":[9,5],"end":[9,2],"checkpoints":[]});
-            let mut spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":90,
+            let mut spec = json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02","round":1,"timeLimit":90,
                 "waveTemplate":{"routes":[route]}, "routes":[route],
                 "players":[{"playerId":"probe","coords":"field","units":[],"bonds":{}}],
                 "spawns":[{"enemyKey":key,"time":0,"count":1,"routeIndex":0}]});
@@ -1286,7 +1303,7 @@ fn gun_charge_uses_field_cooldowns() {
             }
             let mut b = Battle::new(data(), &spec, 1, "probe");
             b.start();
-            b.process_spawns();
+            support::spawn_at_zero(&mut b);
             let ab = ab_of_opt(&b, b.enemies[0]).unwrap();
             assert!(ab.borrow().list.iter().any(|a| a.fire.is_some() && a.cd == Some(repeat) && a.icd == first));
         }
@@ -1347,7 +1364,7 @@ fn breadwinner_reduces_only_physical_and_arts_while_present() {
 fn aura_follows_target_movement_and_ends_when_owner_leaves() {
     let (mut b, e, _) = battle("enemy_10196_ubba", 1);
     b.queue_spawn(&json!({"enemyKey":"enemy_1381_winman","time":0,"routeIndex":0}), true);
-    b.process_spawns();
+    support::spawn_at_zero(&mut b);
     let t = b.enemies[1];
     let hit = |b: &mut Battle| b.deal_damage(None, t, DmgOpts {
         amount: 100., typ: "arts".into(), sourceless: true,
@@ -1367,7 +1384,7 @@ fn board_token(chess: &str, token: &str) -> (Battle, UId, UId) {
 }
 
 fn board_token_at(chess: &str, token: &str, owner_col: i32, col: i32) -> (Battle, UId, UId) {
-    let spec = json!({"kind":"normal","stageId":"act3autochess_m02","round":1,"timeLimit":90,
+    let spec = json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02","round":1,"timeLimit":90,
         "players":[{"playerId":"probe","coords":"field","units":[
             {"uid":1,"col":owner_col,"row":9,"chessId":chess,"skillIndex":1,"potential":1},
             {"kind":"token","uid":2,"ownerUid":1,"col":col,"row":9,"tokenId":token,"dir":"RIGHT"}
@@ -1470,7 +1487,7 @@ fn regulation_phalanx_counts_other_grades_and_excludes_self() {
     for _ in 0..17 { tick(&mut b); }
     assert_eq!(b.units[e].s().def, def);
     b.queue_spawn(&json!({"enemyKey":"enemy_1169_duphlx_2","time":0,"count":1,"routeIndex":0}), true);
-    b.process_spawns();
+    support::spawn_at_zero(&mut b);
     let ally = b.enemies[1];
     let other = b.units[ally].s().def;
     for _ in 0..17 { tick(&mut b); }
@@ -1798,7 +1815,7 @@ fn regulation_gladiia_vortex_has_six_damage_ticks_and_a_pull_only_tail() {
 #[test]
 fn reconstruction_starts_losing_hp_on_its_first_interval() {
     let spec = json!({
-        "kind":"normal", "stageId":"act3autochess_m02", "round":1, "timeLimit":90,
+        "kind":"normal","flags":{"queuedLead":0}, "stageId":"act3autochess_m02", "round":1, "timeLimit":90,
         "players":[{"playerId":"probe", "coords":"field", "units":[
             {"uid":1,"col":3,"row":9,"chessId":"chess_char_5_20_a","potential":1},
             {"uid":2,"col":4,"row":9,"kind":"token","tokenId":"token_10050_monstr_prosts","ownerUid":1}
@@ -1823,7 +1840,7 @@ fn reconstruction_starts_losing_hp_on_its_first_interval() {
 fn salt_cannon_can_board_a_stealthed_passenger_but_not_a_hidden_one() {
     let route = json!({"motion":"WALK","start":[12,6],"end":[12,2],"checkpoints":[]});
     let spec = json!({
-        "kind":"normal", "stageId":"act3autochess_m10", "round":1, "timeLimit":90,
+        "kind":"normal","flags":{"queuedLead":0}, "stageId":"act3autochess_m10", "round":1, "timeLimit":90,
         "rect":{"r0":9,"r1":12,"c0":0,"c1":10},
         "waveTemplate":{"routes":[route]}, "routes":[route],
         "players":[{"playerId":"probe","coords":"field","units":[
@@ -1833,7 +1850,7 @@ fn salt_cannon_can_board_a_stealthed_passenger_but_not_a_hidden_one() {
     });
     let mut b = Battle::new(data(), &spec, 1, "probe");
     b.start();
-    b.process_spawns();
+    support::spawn_at_zero(&mut b);
     let e = b.enemies.iter().copied().find(|&i| b.units[i].kind == stronghold_rs::sim::unit::Kind::Enemy).unwrap();
     assert!(b.enemy_stealthed(e));
     assert!(!b.can_target_enemy(None, e, None));

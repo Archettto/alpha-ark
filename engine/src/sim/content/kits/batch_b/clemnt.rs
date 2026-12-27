@@ -238,6 +238,8 @@ mod tests {
         for key in ["enemy_9036_acweb", "enemy_9038_achest", "enemy_1000_gopro_2"] {
             b.queue_spawn(&json!({"time":0, "enemyKey":key,
                 "route":route,"routeIndex":0}), true);
+            // A calibrated wave dispatches at most one enemy per frame.
+            b.time += b.dt;
             b.process_spawns();
             let e = b.enemies.iter().copied().find(|&i| b.units[i].def_id == key).unwrap();
             let immune = key != "enemy_1000_gopro_2";

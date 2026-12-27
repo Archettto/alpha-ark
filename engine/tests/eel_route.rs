@@ -1,4 +1,5 @@
 //! First swing with 薇薇安娜 either blocking 鳍 or standing one tile behind its blocker.
+mod support;
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,7 +19,7 @@ enum Defense {
 
 fn check(data: &Rc<SimData>, key: &str, boosted: bool, jump: bool, defense: Defense) {
     let route = json!({"motion":"WALK", "start":[12, if boosted { 7 } else { 5 }], "end":[12, 2]});
-    let spec = json!({
+    let spec = json!({"kind":"normal", "flags":{"queuedLead":0},
         "stageId":"act3autochess_m01", "routes":[route], "waveTemplate":{"routes":[route]},
         "players":[{"playerId":"ai_0", "coords":"field", "units":[
             {"uid":1, "row":12, "col":if jump {4} else {5}, "chessId":"chess_char_5_11_b", "dir":"RIGHT"},
@@ -28,7 +29,7 @@ fn check(data: &Rc<SimData>, key: &str, boosted: bool, jump: bool, defense: Defe
     });
     let mut b = Battle::new(data.clone(), &spec, 4, "eel");
     b.start();
-    b.process_spawns();
+    support::spawn_at_zero(&mut b);
     let boss = *b.enemies.iter().find(|&&e| b.units[e].def_id == key).unwrap();
     let (v, other) = (b.ally_units[0], b.ally_units[1]);
     let (first, second) = if jump { (other, v) } else { (v, other) };
