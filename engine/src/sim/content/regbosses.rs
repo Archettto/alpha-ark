@@ -490,6 +490,31 @@ fn kit_eel(ab: &EnemyAb) -> Vec<Option<Ability>> {
     let st = Rc::new(RefCell::new(EelSt::default()));
     let (s1, s2, s3) = (st.clone(), st.clone(), st.clone());
     let dis = sk(ab, "Discharge");
+    let jump_from: Rc<dyn Fn(&mut Battle, UId, UId, f64)> = Rc::new(move |bt: &mut Battle, e: UId, t: UId, stacks: f64| {
+        let jumps = (max_t - 1.0) + (stacks / per).floor() * extra;
+        let charge = 1.0 + stacks * bonus;
+        let mut from = t;
+        let mut seen = vec![bt.units[t].id];
+        let mut i = 0.0;
+        // SH_REAL_FIXES=chaindecay ("攻击会在多个我方单位间跳跃，每次跳跃伤害降低"; aceel_2 "每次传导都会衰减伤害"): the k-th jump
+        // deals chain.atk_scale^k (0.75, 0.5625, …) of the first jump's base, arts and neural alike — as the remake's other
+        // enemy chains (hidden 械 above, 黑巫师, 雪怪). Off = every jump at chain.atk_scale (the remake's).
+        let decay = crate::realfix::on(crate::realfix::CHAINDECAY);
+        let mut m = chain_scale;
+        while i < jumps && i < 8.0 {
+            let n = match nearest_ally(bt, e, from, range, &seen) { Some(n) => n, None => break };
+            seen.push(bt.units[n].id);
+            let atk = bt.units[e].s().atk;
+            hurt(bt, e, n, atk * m * charge, "arts");
+            if crate::realfix::trace_on() { crate::realfix::trace(bt, json!({ "k": "jump", "fix": decay, "i": i, "stacks": stacks, "m": m, "arts": atk * m * charge, "neural": atk * ratio * m })); }
+            let atk = bt.units[e].s().atk;
+            elem(bt, e, n, "neural", atk * ratio * m);
+            if decay { m *= chain_scale; }
+            from = n;
+            i += 1.0;
+        }
+    });
+    let (chain, chain2, s4) = (jump_from.clone(), jump_from, st.clone());
     vec![
         Some(Ability {
             tick: tick_fn(move |bt, e, _a, dt| {
@@ -505,7 +530,7 @@ fn kit_eel(ab: &EnemyAb) -> Vec<Option<Ability>> {
                     super::enemy_timing::thunder(bt, e, weather.0, weather.1);
                 } else if crate::realfix::on(crate::realfix::STORM) { strike_dense(bt, e, weather.0, weather.1); } else { strike_crowd(bt, e, weather.0, weather.1); }
             }),
-            hit_out: ab_fn(move |c, bt, _e, _a| {
+            hit_out: ab_fn(move |c, bt, e, _a| {
                 let d = match &c.info { Some(d) => d.clone(), None => return false };
                 let t = match c.target { Some(t) => t, None => return false };
                 if !d.borrow().is_attack { return false; }
@@ -524,34 +549,27 @@ fn kit_eel(ab: &EnemyAb) -> Vec<Option<Ability>> {
                 s.stacks.insert(id, n);
                 d.borrow_mut().mul *= 1.0 + n * bonus;
                 s.jump = Some((id, n));
+                // SH_REAL_FIXES=shieldchain (the real client, 2026-12-27): 薇薇安娜's 散华 shield takes the whale's
+                // blow, but the blow still jumps to her neighbours and its 神经损伤 still builds up on her. Off = the remake's:
+                // a blow without damage brings neither, so she held the whale for the whole fight with nobody hurt.
+                if crate::realfix::on(crate::realfix::SHIELDCHAIN) {
+                    let (s5, ch) = (s4.clone(), chain2.clone());
+                    bt.after(1e-6, Rc::new(move |b2: &mut Battle, _| {
+                        let k = match s5.borrow().jump { Some((i, k)) if i == id => k, _ => return };
+                        s5.borrow_mut().jump = None;
+                        if !b2.units[e].alive { return; }
+                        let atk = b2.units[e].s().atk;
+                        elem(b2, e, t, "neural", atk * ratio);
+                        ch(b2, e, t, k);
+                    }), Owner::Unit(e), false);
+                }
                 false
             }),
             dealt: ab_fn(move |c, bt, e, _a| {
                 let t = match c.target { Some(t) => t, None => return false };
                 let stacks = match s3.borrow().jump { Some((id, n)) if has_chain && id == bt.units[t].id => n, _ => return false };
                 s3.borrow_mut().jump = None;
-                let jumps = (max_t - 1.0) + (stacks / per).floor() * extra;
-                let charge = 1.0 + stacks * bonus;
-                let mut from = t;
-                let mut seen = vec![bt.units[t].id];
-                let mut i = 0.0;
-                // SH_REAL_FIXES=chaindecay ("攻击会在多个我方单位间跳跃，每次跳跃伤害降低"; aceel_2 "每次传导都会衰减伤害"): the k-th jump
-                // deals chain.atk_scale^k (0.75, 0.5625, …) of the first jump's base, arts and neural alike — as the remake's other
-                // enemy chains (hidden 械 above, 黑巫师, 雪怪). Off = every jump at chain.atk_scale (the remake's).
-                let decay = crate::realfix::on(crate::realfix::CHAINDECAY);
-                let mut m = chain_scale;
-                while i < jumps && i < 8.0 {
-                    let n = match nearest_ally(bt, e, from, range, &seen) { Some(n) => n, None => break };
-                    seen.push(bt.units[n].id);
-                    let atk = bt.units[e].s().atk;
-                    hurt(bt, e, n, atk * m * charge, "arts");
-                    if crate::realfix::trace_on() { crate::realfix::trace(bt, json!({ "k": "jump", "fix": decay, "i": i, "stacks": stacks, "m": m, "arts": atk * m * charge, "neural": atk * ratio * m })); }
-                    let atk = bt.units[e].s().atk;
-                    elem(bt, e, n, "neural", atk * ratio * m);
-                    if decay { m *= chain_scale; }
-                    from = n;
-                    i += 1.0;
-                }
+                chain(bt, e, t, stacks);
                 false
             }),
             ..Default::default()

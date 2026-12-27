@@ -4,7 +4,7 @@
 //! where an empty mask selects the old behavior.
 
 /// short names, in bit order
-const NAMES: &[&str] = &["storm", "chaindecay", "chargereset", "beast", "shellzone", "summonexcl", "childexcl", "poolextra", "bossclock", "orchestra", "bossstep", "hitround", "buffround", "speedfloor", "zerostats", "fixedstep", "stalkertaunt", "encounters", "statusimmune", "skillclock", "bossack", "fpdamage", "fpinterval", "fpmove", "childslot", "nsbomb", "mhslim", "mirrortarget", "mhslimclip", "arcaneres", "arcanehp", "solomove", "snowtarget", "mitmpiece", "ubba", "mmstck", "robrtapiece", "skillintro", "strikeclip", "tombstone", "miraroll", "dronelock", "blockclip", "castclip", "skilllead", "epmedic", "pool128", "spore", "styler", "relief"];
+const NAMES: &[&str] = &["storm", "chaindecay", "chargereset", "beast", "shellzone", "summonexcl", "childexcl", "poolextra", "bossclock", "orchestra", "bossstep", "hitround", "buffround", "speedfloor", "zerostats", "fixedstep", "stalkertaunt", "encounters", "statusimmune", "skillclock", "bossack", "fpdamage", "fpinterval", "fpmove", "childslot", "nsbomb", "mhslim", "mirrortarget", "mhslimclip", "arcaneres", "arcanehp", "solomove", "snowtarget", "mitmpiece", "ubba", "mmstck", "robrtapiece", "skillintro", "strikeclip", "tombstone", "miraroll", "dronelock", "blockclip", "castclip", "skilllead", "epmedic", "pool128", "spore", "styler", "relief", "wflsame", "shieldchain"];
 
 /// `storm`: hidden 假想敌：鳍's 雷暴天气 ("周期性雷击站位密集的我方单位", Weather.interval 30) strikes the densest 3×3 of our
 /// units (Weather.atk_scale arts + Weather.ep_damage_ratio neural on each), not only a tile two units share — sim/content/regbosses.rs
@@ -137,6 +137,17 @@ pub const STYLER: u64 = 1 << 48;
 /// their own skill, module and items, get these two bonds' bonuses and can be replaced in turn. The web gives them every bond's and
 /// strategy's bonus.
 pub const RELIEF: u64 = 1 << 49;
+/// `wflsame` (the real client, 2026-12-24; the web remake differs, it stacks both): two 华法琳 of the same form facing one operator
+/// hand it one copy of their trait (garrison_143: still 7 / 14 layers a battle); a normal and an elite one give two (two ids).
+/// Everything else granted, 阿米娅's extra layers above all, does stack per granter (devfix `garrison`, upstream #1089, whose
+/// recording shows 阿米娅 only) — sim/content/garrisons.rs; the predictions (lpfeat.rs, lpfeat.py) always follow it
+pub const WFLSAME: u64 = 1 << 50;
+/// `shieldchain` (the real client, 2026-12-27; the web remake differs): hidden 假想敌：鳍: a blow that a shield takes still brings its
+/// nerve damage and its jumps — sim/content/regbosses.rs kit_eel
+pub const SHIELDCHAIN: u64 = 1 << 51;
+/// the granting trait of 华法琳 (规程 garrison_122, 盟约 garrison_72)
+#[inline]
+pub fn grants_once(granter_gid: &str) -> bool { granter_gid.starts_with("garrison_122_") || granter_gid.starts_with("garrison_72_") }
 
 #[cfg(feature = "audit-switches")]
 fn mask() -> u64 {
@@ -215,9 +226,9 @@ mod tests {
     #[test]
     fn all_includes_training_fixes_with_individual_opt_out() {
         let all = parse("all");
-        assert_eq!(all, STORM | CHAINDECAY | CHARGERESET | BEAST | SHELLZONE | SUMMONEXCL | CHILDEXCL | POOLEXTRA | BOSSCLOCK | ORCHESTRA | BOSSSTEP | HITROUND | BUFFROUND | SPEEDFLOOR | ZEROSTATS | FIXEDSTEP | STALKERTAUNT | ENCOUNTERS | STATUSIMMUNE | SKILLCLOCK | BOSSACK | FPDAMAGE | FPINTERVAL | FPMOVE | CHILDSLOT | NSBOMB | MHSLIM | MIRRORTARGET | MHSLIMCLIP | ARCANERES | ARCANEHP | SOLOMOVE | SNOWTARGET | MITMPIECE | UBBA | MMSTCK | ROBRTAPIECE | SKILLINTRO | STRIKECLIP | TOMBSTONE | MIRAROLL | DRONELOCK | BLOCKCLIP | CASTCLIP | SKILLLEAD | EPMEDIC | POOL128 | SPORE | STYLER | RELIEF);
+        assert_eq!(all, STORM | CHAINDECAY | CHARGERESET | BEAST | SHELLZONE | SUMMONEXCL | CHILDEXCL | POOLEXTRA | BOSSCLOCK | ORCHESTRA | BOSSSTEP | HITROUND | BUFFROUND | SPEEDFLOOR | ZEROSTATS | FIXEDSTEP | STALKERTAUNT | ENCOUNTERS | STATUSIMMUNE | SKILLCLOCK | BOSSACK | FPDAMAGE | FPINTERVAL | FPMOVE | CHILDSLOT | NSBOMB | MHSLIM | MIRRORTARGET | MHSLIMCLIP | ARCANERES | ARCANEHP | SOLOMOVE | SNOWTARGET | MITMPIECE | UBBA | MMSTCK | ROBRTAPIECE | SKILLINTRO | STRIKECLIP | TOMBSTONE | MIRAROLL | DRONELOCK | BLOCKCLIP | CASTCLIP | SKILLLEAD | EPMEDIC | POOL128 | SPORE | STYLER | RELIEF | WFLSAME | SHIELDCHAIN);
         // every constant is its own name's bit
-        for (n, bit) in [("childslot", CHILDSLOT), ("nsbomb", NSBOMB), ("mhslim", MHSLIM), ("mirrortarget", MIRRORTARGET), ("mhslimclip", MHSLIMCLIP), ("arcaneres", ARCANERES), ("arcanehp", ARCANEHP), ("solomove", SOLOMOVE), ("snowtarget", SNOWTARGET), ("mitmpiece", MITMPIECE), ("ubba", UBBA), ("mmstck", MMSTCK), ("robrtapiece", ROBRTAPIECE), ("skillintro", SKILLINTRO), ("strikeclip", STRIKECLIP), ("tombstone", TOMBSTONE), ("miraroll", MIRAROLL), ("dronelock", DRONELOCK), ("blockclip", BLOCKCLIP), ("castclip", CASTCLIP), ("skilllead", SKILLLEAD), ("epmedic", EPMEDIC), ("pool128", POOL128), ("spore", SPORE), ("styler", STYLER), ("relief", RELIEF)] {
+        for (n, bit) in [("childslot", CHILDSLOT), ("nsbomb", NSBOMB), ("mhslim", MHSLIM), ("mirrortarget", MIRRORTARGET), ("mhslimclip", MHSLIMCLIP), ("arcaneres", ARCANERES), ("arcanehp", ARCANEHP), ("solomove", SOLOMOVE), ("snowtarget", SNOWTARGET), ("mitmpiece", MITMPIECE), ("ubba", UBBA), ("mmstck", MMSTCK), ("robrtapiece", ROBRTAPIECE), ("skillintro", SKILLINTRO), ("strikeclip", STRIKECLIP), ("tombstone", TOMBSTONE), ("miraroll", MIRAROLL), ("dronelock", DRONELOCK), ("blockclip", BLOCKCLIP), ("castclip", CASTCLIP), ("skilllead", SKILLLEAD), ("epmedic", EPMEDIC), ("pool128", POOL128), ("spore", SPORE), ("styler", STYLER), ("relief", RELIEF), ("wflsame", WFLSAME), ("shieldchain", SHIELDCHAIN)] {
             assert_eq!(parse(n), bit, "{n}");
         }
         assert_eq!(all.count_ones() as usize, NAMES.len());
@@ -232,6 +243,6 @@ mod tests {
         assert_eq!(parse("all,-solomove"), all & !SOLOMOVE);
         assert_eq!(parse("all,-arcanehp"), all & !ARCANEHP);
         assert_eq!(parse("all,-arcaneres"), all & !ARCANERES);
-        assert_eq!(parse("all,-orchestra,-bossclock,-bossstep,-hitround,-buffround,-speedfloor,-zerostats,-fixedstep,-stalkertaunt,-encounters,-statusimmune,-skillclock,-bossack,-fpdamage,-fpinterval,-fpmove,-childslot,-nsbomb,-mhslim,-mirrortarget,-mhslimclip,-arcaneres,-arcanehp,-solomove,-snowtarget,-mitmpiece,-ubba,-mmstck,-robrtapiece,-skillintro,-strikeclip,-tombstone,-miraroll,-dronelock,-blockclip,-castclip,-skilllead,-epmedic,-pool128,-spore,-styler,-relief"), (1 << 8) - 1);
+        assert_eq!(parse("all,-orchestra,-bossclock,-bossstep,-hitround,-buffround,-speedfloor,-zerostats,-fixedstep,-stalkertaunt,-encounters,-statusimmune,-skillclock,-bossack,-fpdamage,-fpinterval,-fpmove,-childslot,-nsbomb,-mhslim,-mirrortarget,-mhslimclip,-arcaneres,-arcanehp,-solomove,-snowtarget,-mitmpiece,-ubba,-mmstck,-robrtapiece,-skillintro,-strikeclip,-tombstone,-miraroll,-dronelock,-blockclip,-castclip,-skilllead,-epmedic,-pool128,-spore,-styler,-relief,-wflsame,-shieldchain"), (1 << 8) - 1);
     }
 }
