@@ -1665,6 +1665,7 @@ fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
     for &t in &targets.clone() {
         if deferred { continue; }
         let atk_scale = b.units[e].eprofile.atk_scale;
+        let apply_way = b.units[e].eprofile.attack_apply_way;
         let slug = matches!(b.units[e].def_id.as_str(), "enemy_1305_mhslim" | "enemy_1305_mhslim_2")
             && crate::realfix::on(crate::realfix::MHSLIM);
         // Isolate the old 0.75-tile shortcut. Launch an ordinary ranged
@@ -1685,7 +1686,7 @@ fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
                     let tgt = match tgt { Some(x) => x, None => return };
                     if !bt.units[tgt].alive || (!bt.units[e].alive && !ranged_shot) { return; }
                     let a = cached.filter(|_| !bt.units[e].alive).unwrap_or_else(|| bt.units[e].s().atk);
-                    bt.deal_damage(Some(e), tgt, DmgOpts { amount: a * atk_scale, typ: tt.clone(), is_attack: true, attack_id, is_projectile: true, ..Default::default() });
+                    bt.deal_damage(Some(e), tgt, DmgOpts { amount: a * atk_scale, typ: tt.clone(), is_attack: true, attack_id, is_projectile: true, apply_way: apply_way.map(String::from), ..Default::default() });
                 }) });
         } else {
             if !b.units[t].alive || (!b.units[e].alive && !ranged_shot) { continue; }
@@ -1706,7 +1707,7 @@ fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
                     b.emit("contactStrike", &mut log);
                 }
             }
-            b.deal_damage(Some(e), t, DmgOpts { amount: a * atk_scale, typ: typ.clone(), is_attack: true, attack_id, ..Default::default() });
+            b.deal_damage(Some(e), t, DmgOpts { amount: a * atk_scale, typ: typ.clone(), is_attack: true, attack_id, apply_way: apply_way.map(String::from), ..Default::default() });
         }
     }
     if b.has_hook("attack") { let mut c = Ctx { attacker: Some(e), targets: targets.clone(), ..Default::default() }; c.extra.insert("targetDeployments".into(), Value::Array(tdep)); b.emit("attack", &mut c); }

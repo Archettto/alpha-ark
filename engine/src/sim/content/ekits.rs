@@ -221,8 +221,11 @@ fn infection_arts() -> Ability {
 }
 /// helpers.js hurt(b, src, tgt, amount, type): an enemy ability's damage (no dodge, skill)
 pub fn hurt(b: &mut Battle, src: UId, t: UId, amount: f64, typ: &str) -> f64 {
+    hurt_via(b, src, t, amount, typ, None)
+}
+pub(super) fn hurt_via(b: &mut Battle, src: UId, t: UId, amount: f64, typ: &str, apply_way: Option<&str>) -> f64 {
     if !b.units[t].alive || !(amount > 0.0) { return 0.0; }
-    b.deal_damage(Some(src), t, crate::sim::attack::DmgOpts { amount, typ: typ.into(), can_dodge: Some(false), is_skill: true, tags: vec!["enemyAbility".into()], ..Default::default() })
+    b.deal_damage(Some(src), t, crate::sim::attack::DmgOpts { amount, typ: typ.into(), apply_way: apply_way.map(String::from), can_dodge: Some(false), is_skill: true, tags: vec!["enemyAbility".into()], ..Default::default() })
 }
 /// targeting.js auraSelectable / areaSelectable
 fn aura_selectable(b: &mut Battle, a: UId) -> bool {

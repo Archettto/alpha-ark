@@ -138,7 +138,7 @@ impl Battle {
         self.spawn_seq += 1; e.spawn_seq = self.spawn_seq;
         self.deploy_seq += 1; e.deploy_seq = self.deploy_seq;
         e.deployed_at = self.time; e.atk_cd = 0.0;
-        e.eprofile = EnemyProfile { no_attack: def.dmg_type == "none", max_targets: 1.0, atk_scale: 1.0, dmg_type: None, block_free: false };
+        e.eprofile = EnemyProfile { no_attack: def.dmg_type == "none", max_targets: 1.0, atk_scale: 1.0, ..Default::default() };
         e.route = super::ai::RouteState { legs: route.as_ref().map(|rt| super::ai::compile_route(rt, Some(self.rect))).unwrap_or_default(), ..Default::default() };
         // Only a declared route offset separates the entity and navigation
         // cursor. A scripted spawn at a world position already has a body.

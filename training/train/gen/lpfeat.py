@@ -131,7 +131,7 @@ def build(tab, ops, active):
                 f = at.get((o.r + a, o.c + b))
                 if f is not None and ok(f): targets.append(f)
             for t in targets:
-                key = (t.i, give, o.i if t is not o else None)
+                key = (t.i, give, o.i if t is not o and not gid.startswith(('garrison_122_', 'garrison_72_')) else None)   # two 华法琳 of one form: one copy (the real client, 2026-12-24)
                 if key in owned: continue
                 owned.add(key)
                 if g2['ab']: t.insts.append(Inst(give, g2, t, o))

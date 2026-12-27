@@ -4,7 +4,7 @@
 // over the seats, real.coop.dup / dupSeed) and the pool-copies input (SH_POOL_FEAT: Toks.p). The pure parts run anywhere; the match
 // test needs the data checkout, the simdata and models/econ-v0.3.0 (skipped without them; the env is tests/coop_capture.rs's).
 use stronghold_rs::coop::{dup_bands, pool_pick, SEATS};
-use stronghold_rs::env::{Cfg, Shared, PORTED_BANDS};
+use stronghold_rs::env::{Cfg, Shared, DRAFT_BANDS};
 
 #[test]
 fn the_pool_pick_is_a_deterministic_hash_with_the_asked_share() {
@@ -38,9 +38,9 @@ fn the_pool_pick_is_a_deterministic_hash_with_the_asked_share() {
 
 #[test]
 fn the_duplicate_rotations_put_every_band_in_every_seat_once() {
-    // without ECON_COOP_BANDS / ECON_COOP_NETS the base order is PORTED_BANDS
+    // without ECON_COOP_BANDS / ECON_COOP_NETS the base order is DRAFT_BANDS
     let rots: Vec<Vec<String>> = (0..SEATS).map(dup_bands).collect();
-    assert_eq!(rots[0], PORTED_BANDS.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(rots[0], DRAFT_BANDS.iter().map(|s| s.to_string()).collect::<Vec<_>>());
     for r in &rots { let mut u = r.clone(); u.sort(); u.dedup(); assert_eq!(u.len(), SEATS, "rotation {:?}: four distinct bands", r); }
     for seat in 0..SEATS {
         let mut col: Vec<&String> = rots.iter().map(|r| &r[seat]).collect(); col.sort(); col.dedup();

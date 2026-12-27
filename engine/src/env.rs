@@ -60,8 +60,13 @@ pub struct Cfg { pub greedy: bool, pub phi: f64, pub no_hunt: bool, pub hard_ban
 
 /// the strategies (bands) whose effects are ported (command, opening strategy, the band's own rules): 复奏, 阿米娅 (battle
 /// side: sim/content/misc.rs act1autochess_band2_buff), 华法琳 (effects.rs prep_finish_char_bond_add_layer + the shop-level
-/// command upgrades of sync_command), 小贾斯汀 (crate::command use_command; a policy candidate with ECON_CMD_CAND=1)
-pub const PORTED_BANDS: [&str; 4] = ["band_bonus", "band_amiya", "band_takecare", "band_fund"];
+/// command upgrades of sync_command), 小贾斯汀 (crate::command use_command; a policy candidate with ECON_CMD_CAND=1), 杰西卡
+/// (寻呼模块 at the preps of R4 / R7 / R10 / R13) and 变形者集群 (变形同构体 at R5 / R10 / R15), both crate::command band_prep_start.
+/// A seat can ask for any of them (ECON_BAND, ECON_COOP_BANDS); which ones a seat that asks for none may draw: crate::coop::draft_bands
+pub const PORTED_BANDS: [&str; 6] = ["band_bonus", "band_amiya", "band_takecare", "band_fund", "band_jesica", "band_damaztic"];
+/// the four strategies co-op seats draw from unless ECON_COOP_DRAFT names others (the ones with trained nets; before 2026-12-26
+/// they were all the ported ones, so a seed's draft stays the same)
+pub const DRAFT_BANDS: [&str; 4] = ["band_bonus", "band_amiya", "band_takecare", "band_fund"];
 /// env_full.mjs ECON_BAND default
 pub const DEFAULT_BAND: &str = "band_bonus";
 

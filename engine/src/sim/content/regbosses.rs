@@ -492,6 +492,13 @@ fn kit_eel(ab: &EnemyAb) -> Vec<Option<Ability>> {
     let dis = sk(ab, "Discharge");
     vec![
         Some(Ability {
+            // The real client: aceel_2 Attack, Combat and PowerAtk are ranged attacks even at
+            // contact. The regular boss's attacks and both Discharge abilities are melee ones.
+            spawn: spawn_fn(|bt, e, _a| {
+                if bt.units[e].def_id == "enemy_9037_aceel_2" && crate::realfix::on(crate::realfix::SHIELDCHAIN) {
+                    bt.units[e].eprofile.attack_apply_way = Some("RANGED");
+                }
+            }),
             tick: tick_fn(move |bt, e, _a, dt| {
                 if bt.units[e].blocked_by.is_some() {
                     if bt.units[e].has_buff("reg:shield") { bt.remove_buff_key(e, "reg:shield"); s1.borrow_mut().boost = true; }
@@ -544,7 +551,8 @@ fn kit_eel(ab: &EnemyAb) -> Vec<Option<Ability>> {
                     let n = match nearest_ally(bt, e, from, range, &seen) { Some(n) => n, None => break };
                     seen.push(bt.units[n].id);
                     let atk = bt.units[e].s().atk;
-                    hurt(bt, e, n, atk * m * charge, "arts");
+                    let route = bt.units[e].eprofile.attack_apply_way;
+                    super::ekits::hurt_via(bt, e, n, atk * m * charge, "arts", route);
                     if crate::realfix::trace_on() { crate::realfix::trace(bt, json!({ "k": "jump", "fix": decay, "i": i, "stacks": stacks, "m": m, "arts": atk * m * charge, "neural": atk * ratio * m })); }
                     let atk = bt.units[e].s().atk;
                     elem(bt, e, n, "neural", atk * ratio * m);

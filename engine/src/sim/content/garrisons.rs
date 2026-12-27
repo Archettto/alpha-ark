@@ -639,11 +639,10 @@ pub fn install(b: &mut Battle) {
         // of one form facing one operator give it two garrison_143, two 阿米娅 two garrison_235, two elite 荒芜拉普兰德 every
         // 【叙拉古】 two garrison_145_a. A self-grant (荒芜拉普兰德 to itself) keeps the plain key and adds nothing over a copy
         // it already owns. Off = 0.4.1: one copy per (unit, gid), a second granter's dropped.
-        let upstream = crate::devfix::on(crate::devfix::GARRISON);
-        let per_granter = if crate::calibration::full() {
-            crate::calibration::per_granter(&id2, upstream)
-        } else { upstream };
         let granter = all[i].gid.clone();
+        // … but two 华法琳 of one form hand over one copy (SH_REAL_FIXES=wflsame)
+        let upstream = crate::devfix::on(crate::devfix::GARRISON) && !(crate::realfix::on(crate::realfix::WFLSAME) && crate::realfix::grants_once(&granter));
+        let per_granter = if crate::calibration::full() { crate::calibration::per_granter(&id2, upstream) } else { upstream };
         for t in targets {
             let from = if per_granter && t != unit { Some(unit) } else { None };
             let key = match from { Some(f) => format!("{}@{}:{}", id2, b.units[f].id, granter), None => id2.clone() };

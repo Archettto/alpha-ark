@@ -164,7 +164,7 @@ fn spawn(b: &mut Battle, d: &crate::sim::defs::DeviceDef) -> Option<(UId, Cannon
     b.spawn_seq += 1; u.spawn_seq = b.spawn_seq;
     b.deploy_seq += 1; u.deploy_seq = b.deploy_seq;
     u.deployed_at = b.time;
-    u.eprofile = EnemyProfile { no_attack: true, max_targets: 0.0, atk_scale: 1.0, dmg_type: None, block_free: false };
+    u.eprofile = EnemyProfile { no_attack: true, atk_scale: 1.0, ..Default::default() };
     u.lpr = 0.0;
     u.mem.insert("noLeak".into(), json!(true));
     u.mem.insert("fixedDeviceTile".into(), json!([d.row, d.col]));

@@ -1,0 +1,63 @@
+//! 华法琳's trait on the operator in front (`wflsame`, the real client, 2026-12-24; the web remake stacks both): two of one form hand over one copy,
+//! a normal and an elite one two; 阿米娅's grants stack per granter. The layers and the per-battle cap follow the copies.
+use serde_json::{json, Value};
+use std::{path::Path, rc::Rc, sync::Once};
+use stronghold_rs::sim::{content::garrisons, defs::SimData, Battle};
+
+fn op(id: &str, uid: i64, row: i32, col: i32, dir: &str) -> Value {
+    // the trained loadouts: 华法琳 skill 0, the others 1; elites carry their module
+    let (skill, equip) = match id { "4_26_a" => (0, None), "4_26_b" => (0, Some("uniequip_002_bldsk")), "5_26_b" => (1, Some("uniequip_002_amiya3")), _ => (1, None) };
+    let mut x = json!({"kind":"chess","chessId":format!("chess_char_{id}"),"uid":uid,
+        "row":row,"col":col,"abs":true,"dir":dir,"skillIndex":skill,"items":[]});
+    if let Some(e) = equip { x["moduleId"] = e.into(); }
+    x
+}
+/// the copies of garrison `gid`_* on the operator at (9,4): (id, cap), with `granters` left, right and above, all facing it
+fn copies(granters: &[&str], gid: &str) -> Vec<(String, f64)> {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        if std::env::var_os("SH_REAL_FIXES").is_none() { std::env::set_var("SH_REAL_FIXES", "all"); }
+        std::env::set_var("SH_DEV_FIXES", "all");
+    });
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/simdata_v3_1_1_diy_p1.json");
+    let d = Rc::new(SimData::load(file.to_str().unwrap()));
+    let mut units = vec![op("1_04_a", 1, 9, 4, "RIGHT")];
+    for (i, (id, (r, c, dir))) in granters.iter().zip([(9, 3, "RIGHT"), (9, 5, "LEFT"), (10, 4, "DOWN")]).enumerate() {
+        units.push(op(id, 2 + i as i64, r, c, dir));
+    }
+    let mut b = Battle::new(d, &json!({"kind":"normal","stageId":"act3autochess_m02","round":7,
+        "players":[{"playerId":"p","side":"L","seat":0,"units":units,"bonds":{},"coords":"field"}],
+        "spawns":[{"time":120,"enemyKey":"enemy_1000_gopro_2","route":{"motion":"WALK","start":[9,0],"end":[9,9]}}]}), 1, "test");
+    b.start();
+    assert_eq!(b.error_count, 0);
+    let x = b.ally_units.iter().copied().find(|&u| b.units[u].uid == Some(1)).unwrap();
+    let v: Vec<_> = garrisons::view(&b).into_iter().filter(|g| g.unit == x && g.gid.starts_with(gid)).collect();
+    let mut keys: Vec<_> = v.iter().map(|g| g.cap_key.clone()).collect();
+    keys.sort(); keys.dedup();
+    assert_eq!(keys.len(), v.len(), "every copy counts under a cap of its own");
+    let mut out: Vec<_> = v.into_iter().map(|g| (g.gid, g.cap)).collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+fn w(form: &str) -> (String, f64) { (format!("garrison_143_{form}"), if form == "a" { 7.0 } else { 14.0 }) }
+
+#[test]
+fn two_warfarins_of_one_form_hand_over_one_copy() {
+    assert_eq!(copies(&[], "garrison_143"), vec![]);
+    assert_eq!(copies(&["4_26_a"], "garrison_143"), vec![w("a")]);
+    assert_eq!(copies(&["4_26_a", "4_26_a"], "garrison_143"), vec![w("a")]);
+    assert_eq!(copies(&["4_26_b", "4_26_b"], "garrison_143"), vec![w("b")]);
+}
+
+#[test]
+fn a_normal_and_an_elite_warfarin_hand_over_two() {
+    assert_eq!(copies(&["4_26_a", "4_26_b"], "garrison_143"), vec![w("a"), w("b")]);
+    assert_eq!(copies(&["4_26_a", "4_26_b", "4_26_a"], "garrison_143"), vec![w("a"), w("b")]);
+}
+
+#[test]
+fn amiyas_stack_per_granter() {
+    assert_eq!(copies(&["5_26_a"], "garrison_235").len(), 1);
+    assert_eq!(copies(&["5_26_a", "5_26_a"], "garrison_235").len(), 2);
+    assert_eq!(copies(&["5_26_b", "5_26_b"], "garrison_235").len(), 2);
+}

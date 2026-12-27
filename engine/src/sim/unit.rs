@@ -289,7 +289,11 @@ pub struct Unit {
 #[derive(Clone, Copy, Default, Debug)]
 pub struct UStats { pub dmg: f64, pub kills: f64, pub heal: f64, pub taken: f64, pub attacks: f64 }
 #[derive(Clone, Debug, Default)]
-pub struct EnemyProfile { pub no_attack: bool, pub max_targets: f64, pub atk_scale: f64, pub dmg_type: Option<String>, pub block_free: bool }
+pub struct EnemyProfile {
+    pub no_attack: bool, pub max_targets: f64, pub atk_scale: f64, pub dmg_type: Option<String>, pub block_free: bool,
+    /// Damage route of a basic attack, independent of target selection and projectile flight.
+    pub attack_apply_way: Option<&'static str>,
+}
 
 impl Unit {
     pub fn new(id: u32, side: Side, kind: Kind, def: Def, def_id: String, name: String, x: f64, y: f64, base: Base) -> Unit {

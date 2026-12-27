@@ -48,6 +48,24 @@ impl<'d> Game<'d> {
         let rec = match self.command_skill() { Some(s) => Some(s), None => self.band_id.as_ref().and_then(|b| self.d.rec("bands", b)) };
         rec.map(|r| buffs(r).iter().filter(|b| st(b, "key") == Some(key)).map(params_of).collect()).unwrap_or_default()
     }
+    /// bands/meta.js K.preparation_start_gain_chess_from_round (杰西卡 集结指示: a 寻呼模块 at R4 / R7 / R10 / R13; 变形者集群
+    /// 变形同构: a 变形同构体 at R5 / R10 / R15), onPrepStart: after the round's 机变 choice. Each row of the current round grants its
+    /// piece `count` times (1 … the count cap) with requirePool false: a 变形同构体 comes even when the shared stock is used up (a
+    /// fixed gift, Data::is_unlimited_gift_item), a 寻呼模块 only while a copy is left; both count in the stock. No draw. `type`
+    /// (equip / trap / char) picks the table, else the item table first.
+    pub(crate) fn band_prep_start(&mut self) {
+        for p in self.band_meta_params("preparation_start_gain_chess_from_round") {
+            if crate::effects::bnum(p.get("round"), -1.0).trunc() != self.round as f64 { continue; }
+            let id = match p.get("chess").filter(|v| !v.is_null()).or_else(|| p.get("chess_id")).and_then(|x| x.as_str()).filter(|s| !s.is_empty()) { Some(s) => s, None => continue };
+            let ty = p.get("type").and_then(|x| x.as_str());
+            let item = if ty == Some("char") { None } else { self.d.iid(id) };
+            let chess = if item.is_some() || matches!(ty, Some("equip") | Some("trap")) { None } else { self.d.cid(id) };
+            let n = crate::effects::bnum(p.get("count"), 1.0).trunc().clamp(1.0, 240.0) as i64;
+            for _ in 0..n {
+                if let Some(i) = item { self.grant_item(i, false, "band"); } else if let Some(c) = chess { self.grant_chess(c, false, false, "band"); }
+            }
+        }
+    }
     /// bands/meta.js K.prep_finish_char_bond_add_layer (华法琳 重点监护, onPrepEnd; `layer` of the live row: 1 / 2 / 3): the
     /// board operators (ctx.board(): boardOrder) grouped by tier, the tiers ascending; per tier ctx.rng.pick (m.rngMeta) of
     /// that tier's operators; each of the picked one's bonds (metaBonds → ctx.pieceBonds) +layer, reason 'band',

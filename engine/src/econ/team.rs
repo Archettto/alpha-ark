@@ -8,8 +8,9 @@
 //!          (tabs.vocab.chess_idx, as the net's chess ids), up to three equipped items (item vocab ids, 0 none), on the board
 //!          (1 / 0); unused rows all 0 (chess 0 = no unit)
 //!   floats TM_F: per bond of cands::BONDS its layers (min(3, layers / 100), as the bond token) and active (1 / 0) → 52, then
-//!          LP / 40, alive, shop level / 6, deploy count / 10 (56–59), then the band one-hot over TM_BANDS (60–63; the slots
-//!          past the ported bands stay 0). An eliminated teammate: alive 0, no units.
+//!          LP / 40, alive, shop level / 6, deploy count / 10 (52–55), then the band one-hot over TM_BANDS (56–63; the slots
+//!          past the ported bands stay 0, and the two of 杰西卡 / 变形者集群 without SH_TEAM_BANDS=1). An eliminated teammate:
+//!          alive 0, no units.
 //! The net (attn.rs / attn/model.py, the 'team' tensors): per teammate u = mean over its units of (E[chess] + Σ E[items] +
 //! onboard · tm_board), s = tm_lin(floats); the global token gets tm_proj(Σ (u + s)). The decision's Toks carry the team
 //! (Toks.tm) whenever crate::coop has set it for the acting seat (thread-local); solo games never set it.
@@ -24,8 +25,15 @@ pub const TM_UNITS: usize = 24;
 pub const TM_UI: usize = 5;
 pub const TM_F: usize = 64;
 /// the band one-hot's order (slots 0..TM_BAND_SLOTS; the ported bands first, the rest reserved)
-pub const TM_BANDS: [&str; 4] = ["band_bonus", "band_amiya", "band_takecare", "band_fund"];
+pub const TM_BANDS: [&str; 6] = ["band_bonus", "band_amiya", "band_takecare", "band_fund", "band_jesica", "band_damaztic"];
 pub const TM_BAND_SLOTS: usize = 8;
+/// the slots every net so far was trained with; the later ones never saw a 1, so their weights are still the random initial ones
+/// and would push such a net by as much as a trained slot does
+const TM_BANDS_BASE: usize = 4;
+/// SH_TEAM_BANDS=1: a teammate on 杰西卡 / 变形者集群 sets its own slot (for nets trained with it on); off (default): its band slots
+/// stay 0, as for every strategy that is not ported
+fn team_bands() -> usize { static M: std::sync::OnceLock<usize> = std::sync::OnceLock::new(); *M.get_or_init(|| if std::env::var("SH_TEAM_BANDS").ok().as_deref() == Some("1") { TM_BANDS.len() } else { TM_BANDS_BASE }) }
+fn band_slot(band: &str, shown: usize) -> Option<usize> { TM_BANDS[..shown].iter().position(|x| *x == band) }
 const F_LP: usize = 52;
 const F_BAND: usize = 56;
 
@@ -70,7 +78,7 @@ pub fn snap(g: &Game, tabs: &Tabs) -> SeatSnap {
     f[F_LP + 1] = if g.alive { 1.0 } else { 0.0 };
     f[F_LP + 2] = g.shop.level as f32 / 6.0;
     f[F_LP + 3] = if g.alive { g.deploy_count() as f32 / 10.0 } else { 0.0 };
-    if let Some(b) = g.band_id.as_deref().and_then(|b| TM_BANDS.iter().position(|x| *x == b)) { f[F_BAND + b] = 1.0; }
+    if let Some(b) = g.band_id.as_deref().and_then(|b| band_slot(b, team_bands())) { f[F_BAND + b] = 1.0; }
     let held = if super::tokens::pool_feat() { held_copies(g) } else { vec![] };
     SeatSnap { u, f, held }
 }
@@ -105,4 +113,19 @@ pub fn held_copies(g: &Game) -> Vec<i64> {
     let mut h = vec![0i64; d.chess.len()];
     for u in g.all_chess() { if let Some(p) = g.piece(u) { h[d.base_chess(p.id) as usize] += p.pool_copies; } }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_strategy_slots() {
+        assert_eq!(TM_BANDS, crate::env::PORTED_BANDS);
+        assert!(F_BAND + TM_BAND_SLOTS == TM_F && TM_BANDS.len() <= TM_BAND_SLOTS);
+        for (i, b) in TM_BANDS.iter().enumerate() {
+            assert_eq!(band_slot(b, TM_BANDS.len()), Some(i));
+            assert_eq!(band_slot(b, TM_BANDS_BASE), if i < 4 { Some(i) } else { None }, "{}: unknown to the nets so far", b);
+        }
+    }
 }

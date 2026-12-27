@@ -154,7 +154,7 @@ fn build<'a>(tab: &'a LpTab, ops: &mut [Op<'a>], active: &HashSet<String>) {
     let mut adds: Vec<(usize, Add)> = vec![];
     let mut owned: HashSet<(usize, &str, Option<usize>)> = HashSet::new();
     for (oi, o) in ops.iter().enumerate() {
-        for &(_, g) in &o.g {
+        for &(from, g) in &o.g {
             let give = match &g.gr { Some(x) => x.as_str(), None => continue };
             let (give, g2) = match tab.gar.get_key_value(give) { Some((k, v)) => (k.as_str(), v), None => continue };
             if !g2.ib { continue; }
@@ -169,7 +169,7 @@ fn build<'a>(tab: &'a LpTab, ops: &mut [Op<'a>], active: &HashSet<String>) {
                 if let Some(f) = ops.iter().rposition(|t| t.r == o.r + a && t.c == o.c + b) { if ok(&ops[f]) { targets.push(f); } }
             }
             for t in targets {
-                let key = (t, give, if t != oi { Some(oi) } else { None });
+                let key = (t, give, if t != oi && !crate::realfix::grants_once(from) { Some(oi) } else { None });   // two 华法琳 of one form: one copy
                 if !owned.insert(key) { continue; }
                 if g2.ab { adds.push((t, Add::I(Inst { gid: give, g: g2, cap: g2.cap }))); } else if let Some(e) = g2.ex { adds.push((t, Add::E(e))); }
             }

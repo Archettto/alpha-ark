@@ -25,7 +25,7 @@ use crate::econ::encode::{EncCache, St};
 use crate::econ::policy::Fwd;
 use crate::econ::score::ScoreOut;
 use crate::econ::team::{self, SeatSnap};
-use crate::env::{decide, enemies_now, no_autosell, Cfg, GameOut, Shared, Step, PORTED_BANDS};
+use crate::env::{decide, enemies_now, no_autosell, Cfg, GameOut, Shared, Step, DRAFT_BANDS, PORTED_BANDS};
 use crate::ev::{Ev, Hook};
 use crate::game::*;
 use crate::rng::{derive_seed, DoubleLcg, Rng};
@@ -172,10 +172,29 @@ struct SeatRun { ec: EncCache, fwd: Fwd, rs: DoubleLcg, steps: Vec<Step>, st: St
 fn cap_ticks(dt: f64) -> usize { (3700.0 / dt).ceil() as usize }
 
 /// ECON_COOP_BANDS=<band>,<band>,<band>,<band>: the strategy each seat (0–3) asks for at BAND_DRAFT (taken when still free
-/// on its turn); unset or a taken band: a free ported band drawn on the bots stream (bot.js botPickBand's stream)
+/// on its turn), any of PORTED_BANDS; unset or a taken band: a free one of draft_bands() drawn on the bots stream (bot.js
+/// botPickBand's stream)
 fn coop_bands() -> &'static Option<Vec<String>> {
     static C: std::sync::OnceLock<Option<Vec<String>>> = std::sync::OnceLock::new();
     C.get_or_init(|| std::env::var("ECON_COOP_BANDS").ok().filter(|s| !s.is_empty()).map(|s| s.split(',').map(|x| x.trim().to_string()).collect()))
+}
+
+/// ECON_COOP_DRAFT=<band>,<band>,… or `all` (every ported one): the strategies a seat may draw when ECON_COOP_BANDS names none for
+/// it (or a taken one); unset: DRAFT_BANDS, the four with trained nets. At least four, unless ECON_COOP_BANDS fills the seats.
+pub fn draft_bands() -> &'static Vec<String> {
+    static C: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    C.get_or_init(|| parse_draft(&std::env::var("ECON_COOP_DRAFT").unwrap_or_default()).unwrap_or_else(|e| panic!("ECON_COOP_DRAFT: {}", e)))
+}
+fn parse_draft(v: &str) -> Result<Vec<String>, String> {
+    let l: Vec<&str> = v.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+    if l.is_empty() { return Ok(DRAFT_BANDS.iter().map(|s| s.to_string()).collect()); }
+    if l == ["all"] { return Ok(PORTED_BANDS.iter().map(|s| s.to_string()).collect()); }
+    let mut out: Vec<String> = vec![];
+    for b in l {
+        if !PORTED_BANDS.contains(&b) { return Err(format!("{} is not a ported band ({})", b, PORTED_BANDS.join(", "))); }
+        if !out.iter().any(|x| x == b) { out.push(b.to_string()); }
+    }
+    Ok(out)
 }
 
 /// ECON_COOP_NETS=<band>=<net>,…: one attention net per strategy (export prefixes); a seat whose band is not listed plays the main net
@@ -305,7 +324,8 @@ pub fn pool_pick(seed: u32, seat: usize, rot: Option<usize>, n: usize, p: f64) -
 /// rotation, dupSeed = the deal's seed
 pub fn dup_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("ECON_COOP_DUP").map(|v| v == "1").unwrap_or(false)) }
 /// the base band order of the duplicate rotation: ECON_COOP_BANDS when it names four distinct ported bands, else the bands of
-/// ECON_COOP_NETS in their order when they are four, else PORTED_BANDS
+/// ECON_COOP_NETS in their order when they are four, else draft_bands() when it is four (a longer ECON_COOP_DRAFT cannot be
+/// rotated over four seats: refused)
 pub fn dup_base() -> Vec<String> {
     let four = |v: Vec<String>| -> Option<Vec<String>> {
         let mut u = v.clone(); u.sort(); u.dedup();
@@ -313,7 +333,8 @@ pub fn dup_base() -> Vec<String> {
     };
     coop_bands().clone().and_then(four)
         .or_else(|| four(coop_net_bands()))
-        .unwrap_or_else(|| PORTED_BANDS.iter().map(|s| s.to_string()).collect())
+        .or_else(|| four(draft_bands().clone()))
+        .unwrap_or_else(|| panic!("ECON_COOP_DUP rotates four strategies over the seats: name them with ECON_COOP_BANDS (ECON_COOP_DRAFT has {})", draft_bands().len()))
 }
 /// seat i's band in rotation `rot` of a duplicate deal: base[(i + rot) mod 4]
 pub fn dup_bands(rot: usize) -> Vec<String> { let b = dup_base(); (0..SEATS).map(|i| b[(i + rot) % SEATS].clone()).collect() }
@@ -334,10 +355,11 @@ impl Drop for Acting { fn drop(&mut self) { Acting::clear(); } }
 
 /// match/phases.js enterBandDraft + pickBand / skipBand: the order shuffled on the draft stream (co-op), each seat one skip
 /// (refused to the last one left to pick; the skipper goes to the end), no two seats on one band. The seats choose among
-/// the ported strategies (crate::env::PORTED_BANDS) of the mode.
+/// the ported strategies of the mode: the one asked for (any of crate::env::PORTED_BANDS), else one drawn from draft_bands().
 fn band_draft(c: &mut Coop, dup: Option<&[String]>) -> Vec<Value> {
     let d = c.seats[0].d;
-    let offered: Vec<String> = d.band_ids().into_iter().filter(|b| PORTED_BANDS.contains(&b.as_str())).collect();
+    let ported: Vec<String> = d.band_ids().into_iter().filter(|b| PORTED_BANDS.contains(&b.as_str())).collect();
+    let offered: Vec<String> = ported.iter().filter(|b| draft_bands().contains(b)).cloned().collect();
     let mut order: Vec<usize> = c.alive();
     c.take(0).rng_draft.shuffle(&mut order);
     let mut skips = vec![d.config.get("bandDraft").and_then(|b| b.get("skipsPerPlayer")).and_then(|x| x.as_i64()).unwrap_or(1); SEATS];
@@ -347,13 +369,13 @@ fn band_draft(c: &mut Coop, dup: Option<&[String]>) -> Vec<Value> {
     while k < order.len() {
         let i = order[k];
         let free: Vec<String> = offered.iter().filter(|b| !taken.contains(b)).cloned().collect();
-        if free.is_empty() { panic!("联合模拟: {} seats but only {} ported strategies ({})", order.len(), offered.len(), offered.join(", ")); }
         let want = match dup { Some(v) => v.get(i).cloned(), None => coop_bands().as_ref().and_then(|v| v.get(i).cloned()) };
         // a seat whose asked band a later seat holds first would skip to wait — no chooser does that yet; the mechanism:
         let skip = false;
         if skip && skips[i] > 0 && k + 1 < order.len() { skips[i] -= 1; let s = order.remove(k); order.push(s); log.push(json!([i, "skip"])); continue; }
-        let pick = match want.filter(|b| free.contains(b)) {
+        let pick = match want.filter(|b| ported.contains(b) && !taken.contains(b)) {
             Some(b) => b,
+            None if free.is_empty() => panic!("联合模拟: {} seats but only {} strategies to draw ({}; ECON_COOP_DRAFT)", order.len(), offered.len(), offered.join(", ")),
             None => { let g = c.take(i); let j = g.rng_bots.pick_idx(free.len()).unwrap_or(0); free[j].clone() }
         };
         // ECON_COOP_BAND_DUP=1: two seats may take one band (data bandDraft.duplicatesAllowed; the remake's code refuses it)
@@ -1292,4 +1314,45 @@ pub fn replay_seat<'d>(mut g: Game<'d>, mut combat_sh: SharedSt, mut post: Vec<G
     let unite = up.as_ref().map(|p| run_unite_s(&mut c, sim, p, &res, root));
     let surv = match (&up, &unite) { (Some(p), Some(u)) if !u.is_null() => Some(unite_survivors(p, u)), _ => None };
     Ok((seat_out(d, &res, up.as_ref(), surv.as_ref(), seat), row, pp))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_draft_list() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_draft("").unwrap(), v(&DRAFT_BANDS));
+        assert_eq!(parse_draft(" all ").unwrap(), v(&PORTED_BANDS));
+        assert_eq!(parse_draft("band_jesica, band_bonus,band_jesica,").unwrap(), v(&["band_jesica", "band_bonus"]));
+        assert!(parse_draft("band_bonus,band_yan").unwrap_err().contains("band_yan"));
+    }
+
+    /// a seat gets the ported strategy it asks for, drawn by default or not; the others draw from the four trained ones only
+    #[test]
+    fn the_draft() {
+        if std::env::var("ECON_VERSION").is_err() { std::env::set_var("ECON_VERSION", "act3autochess@V3_1_1"); }
+        let dir = crate::data::version_dir();
+        if !std::path::Path::new(&dir).exists() { eprintln!("skip: no data at {}", dir); return; }
+        let d: &'static Data = Box::leak(Box::new(Data::load(&dir, "mode_multi_abyss")));
+        let draft = |seed: u32, ask: Option<&[String]>| -> Vec<String> {
+            let mut c = Coop::new(d, seed);
+            for g in c.seats.iter_mut() { g.alive = true; }
+            band_draft(&mut c, ask);
+            c.seats.iter().map(|g| { assert_eq!(g.lp, d.start_lp(g.band_id.as_deref().unwrap()) as f64); g.band_id.clone().unwrap() }).collect()
+        };
+        let ask: Vec<String> = ["band_jesica", "", "band_damaztic", ""].iter().map(|s| s.to_string()).collect();
+        let mut seen: Vec<String> = vec![];
+        for seed in 1..60 {
+            let a = draft(seed, None);
+            let mut u = a.clone(); u.sort(); u.dedup();
+            assert!(u.len() == SEATS && a.iter().all(|b| DRAFT_BANDS.contains(&b.as_str())), "seed {}: {:?}", seed, a);
+            let b = draft(seed, Some(&ask));
+            assert_eq!((b[0].as_str(), b[2].as_str()), ("band_jesica", "band_damaztic"), "seed {}", seed);
+            for x in [&b[1], &b[3]] { assert!(DRAFT_BANDS.contains(&x.as_str())); if !seen.contains(x) { seen.push(x.clone()); } }
+            assert_ne!(b[1], b[3]);
+        }
+        assert_eq!(seen.len(), DRAFT_BANDS.len(), "the free seats draw all four");
+    }
 }
