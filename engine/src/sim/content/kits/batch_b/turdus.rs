@@ -38,7 +38,7 @@ fn heal_base(b: &mut Battle, unit: UId) -> f64 {
 pub fn turdus(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some(S2) { todo!("turdus skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some(S2 | "skchr_turdus_1")) { todo!("turdus skill {:?}", sid); }
     let t0 = talent_bb(&chess, 0);
     let t_scale = num(t0.get("attack@chain.atk_scale_2").filter(|x| !x.is_null()).or(t0.get("chain.atk_scale_2")), 1.0);
     let s1extra = num(rec_bb(skill_rec(&chess, S1).as_ref()).get("attack@chain.extra_value"), 0.0);

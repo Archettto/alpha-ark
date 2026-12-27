@@ -2,6 +2,7 @@
 //! built as `new Battle({ resourceNumbers: false, data, content: 'full', quiet, ...spec, seed, fieldId })`.
 pub mod detmath;
 pub mod defs;
+pub(crate) mod roster;
 pub mod unit;
 pub mod hooks;
 pub mod mem;
@@ -12,6 +13,8 @@ pub(crate) mod enemy_stats;
 pub mod lifecycle;
 pub mod ai;
 mod windup;
+mod steering;
+mod attack_clips;
 pub mod fear;
 pub mod content;
 pub mod professions;
@@ -45,16 +48,70 @@ pub const NORMAL_DT: f64 = 0.03333330154418945_f32 as f64;
 pub const LEADER_DT: f64 = (BOSS_TICK * FP_SCALE) as u64 as f64 / FP_SCALE;
 
 pub(crate) fn normal_tick() -> f64 {
-    if crate::realfix::on(crate::realfix::FIXEDSTEP) { NORMAL_DT } else { TICK }
+    if crate::realfix::on(crate::realfix::FIXEDSTEP)
+        && !crate::calibration::full() { NORMAL_DT } else { TICK }
+}
+
+// A frame-indexed duration and a time integral are distinct. For durations
+// store N * actual dt, so the existing countdown consumes exactly N steps.
+fn period_on_grid(seconds: f64, dt: f64) -> f64 {
+    if !(seconds > 0.) || (dt != NORMAL_DT && dt != TICK) { return seconds; }
+    (seconds * 30.).round().max(1.) * dt
+}
+
+fn nominal_delta(dt: f64, enabled: bool) -> f64 {
+    if enabled && dt == NORMAL_DT { TICK } else { dt }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    fn steps(mut interval: f64, dt: f64) -> usize {
+        for n in 1..=1000 {
+            interval = ai::attack_countdown(interval, dt);
+            if interval == 0.0 { return n; }
+        }
+        panic!("timer did not expire");
+    }
+
+    #[test]
+    fn nominal_seconds_can_take_an_extra_fixed_step() {
+        for (s, expected) in [(1., 30), (1.8, 54), (2.7, 81), (3., 90), (25., 750)] {
+            assert_eq!(steps(s, NORMAL_DT), expected + 1);
+            for dt in [TICK, NORMAL_DT] {
+                assert_eq!(steps(period_on_grid(s, dt), dt), expected);
+                assert_eq!(steps(s, nominal_delta(dt, true)), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_periods_snap_only_on_the_ordinary_grid() {
+        assert_eq!(steps(period_on_grid(27.4 / 30., NORMAL_DT), NORMAL_DT), 27);
+        assert_eq!(steps(period_on_grid(27.6 / 30., NORMAL_DT), NORMAL_DT), 28);
+        assert_eq!(period_on_grid(1.23, LEADER_DT), 1.23);
+        assert_eq!(period_on_grid(0., NORMAL_DT), 0.);
+        assert_eq!(period_on_grid(f64::INFINITY, NORMAL_DT), f64::INFINITY);
+        assert_eq!(nominal_delta(LEADER_DT, true), LEADER_DT);
+        assert_eq!(nominal_delta(NORMAL_DT, false), NORMAL_DT);
+    }
+
+    #[test]
+    fn natural_sp_and_integer_attack_credits_have_distinct_units() {
+        let total = |dt| (0..300).fold(0., |v, _| v + 1.5 * dt);
+        assert!(total(nominal_delta(NORMAL_DT, false)) < 15. - 1e-9);
+        assert!((total(nominal_delta(NORMAL_DT, true)) - 15_f64).abs() < 1e-9);
+    }
 }
 
 /// Training uses non-tutorial leader battles. Playback speed only affects the countdown.
 fn battle_tick(kind: &str, step_mode: bool) -> f64 {
+    if kind == "normal" { return normal_tick(); }
+    let fixed = crate::realfix::on(crate::realfix::FIXEDSTEP);
     if step_mode && matches!(kind, "boss" | "hidden") {
-        if crate::realfix::on(crate::realfix::FIXEDSTEP) { LEADER_DT } else { BOSS_TICK }
-    } else {
-        normal_tick()
-    }
+        if fixed { LEADER_DT } else { BOSS_TICK }
+    } else if fixed { NORMAL_DT } else { TICK }
 }
 
 pub const ROWS: i32 = 19;
@@ -69,6 +126,7 @@ pub const BOSS_ROW_OFFSET: i32 = -7;
 pub const MAX_BATTLE_TIME: f64 = 3600.0;
 pub const MAX_HOOK_DEPTH: usize = 32;
 pub const AUTO_OP_COOLDOWN: f64 = 3.0;
+
 pub const FORCED_EXIT: &str = "forcedExit";
 
 /// `fin(v, d)` of battle/util.js for an optional JSON number
@@ -87,7 +145,7 @@ pub const BOSS_RECT: Rect = Rect { r0: 0, r1: 5, c0: 0, c1: 20 };
 pub struct Player {
     pub player_id: String, pub seat: i64, pub side: char, pub col_offset: i32, pub row_offset: Option<i32>, pub coords: String,
     pub mirror: bool, pub dir: Dir, pub half: char, pub bonds: Value, pub band_id: Option<String>, pub player_effects: Value,
-    pub lp_for_boss: Value, pub dp: f64, pub units: Vec<UId>, pub input: Value, pub board_keys: Option<Vec<i32>>,
+    pub lp_for_boss: Value, pub dp: f64, pub dp_floor: f64, pub four_sui: bool, pub units: Vec<UId>, pub input: Value, pub board_keys: Option<Vec<i32>>,
 }
 /// this._perPlayer[playerId]
 #[derive(Default)]
@@ -133,6 +191,9 @@ pub struct Battle {
     pub reason: Option<String>,
     pub started: bool,
     pub start_deploying: bool,
+    pub(crate) opening_ticks: u64,
+    pub(crate) opening_sp_phase: i64,
+    pub(crate) last_manual_poll: Option<u64>,
     pub units: Vec<Unit>,
     pub enemies: Vec<UId>,
     pub ally_units: Vec<UId>,
@@ -144,10 +205,24 @@ pub struct Battle {
     pub sched: Vec<hooks::Sched>,
     pub evq_len: usize,
     pub occ: Vec<Option<UId>>,
+    /// Return markers reserve summon slots without becoming combat targets.
+    pub return_markers: Vec<(UId, i32, i32)>,
+    /// Ground blocks broken on the next tick by levitation (enemy, blocker, deployment).
+    pub(super) lift_releases: Vec<(UId, UId, u64)>,
+    // Ordinary contact probes only. Reuse allocations, invalidate on tick start.
+    pub(super) fresh_contacts: Vec<UId>,
+    pub(super) spent_slots: Vec<(UId, u64, f64)>,
+    pushes: Vec<displacement::PushMotion>,
+    pulls: Vec<displacement::Pull>,
+    static_pulls: Vec<displacement::StaticPull>,
+    contact_positions: Vec<Option<(f64, f64)>>,
     pub id_seq: u32,
     pub attack_seq: u64,
     pub deploy_seq: u64,
     pub spawn_seq: u64,
+    /// Frames spent dispatching actions, not advancing the wave clock.
+    pub wave_dispatch_ticks: u64,
+    /// Optional cumulative wait frames, in dispatch order. Excludes execution cost.
     pub buff_seq: u64,
     pub hook_seq: u64,
     pub sched_seq: u64,
@@ -233,9 +308,18 @@ impl Battle {
             data, seed, rng: Rng::new(seed), kind, mode_id: opts.get("modeId").and_then(|x| x.as_str()).map(|s| s.into()),
             round: opts.get("round").and_then(|x| x.as_i64()).unwrap_or(0), field_id: Some(field_id.to_string()), stage, stage_id,
             rect, grid, time_limit, flags, routes, enemy_overrides: opts.get("enemyOverrides").cloned().unwrap_or(Value::Object(Map::new())),
-            dt, time: 0.0, tick_count: 0, finished: false, reason: None, started: false, start_deploying: false,
+            dt, time: 0.0, tick_count: 0, finished: false, reason: None, started: false, start_deploying: false, opening_ticks: 0,
+            opening_sp_phase: 0, last_manual_poll: None,
             units: vec![], enemies: vec![], ally_units: vec![], hooks: Default::default(), emit_depth: 0, to_release: vec![], path_tiles: None, path_routes_used: Default::default(), sched: vec![],
-            evq_len: 0, occ: vec![None; (ROWS * COLS) as usize], id_seq: 0, attack_seq: 0, deploy_seq: 0, spawn_seq: 0, buff_seq: 0,
+            return_markers: Vec::new(),
+            lift_releases: Vec::new(),
+            fresh_contacts: Vec::new(),
+            spent_slots: Vec::new(),
+            pushes: Vec::new(),
+            pulls: Vec::new(),
+            static_pulls: Vec::new(),
+            contact_positions: Vec::new(),
+            evq_len: 0, occ: vec![None; (ROWS * COLS) as usize], id_seq: 0, attack_seq: 0, deploy_seq: 0, spawn_seq: 0, wave_dispatch_ticks: 0, buff_seq: 0,
             hook_seq: 0, sched_seq: 0, enemies_dirty: false, killed: 0.0, total: 0.0, leaked_count: 0.0, killed_in_total: 0.0, leaked_in_total: 0.0,
             error_count: 0, errors: vec![], err_keys: Default::default(), result: None, players: vec![], per_player: vec![], pending: vec![], content_mode: "full".into(),
             stepping: false, end_req: None, unspawned: vec![], attack_commit: None, def_route: None, mem: mem::Mem::new(), mem_bits: 0, ally_targets: vec![], lc_on: false, opts,
@@ -243,9 +327,17 @@ impl Battle {
         };
         for p in b.opts.get("players").and_then(|x| x.as_array()).cloned().unwrap_or_default() { if p.is_object() { b.add_player(&p); } }
         for s in b.opts.get("spawns").and_then(|x| x.as_array()).cloned().unwrap_or_default() { if s.is_object() { b.queue_spawn(&s, true); } }
-        b.pending.sort_by(|a, c| a.time.partial_cmp(&c.time).unwrap().then(a.seq.cmp(&c.seq)));
+        b.prepare_wave();
+        if b.kind == "normal" && crate::calibration::full() {
+            let queued = b.flags.raw.get("queuedLead").and_then(Value::as_f64);
+            let (ticks, extra) = lifecycle::opening_delay(queued);
+            b.opening_ticks = ticks;
+            b.time_limit += extra;
+            for spawn in &mut b.pending { spawn.time += extra; }
+        }
         content::install_content(&mut b);
         for i in 0..b.ally_units.len() { let u = b.ally_units[i]; if b.units[u].kit.is_none() { b.setup_unit(u); } }
+        roster::install(&mut b);
         b
     }
 
@@ -278,7 +370,7 @@ impl Battle {
             mirror, dir: if mirror { Dir::Left } else { Dir::Right }, half: if mirror || col_offset >= 8 { 'R' } else { 'L' },
             bonds: p.get("bonds").cloned().unwrap_or(Value::Object(Map::new())), band_id: p.get("bandId").and_then(|x| x.as_str()).map(|s| s.into()),
             player_effects: p.get("playerEffects").cloned().unwrap_or(Value::Array(vec![])), lp_for_boss: p.get("lpForBoss").cloned().unwrap_or(Value::Null),
-            dp: self.flags.dp_init, units: vec![], input: p.clone(), board_keys: None,
+            dp: self.flags.dp_init, dp_floor: 0.0, four_sui: false, units: vec![], input: p.clone(), board_keys: None,
         };
         // a 规程 noStack bond enters the battle without layers
         if let Some(o) = ps.bonds.as_object_mut() { for (id, bond) in o.iter_mut() { if crate::jsv::truthy(Some(bond)) && self.data.no_stack_bond(id) { if let Some(bo) = bond.as_object_mut() { bo.insert("layers".into(), 0.into()); } } } }

@@ -116,7 +116,11 @@ fn unblockable() -> Ability {
 fn times(arts_only: bool) -> Ability {
     Ability { spawn: spawn_fn(move |bt, e, _a| {
         let s = bt.units[e].mods.get("supplyHpMul").and_then(|x| x.as_f64()).unwrap_or(f64::NAN);
-        let mh = bt.units[e].base.max_hp / if s.is_finite() && s > 0.0 { s } else { 1.0 };
+        let mut mh = bt.units[e].base.max_hp / if s.is_finite() && s > 0.0 { s } else { 1.0 };
+        // The normal path retains the round's per-effect stat writes.
+        // Separate sensitivity controls for count-only HP. Never change
+        // enemy DEF, speed or other stats, including those of the parent.
+
         set_hits(bt, e, mh);
         hit_count(bt, e, true, arts_only);
     }), ..Default::default() }
@@ -141,6 +145,11 @@ fn ink_death_spawn(ab: &EnemyAb) -> Ability {
         let cnt = per_attack.map_or(count, |add| (count + add * a.getn("used")).max(1.0));
         let (x, y) = (bt.units[e].x, bt.units[e].y);
         let route = Rc::new(remaining_route(bt, e));
+        if bt.has_hook("inkSplit") {
+            let mut ev = Ctx { source: Some(e), amount: cnt, value: json!([key, x, y, a.getn("used")]), ..Default::default() };
+            bt.emit("inkSplit", &mut ev);
+        }
+        let death_frame = bt.tick_count;
         for _ in 0..(cnt as usize).min(20) {
             let delay = bt.rng.range(0.0, 0.7_f32 as f64);
             let (key, route) = (key.clone(), route.clone());
@@ -149,8 +158,25 @@ fn ink_death_spawn(ab: &EnemyAb) -> Ability {
                 let ny = y + b.rng.range(-0.5, 0.5);
                 let (r, c) = (crate::jsmath::round(ny) as i32, crate::jsmath::round(nx) as i32);
                 let pos = if b.grid.ground_passable(r, c, false) { (ny, nx) } else { (y, x) };
-                let opts = ChildOpts { pos: Some(pos), route: Some((*route).clone()), ..Default::default() };
-                spawn_children(b, e, &key, 1.0, opts);
+                // A split inherits the remaining path. Resolve the round
+                // modifiers for its own definition, even in standalone
+                // calibration runs without the global childexcl profile.
+                let mods = if crate::calibration::full() {
+                    let mut m = mods_without_bounty(&b.units[e].mods);
+                    child_own_mods(b, &key, &mut m);
+                    Some(m)
+                } else { None };
+                let opts = ChildOpts { pos: Some(pos), route: Some((*route).clone()), mods, ..Default::default() };
+                let children = spawn_children(b, e, &key, 1.0, opts);
+                if b.has_hook("inkChild") {
+                    for t in children {
+                        let child = &b.units[t];
+                        let mut ev = Ctx { source: Some(e), target: Some(t), amount: child.hp,
+                            value: json!([key, death_frame, delay, x, y, child.x, child.y,
+                                child.def.enemy().max_hp, child.mods.get("hpMul")]), ..Default::default() };
+                        b.emit("inkChild", &mut ev);
+                    }
+                }
             }), crate::sim::hooks::Owner::None, true);
         }
         false
@@ -171,12 +197,17 @@ fn refraction(res: f64, hp_pct: f64) -> Ability {
         } else { bt.remove_buff_key(e, "ab:refraction"); }
     }), ..Default::default() }
 }
+
 fn def_decay(ab: &EnemyAb) -> Ability {
     let max = ab.t(&["def_reduce.max_stack_cnt"]).unwrap_or(0.0); let def = ab.t(&["def_reduce.def"]).unwrap_or(0.0); let res = ab.t(&["def_reduce.magic_resistance"]).unwrap_or(0.0);
     Ability { taken: ab_fn(move |_c, bt, e, _a| {
         if !(max > 0.0) { return false; }
         let mut bs = BuffSpec::new("ab:defDecay"); bs.refresh = Some(Refresh::Stack); bs.stacks = Some(1.0); bs.max_stacks = Some(max); bs.persist = true;
-        bs.mods = Some(vec![("defFlat".into(), def / max), ("resFlat".into(), res / max)]);
+        // 弧光镜卫: the first hit stores a stack. Starting at two stacks,
+        // every stack contributes to the reduction on subsequent hits.
+        if bt.units[e].find_buff("ab:defDecay").is_some() {
+            bs.mods = Some(vec![("defFlat".into(), def / max), ("resFlat".into(), res / max)]);
+        }
         bt.add_buff(e, bs);
         false
     }), ..Default::default() }
@@ -245,9 +276,66 @@ fn death_rattle(ab: &EnemyAb) -> Ability {
 }
 /// deathBoom({ scale, type, r, noAir }): a blast on the allies within r it can select (silenceable)
 fn death_boom(scale: f64, typ: &'static str, r: f64) -> Ability { death_boom_st(scale, typ, r, None) }
+/// PRTS 冰原御法者 / 冰爆源石虫·α. Capture the origin and ATK once.
+/// The area is sampled at detonation, even if the owner has left the board.
+/// Neither splash is an additional normal attack by the dying unit.
+fn cold_burst(bt: &mut Battle, e: UId, scale: f64, seconds: f64, caster: bool) {
+    let (x, y, atk) = (bt.units[e].x, bt.units[e].y, bt.units[e].s().atk);
+    let delay = if crate::calibration::full() {
+        if caster { 1.2 } else { 1.0 }
+    } else { 0.0 };
+    let cast = move |b: &mut Battle| {
+        let bodies = false;
+        let reach = if bodies { 1.65 + crate::sim::ALLY_COLLIDER_RADIUS } else { 1.65 };
+        let mut victims = b.allies_in_radius(x, y, reach, None, false);
+        if caster {
+            let use_foe_body = bodies;
+            let search = if use_foe_body { 1.65 + crate::sim::ENEMY_COLLIDER_RADIUS } else { 1.65 };
+            let enemies = b.enemies_in_radius(x, y, search, false);
+            victims.extend(enemies.into_iter().filter(|&t| {
+                !use_foe_body || b.units[t].hit_area.is_none()
+                    || crate::sim::body::body_in_radius(&b.units[t], x, y, 1.65)
+            }));
+        }
+        victims.retain(|&u| u != e && !b.units[u].is_flying()
+            && !b.units[u].s().flags.has("liftoff"));
+        if b.has_hook("frostBurst") {
+            let mut event = Ctx { source: Some(e), targets: victims.clone(), amount: atk * scale,
+                value: json!([x, y, delay, 1.65, caster, seconds, bodies]), ..Default::default() };
+            b.emit("frostBurst", &mut event);
+        }
+        for u in victims {
+            if !b.units[u].alive || b.units[u].removed { continue; }
+            let src = caster.then_some(e);
+            b.deal_damage(src, u, crate::sim::attack::DmgOpts {
+                amount: atk * scale, typ: if caster { "arts" } else { "phys" }.into(),
+                is_splash: true, is_skill: true, sourceless: !caster, can_dodge: Some(false),
+                apply_way: Some("NONE".into()), tags: vec!["enemyAbility".into(), "coldBurst".into()],
+                ..Default::default()
+            });
+            if seconds > 0. && b.units[u].alive {
+                b.apply_status(u, "cold", crate::sim::status::StatusOpts {
+                    duration: Some(seconds), source: src, ..Default::default()
+                });
+            }
+        }
+    };
+    if delay > 0. {
+        bt.after(delay, Rc::new(move |b, _| cast(b)), crate::sim::hooks::Owner::None, true);
+    } else { cast(bt); }
+}
+
 /// deathBoom({ scale, type, r, status: { key, dur } })
 fn death_boom_st(scale: f64, typ: &'static str, r: f64, status: Option<(&'static str, f64)>) -> Ability {
     Ability { sil: true, death: ab_fn(move |c, bt, e, _a| {
+        if bt.kind == "normal" && crate::calibration::full() && typ == "phys" {
+            if let Some(("cold", dur)) = status {
+                if matches!(c.reason.as_deref(), Some("killed" | "falldown")) {
+                    cold_burst(bt, e, scale, dur, false);
+                }
+                return false;
+            }
+        }
         if c.reason.as_deref() != Some("killed") { return false; }
         let atk = bt.units[e].s().atk;
         let (x, y) = (bt.units[e].x, bt.units[e].y);
@@ -266,14 +354,18 @@ fn enemy_aura(r: f64, key: &'static str, mods: Mods) -> Ability {
         for o in bt.enemies_in_radius(x, y, r, false) { if o != e { aura_buff(bt, o, key, 0.5, mods.clone()); } }
     }), ..Default::default() }
 }
-/// reflection.js kitPhalanx: 折射 + DEF per nearby same unit
+/// PRTS DU9/DU10: both ranks provide the same stackable defense aura.
+fn phalanx_member(key: &str) -> bool {
+    matches!(key, "enemy_1169_duphlx" | "enemy_1169_duphlx_2")
+}
+
 fn phalanx(b: &Battle, e: UId, ab: &EnemyAb) -> Vec<Ability> {
     let def = ab.t(&["auraDefup.def"]).unwrap_or(0.0);
     let r = b.units[e].def.enemy().raw.get("stats").and_then(|s| s.get("rawRangeRadius")).and_then(|x| x.as_f64()).filter(|x| *x != 0.0).unwrap_or(1.5);
     vec![refraction(ab.t(&["refracting.magic_resistance", "Refracting.magic_resistance"]).unwrap_or(0.0), 0.0), Ability { iv: 0.5, tick: tick_fn(move |bt, e2, _a, _dt| {
         let (x, y) = (bt.units[e2].x, bt.units[e2].y);
-        let id = bt.units[e2].def_id.clone();
-        let n = bt.enemies_in_radius(x, y, r, false).into_iter().filter(|&o| o != e2 && bt.units[o].def_id == id).count();
+        let n = bt.enemies_in_radius(x, y, r, false).into_iter()
+            .filter(|&o| o != e2 && phalanx_member(&bt.units[o].def_id)).count();
         if n > 0 { aura_buff(bt, e2, "ab:phalanx", 0.5, vec![("defFlat".into(), def * n as f64)]); }
     }), ..Default::default() }]
 }
@@ -322,8 +414,64 @@ fn unbalanced(on_move: Rc<dyn Fn(&mut Battle, UId, &Rc<Ability>, f64)>) -> Abili
         if extra > 0.05 { on_move(bt, e, a, extra); }
     }), ..Default::default() }
 }
+// A burst's periodic damage has no attacker. The temporary effect still
+// belongs to the target. Treat it separately from an unbroken gauge and
+// from the permanent DEF loss caused by erosion.
+fn rebirth_elements(b: &mut Battle, e: UId, clear_burst: bool, clear_gauge: bool) {
+    if !clear_burst && !clear_gauge { return; }
+    let bursts: Vec<_> = b.units[e].buffs.iter().filter(|bf| {
+        let x = bf.borrow();
+        !x.persist && x.flags.is_some_and(|f| f.has("burstLock"))
+    }).cloned().collect();
+    if clear_burst {
+        // on_remove ends the cooldown and resets all element meters.
+        for bf in bursts { b.remove_buff(e, &bf); }
+    }
+    if clear_gauge && !b.units[e].s().flags.has("burstLock") {
+        b.units[e].elem = [0.; 6];
+    }
+}
+
+#[test]
+fn rebirth_distinguishes_burst_partial_damage_and_permanent_erosion() {
+    let data = Rc::new(crate::sim::defs::SimData::load(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json"
+    )));
+    let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
+        "players":[{"playerId":"probe","units":[]}]});
+    let mut b = Battle::new(data, &spec, 1, "probe");
+    b.start();
+    b.dt = 1. / 30.;
+    b.queue_spawn(&json!({"time":0,"enemyKey":"enemy_1000_gopro_2",
+        "route":{"motion":"WALK","start":[10,5],"end":[10,0]}}), true);
+    b.process_spawns();
+    let e = b.enemies[0];
+    b.add_buff(e, BuffSpec::new("erosionDown"));
+    b.units[e].elem[5] = 100.;
+    rebirth_elements(&mut b, e, true, false);
+    assert_eq!(b.units[e].elem[5], 100.);
+    rebirth_elements(&mut b, e, false, true);
+    assert_eq!(b.units[e].elem[5], 0.);
+    b.element_burst(None, e, "rampage", None);
+    assert!(b.units[e].has_buff("rampageBurst"));
+    let old_hp = b.units[e].hp;
+    rebirth_elements(&mut b, e, false, true);
+    assert!(b.units[e].elem[5] > 0.);
+    assert!(b.units[e].has_buff("rampageBurst"));
+    rebirth_elements(&mut b, e, true, false);
+    assert!(!b.units[e].has_buff("rampageBurst"));
+    assert_eq!(b.units[e].elem, [0.; 6]);
+    for _ in 0..31 { b.tick_buffs(b.dt); }
+    assert_eq!(b.units[e].hp, old_hp);
+    assert!(b.units[e].has_buff("erosionDown"));
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
+}
 /// archetypes.js rebirthCleanse(b, e): drop what operators / devices / statuses put on it (persist and enemy-given stay)
 pub fn rebirth_cleanse(b: &mut Battle, e: UId) {
+    if b.kind == "normal" {
+
+        rebirth_elements(b, e, crate::calibration::full(), false);
+    }
     let list: Vec<BuffRef> = b.units[e].buffs.clone();
     for x in list {
         let (persist, src, status, key) = { let x = x.borrow(); (x.persist, x.source, x.status.clone(), x.key.clone()) };
@@ -334,6 +482,75 @@ pub fn rebirth_cleanse(b: &mut Battle, e: UId) {
 }
 fn rebirth_cooldowns(b: &Battle, e: UId) {
     if let Some(ab) = super::enemies::ab_of_opt(b, e) { for s in ab.borrow().list.iter() { if s.cd.is_some() { s.set("left", s.icd.into()); } } }
+}
+fn install_husk(b: &mut Battle, e: UId, key: &'static str, stealthy: bool, unblock: bool) {
+    let mut flags = vec!["disarm"];
+    if stealthy { flags.push("stealth"); }
+    if unblock { flags.push("unblockable"); }
+    let mut bs = BuffSpec::new(key);
+    bs.visible = true;
+    bs.persist = true;
+    bs.flags = Some(Flags::of(&flags));
+    b.add_buff(e, bs);
+}
+
+// The old block ends on knockout. Its stealth suppression can only
+// affect sources that already exist, never the form about to appear.
+fn husk_transition(b: &mut Battle, e: UId, key: &'static str, stealthy: bool, unblock: bool, defer: bool) {
+    let mut protection = BuffSpec::new(&format!("{}:reborn", key));
+    protection.duration = Some(1.0);
+    protection.flags = Some(Flags::of(&[
+        "invulnerable", "untargetable", "unblockable", "noMove", "noDisplace",
+    ]));
+    if defer && stealthy {
+        protection.on_expire = Some(Rc::new(move |bt: &mut Battle, u, _, _| {
+            if bt.units[u].alive { install_husk(bt, u, key, true, unblock); }
+        }));
+    } else {
+        install_husk(b, e, key, stealthy, unblock);
+    }
+    b.add_buff(e, protection);
+    b.unblock(e);
+}
+
+#[test]
+fn stealth_in_new_form_does_not_inherit_previous_block_recovery() {
+    let data = Rc::new(crate::sim::defs::SimData::load(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json"
+    )));
+    let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
+        "players":[{"playerId":"probe","units":[{"uid":1,"kind":"chess",
+            "chessId":"chess_char_1_12_a","row":10,"col":4,"dir":"RIGHT"}]}]});
+    let mut b = Battle::new(data, &spec, 1, "probe");
+    b.start();
+    b.dt = 1. / 30.;
+    b.queue_spawn(&json!({"time":0,"enemyKey":"enemy_1000_gopro_2",
+        "route":{"motion":"WALK","start":[10,5],"end":[10,0]}}), true);
+    b.process_spawns();
+    let u = b.ally_units[0];
+    let e = b.enemies[0];
+    b.units[e].blocked_by = Some(u);
+    b.units[u].blocking.push(e);
+    husk_transition(&mut b, e, "test:ember", true, false, true);
+    assert!(b.units[e].blocked_by.is_none());
+    assert!(b.units[u].blocking.is_empty());
+    for _ in 0..30 {
+        assert!(!b.enemy_stealthed(e));
+        assert!(!b.can_target_enemy(Some(u), e, None));
+        b.tick_buffs(b.dt);
+    }
+    assert!(b.enemy_stealthed(e));
+    assert!(!b.can_target_enemy(Some(u), e, None));
+    b.units[e].blocked_by = Some(u);
+    b.units[u].blocking.push(e);
+    assert!(b.can_target_enemy(Some(u), e, None));
+    b.unblock(e);
+    for _ in 0..90 {
+        assert!(!b.enemy_stealthed(e));
+        b.tick_buffs(b.dt);
+    }
+    assert!(b.enemy_stealthed(e));
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
 }
 /// archetypes.js husk({ hits, delay, stealthy, unblock, key }): a knock-out ⇒ 1 s 重生 ⇒ an N-hit ember for `delay` s ⇒ revive
 fn husk(hits: f64, delay: f64, stealthy: bool, unblock: bool, key: &'static str) -> Ability { husk_with(hits, delay, stealthy, unblock, key, None) }
@@ -371,12 +588,10 @@ fn husk_with(hits: f64, delay: f64, stealthy: bool, unblock: bool, key: &'static
         // The Prop mode starts invisible. Releasing the old form's blocker
         // after attaching its successor would create a spurious stealthOff.
         let release_first = super::enemy_timing::enabled("ember")
-            && matches!(bt.units[e].def_id.as_str(), "enemy_1288_duskls" | "enemy_1288_duskls_2");
+            && matches!(bt.units[e].def_id.as_str(), "enemy_1288_duskls" | "enemy_1288_duskls_2" | "enemy_1292_duskld");
         if release_first { bt.unblock(e); }
-        let mut fl = vec!["disarm"]; if stealthy { fl.push("stealth"); } if unblock { fl.push("unblockable"); }
-        let mut bs = BuffSpec::new(key); bs.visible = true; bs.persist = true; bs.flags = Some(Flags::of(&fl)); bt.add_buff(e, bs);
-        let mut bs = BuffSpec::new(&format!("{}:reborn", key)); bs.duration = Some(1.0); bs.flags = Some(Flags::of(&["invulnerable", "untargetable", "unblockable", "noMove", "noDisplace"])); bt.add_buff(e, bs);
-        if !release_first { bt.unblock(e); }
+        let defer = !release_first && bt.kind == "normal" && crate::calibration::full();
+        husk_transition(bt, e, key, stealthy, unblock, defer);
         bt.units[e].route.pts = None;
         set_form(bt, e, "husk");
         let a1 = a.clone();
@@ -387,22 +602,45 @@ fn husk_with(hits: f64, delay: f64, stealthy: bool, unblock: bool, key: &'static
         true
     }), ..Default::default() }
 }
-/// regulation.js kitKrgrg: a death blast (arts, cold, freeze) + bleed while 失衡
+/// PRTS 冰爆源石虫 / 冰原卫法者. Anchor the blast on death, but resolve
+/// the targets after the delay. It survives the caster being removed.
+fn cold_blast(scale: f64, seconds: f64, caster: bool) -> Ability {
+    Ability { sil: true, death: ab_fn(move |c, bt, e, _a| {
+        if !matches!(c.reason.as_deref(), Some("killed" | "falldown")) { return false; }
+        let (x, y) = (bt.units[e].x, bt.units[e].y);
+        let amount = bt.units[e].s().atk * scale;
+        let delay = if caster { 1.2 } else { 1.0 };
+        bt.after(delay, Rc::new(move |b, _| {
+            let mut targets = b.allies_in_radius(x, y, 1.65, None, false);
+            if caster { targets.extend(b.enemies_in_radius(x, y, 1.65, false)); }
+            let source = caster.then_some(e);
+            for t in targets {
+                if t == e || !b.units[t].alive || b.units[t].removed || b.units[t].is_flying()
+                    || b.units[t].s().flags.has("liftoff") { continue; }
+                b.deal_damage(source, t, crate::sim::attack::DmgOpts {
+                    amount, typ: if caster { "arts" } else { "phys" }.into(),
+                    is_splash: true, is_skill: true, sourceless: !caster,
+                    apply_way: Some("NONE".into()), tags: vec!["enemyAbility".into()],
+                    ..Default::default()
+                });
+                // 御法者 applies friendly cold to enemies and hostile cold to allies.
+                if b.units[t].alive && seconds > 0.0 {
+                    b.apply_status(t, "cold", crate::sim::status::StatusOpts {
+                        duration: Some(seconds), source, ..Default::default()
+                    });
+                }
+            }
+        }), crate::sim::hooks::Owner::None, true);
+        false
+    }), ..Default::default() }
+}
+
+/// 冰原卫法者 / 冰原御法者: cold blast and bleed while unbalanced.
 fn krgrg(ab: &EnemyAb) -> Vec<Ability> {
     let tv = |k: &str, d: f64| super::kits::num(ab.t.get(k), d);
-    let (scale, cold, freeze, bleed, iv) = (tv("boom.atk_scale", 1.0), tv("boom.cold", 0.0), tv("boom.freeze", 0.0), tv("unbalanced_bleed.damage", 0.0), tv("unbalanced_bleed.interval", 0.066));
+    let (bleed, iv) = (tv("unbalanced_bleed.damage", 0.0), tv("unbalanced_bleed.interval", 0.066));
     vec![
-        Ability { sil: true, death: ab_fn(move |c, bt, e, _a| {
-            if c.reason.as_deref() != Some("killed") { return false; }
-            let (x, y) = (bt.units[e].x, bt.units[e].y);
-            for u in area_allies(bt, e, x, y, 1.25) {
-                if scale > 0.0 { let atk = bt.units[e].s().atk; hurt(bt, e, u, atk * scale, "arts"); }
-                if !bt.units[u].alive { continue; }
-                if cold > 0.0 { bt.apply_status(u, "cold", crate::sim::status::StatusOpts { duration: Some(cold), source: Some(e), ..Default::default() }); }
-                if freeze > 0.0 && bt.units[u].alive { bt.apply_status(u, "freeze", crate::sim::status::StatusOpts { duration: Some(freeze), source: Some(e), ..Default::default() }); }
-            }
-            false
-        }), ..Default::default() },
+        cold_blast(tv("boom.atk_scale", 1.0), tv("boom.cold", 5.0), true),
         Ability { tick: tick_fn(move |bt, e, a, dt| {
             if !(bleed > 0.0) || !(iv > 0.0) || !unbalanced_now(bt, e) { return; }
             let mut acc = a.getn("acc") + dt;
@@ -572,8 +810,27 @@ fn splash_attack(scale: f64, melee_scale: f64, unblocked: bool, tiles: i32, radi
 type OnEach = Option<Rc<dyn Fn(&mut Battle, UId, UId)>>;
 fn splash_attack_each(scale: f64, melee_scale: f64, unblocked: bool, tiles: i32, radius: f64, no_air: bool, dodge: bool, on_each: OnEach) -> Ability {
     let oe2 = on_each.clone();
+    // Optional order probe: apply the secondary effect just before damage.
+    // The ordinary primary callback is post-damage, after dodge resolution.
+    let early = |bt: &Battle| bt.kind == "normal" && crate::calibration::full();
     Ability {
-        dealt: ab_fn(move |c, bt, e, a| { if let (true, Some(f), Some(t)) = (a.getb("splash"), &oe2, c.target) { if bt.units[t].alive { f(bt, e, t); } } false }),
+        // This archetype switches its normal attack from a ranged splash
+        // to a direct hit on block. Always-splash attacks stay on one clock.
+        spawn: spawn_fn(move |bt, e, _| {
+
+            // Separate flight probe for the entire splash-attack family.
+            // Do not make always-ranged attackers use stance clocks.
+            if bt.kind == "normal" && crate::calibration::full() {
+                // Presence marks the family. Its value distinguishes attacks
+                // that switch to direct melee when blocked.
+                bt.units[e].mem.insert("splashArc".into(), unblocked.into());
+            }
+            if unblocked && bt.kind == "normal"
+                && (crate::calibration::full() || bt.has_hook("stanceChange")) {
+                bt.units[e].mem.insert("dualSplash".into(), true.into());
+            }
+        }),
+        dealt: ab_fn(move |c, bt, e, a| { if let (true, Some(f), Some(t)) = (a.getb("splash"), &oe2, c.target) { if bt.units[t].alive && !early(bt) { f(bt, e, t); } } false }),
         before: ab_fn(move |_c, bt, e, a| { let sp = !unblocked || bt.units[e].blocked_by.is_none(); a.set("splash", sp.into()); bt.units[e].eprofile.atk_scale = if sp { scale } else { melee_scale }; false }),
         hit_out: ab_fn(move |c, bt, e, a| {
             let t = match c.target { Some(t) => t, None => return false };
@@ -581,21 +838,75 @@ fn splash_attack_each(scale: f64, melee_scale: f64, unblocked: bool, tiles: i32,
             if !a.getb("splash") || !d.borrow().is_attack { return false; }
             let typ = d.borrow().typ.clone();
             let area = if tiles > 0 { let (r, cc) = (bt.units[t].tile_r, bt.units[t].tile_c); area_allies_in_tiles(bt, e, r, cc, false, tiles) } else { let (x, y) = (bt.units[t].x, bt.units[t].y); area_allies(bt, e, x, y, radius) };
+            if bt.has_hook("splashArea") {
+                let mut log = Ctx { source: Some(e), target: Some(t), amount: scale,
+                    targets: area.iter().copied().filter(|&u| u != t && !(no_air && bt.units[u].is_flying())).collect(),
+                    value: json!([bt.units[t].tile_r, bt.units[t].tile_c, tiles, radius]), ..Default::default() };
+                bt.emit("splashArea", &mut log);
+            }
+            let pre = on_each.is_some() && early(bt);
+            if pre { if let Some(f) = &on_each { f(bt, e, t); } }
             for u in area {
                 if u == t || (no_air && bt.units[u].is_flying()) { continue; }
+                if pre { if let Some(f) = &on_each { f(bt, e, u); } }
                 let atk = bt.units[e].s().atk;
-                if bt.units[u].alive && atk * scale > 0.0 { bt.deal_damage(Some(e), u, crate::sim::attack::DmgOpts { amount: atk * scale, typ: typ.clone(), can_dodge: Some(dodge), is_skill: true, tags: vec!["enemyAbility".into(), "splash".into()], ..Default::default() }); }
-                if let Some(f) = &on_each { if bt.units[u].alive { f(bt, e, u); } }
+                if bt.units[u].alive && atk * scale > 0.0 { bt.deal_damage(Some(e), u, crate::sim::attack::DmgOpts { amount: atk * scale, typ: typ.clone(), can_dodge: Some(dodge || (bt.kind == "normal" && crate::calibration::full())), is_skill: true, tags: vec!["enemyAbility".into(), "splash".into()], ..Default::default() }); }
+                if let Some(f) = &on_each { if !pre && bt.units[u].alive { f(bt, e, u); } }
             }
             false
         }), ..Default::default() }
 }
 /// archetypes.js lowHpBuff(ratio, mods, key): below `ratio` HP once, a persistent buff
 fn low_hp_buff(ratio: f64, mods: Mods, key: &'static str) -> Ability {
-    Ability { taken: ab_fn(move |_c, bt, e, a| {
-        if a.getb("on") || !(bt.units[e].hp_ratio() < ratio) { return false; }
+    hp_threshold(ratio, mods, key, false)
+}
+
+fn reached(hp: f64, ratio: f64, inclusive: bool) -> bool {
+    hp < ratio || (inclusive && hp == ratio)
+}
+
+#[test]
+fn hp_threshold_boundaries() {
+    assert!(!reached(0.5, 0.5, false));
+    assert!(reached(0.5, 0.5, true));
+    assert!(!reached(0.500000001, 0.5, true));
+    assert!(reached(0.499999999, 0.5, false));
+}
+
+fn hp_threshold(ratio: f64, mods: Mods, key: &'static str, at_most: bool) -> Ability {
+    let buffs_attack = mods.iter().any(|(k, v)| k == "atkPct" && *v > 0.);
+    Ability { taken: ab_fn(move |c, bt, e, a| {
+        if a.getb("on") { return false; }
+        let inclusive = at_most;
+        let fraction = bt.units[e].hp_ratio();
+        if !reached(fraction, ratio, inclusive) { return false; }
+        let trace = bt.has_hook("thresholdCross");
+        let before = if trace { bt.units[e].s().atk } else { 0.0 };
         a.set("on", true.into());
         let mut bs = BuffSpec::new(key); bs.mods = Some(mods.clone()); bs.persist = true; bs.visible = true; bt.add_buff(e, bs);
+        // Probe an animation restart on the first low-HP attack buff.
+        // A launched projectile and a post-hit cooldown belong to the
+        // completed attack. Never rewind them or change the threshold.
+        if buffs_attack && bt.kind == "normal" && crate::calibration::full()
+            && bt.units[e].swing && bt.units[e].hp > 0. {
+            let actor = &mut bt.units[e];
+            actor.swing = false;
+            actor.swing_targets = None;
+            actor.swing_deployment = None;
+            actor.atk_cd = 0.;
+            actor.mem.remove("swingPeriod");
+            actor.mem.remove("contactSample");
+            if bt.has_hook("thresholdCancel") {
+                let mut ev = Ctx { source: c.source, target: Some(e), amount: fraction, ..Default::default() };
+                bt.emit("thresholdCancel", &mut ev);
+            }
+        }
+        if trace {
+            let after = bt.units[e].s().atk;
+            let mut ev = Ctx { source: c.source, target: Some(e), amount: bt.units[e].hp,
+                value: json!([fraction, ratio, before, after, inclusive]), ..Default::default() };
+            bt.emit("thresholdCross", &mut ev);
+        }
         false
     }), ..Default::default() }
 }
@@ -1246,14 +1557,83 @@ fn dsfull(ab: &EnemyAb) -> Ability {
         for k in spawn_children(bt, e, key, cnt, o) { let mut bs = BuffSpec::new("reg:fast"); bs.persist = true; bs.mods = Some(vec![("moveMul".into(), mul)]); bt.add_buff(k, bs); }
     }, false)
 }
+// PRTS 变异沙地兽 / 岩蛛 / 巨岩蛛. The anchor is a walkable tile
+// centre. A timed summon uses the centre, a death split uses a 0.4 square.
+// Preserve the parent's remaining route, including the current checkpoint.
+fn tumor_tile(rect: (i32, i32, i32, i32), pos: (f64, f64),
+              open: impl Fn(i32, i32) -> bool) -> Option<(i32, i32)> {
+    let (r0, r1, c0, c1) = rect;
+    let mut best = None;
+    let mut distance = f64::INFINITY;
+    for r in r0..=r1 {
+        for c in c0..=c1 {
+            let d = (pos.0 - r as f64).powi(2) + (pos.1 - c as f64).powi(2);
+            if d < distance && open(r, c) {
+                best = Some((r, c));
+                distance = d;
+            }
+        }
+    }
+    best
+}
+
+#[test]
+fn tumor_origin_skips_obstacles_and_respects_the_playable_rect() {
+    let rect = (9, 12, 0, 10);
+    let pos = (10.3, 7.39);
+    assert_eq!(tumor_tile(rect, pos, |_, _| true), Some((10, 7)));
+    assert_eq!(tumor_tile(rect, pos, |r, c| (r, c) != (10, 7)), Some((10, 8)));
+    assert_eq!(tumor_tile(rect, (12.7, 5.), |_, _| true), Some((12, 5)));
+    assert_eq!(tumor_tile(rect, pos, |_, _| false), None);
+}
+
+fn release_tumors(b: &mut Battle, parent: UId, key: &str, n: f64, delay: Option<f64>) {
+    if key.is_empty() || !(n > 0.) { return; }
+    let pos = (b.units[parent].y, b.units[parent].x);
+    let route = remaining_route(b, parent);
+    let frame = b.tick_count;
+    let key = key.to_owned();
+    let spawn = move |bt: &mut Battle| {
+        let Some((r, c)) = tumor_tile(bt.grid.rect, pos, |r, c| bt.grid.ground_passable(r, c, false))
+            else { return };
+        for _ in 0..(n as usize).min(20) {
+            let (mut y, mut x) = (r as f64, c as f64);
+            if delay.is_some() {
+                x += bt.rng.range(-0.2, 0.2);
+                y += bt.rng.range(-0.2, 0.2);
+            }
+            let opts = ChildOpts { pos: Some((y, x)), route: Some(route.clone()),
+                count_in_total: child_cit(), mods: None };
+            for child in spawn_children(bt, parent, &key, 1., opts) {
+                if bt.has_hook("tumorChild") {
+                    let mut c = Ctx { source: Some(parent), target: Some(child),
+                        amount: (bt.tick_count - frame) as f64,
+                        value: json!([pos, [r, c], [y, x], delay, n]), ..Default::default() };
+                    bt.emit("tumorChild", &mut c);
+                }
+            }
+        }
+    };
+    if let Some(t) = delay.filter(|t| *t > 0.) {
+        b.after(t, Rc::new(move |bt, _| spawn(bt)), crate::sim::hooks::Owner::None, true);
+    } else { spawn(b); }
+}
+
 fn harchn(ab: &EnemyAb) -> Vec<Ability> {
     let key = rsv(ab, "deathrattle.enemy_key"); let cnt = rtv(ab, "deathrattle.cnt", 4.0); let delay = rtv(ab, "deathrattle.delay", 0.2);
     let sk = ab.sk.get("SummonToken").cloned();
     let k2 = key.clone();
-    let mut out = vec![on_killed(move |bt, e| replace_later_n(bt, e, &key, delay, cnt), true)];
+    let mut out = vec![on_killed(move |bt, e| {
+        if bt.kind == "normal" && false {
+            release_tumors(bt, e, &key, cnt, Some(delay));
+        } else {
+            replace_later_n(bt, e, &key, delay, cnt);
+        }
+    }, true)];
     let k = sk.as_ref().and_then(|s| s.get("bs")).and_then(|b| b.get("enemy_key")).and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()).unwrap_or(k2);
     let n = skb(sk.as_ref(), "cnt", 1.0);
     if let Some(a) = timed(sk.as_ref(), Rc::new(move |bt: &mut Battle, e: UId, _a: &Rc<Ability>| {
+
         let o = ChildOpts { pos: Some((bt.units[e].y, bt.units[e].x)), route: Some(remaining_route(bt, e)), count_in_total: child_cit(), mods: None };
         spawn_children(bt, e, &k, n, o);
     }), true) { out.push(a); }
@@ -1425,18 +1805,6 @@ pub(crate) fn hurt_tagged(b: &mut Battle, src: UId, t: UId, amount: f64, typ: &s
 }
 /// archetypes.js noAirTargets(): e.profile.canTarget = not flying
 fn no_air_targets() -> Ability { Ability { spawn: spawn_fn(|bt, e, _a| { bt.units[e].mem.insert("_canTarget".into(), "noFly".into()); }), ..Default::default() } }
-/// addProjectile({ from: e, to: { x, y }, speed, visual, source, onHit }): a shot at a fixed point (no target: tseq 0)
-fn add_point_projectile(b: &mut Battle, from: UId, to: (f64, f64), speed: f64, visual: &'static str, source: Option<UId>, on_hit: crate::sim::projectiles::ProjHit) -> u64 {
-    let (fx, fy) = (b.units[from].x, b.units[from].y);
-    let (fx, fy) = (if fx.is_finite() { fx } else { 0.0 }, if fy.is_finite() { fy } else { 0.0 });
-    let fin = |v: f64, d: f64| if v.is_finite() { v } else { d };
-    b.proj_seq += 1;
-    let seq = b.proj_seq;
-    b.projectiles.push(crate::sim::projectiles::Projectile { x: fx, y: fy, target: None, tseq: 0, tx: fin(to.0, fx), ty: fin(to.1, fy),
-        speed: if speed.is_finite() && speed >= 0.0 { speed } else { crate::sim::projectiles::PROJECTILE_SPEED }, on_hit, hit_dead: false, age: 0.0, max_age: 10.0,
-        source: source.or(Some(from)), speed_changeable: visual != "none" && !visual.is_empty(), removable: visual != "none" && !visual.is_empty(), slowed: None, seq, id: seq });
-    seq
-}
 /// the nearest of `l` to (x, y) (ties by id), `bd` the starting bound
 fn nearest_by_id(b: &Battle, l: &[UId], x: f64, y: f64, bd0: f64) -> Option<UId> {
     let mut best: Option<UId> = None; let mut bd = bd0;
@@ -1562,7 +1930,7 @@ fn dthrow(ab: &EnemyAb) -> Vec<Ability> {
             let atk = bt.units[e].s().atk * bt.units[e].eprofile.atk_scale;
             for t in c.targets.clone() {
                 let to = (bt.units[t].x, bt.units[t].y);
-                add_point_projectile(bt, e, to, crate::sim::projectiles::speed_of("bomb"), "bomb", Some(e), Rc::new(move |b2: &mut Battle, _t: Option<UId>, x: f64, y: f64| {
+                bt.add_point_projectile(e, to, crate::sim::projectiles::speed_of("bomb"), Some(e), "bomb", Rc::new(move |b2: &mut Battle, _t: Option<UId>, x: f64, y: f64| {
                     if delay > 0.0 { b2.after(delay, Rc::new(move |b3: &mut Battle, _s| dthrow_blast(b3, e, atk, x, y, radius)), crate::sim::hooks::Owner::None, false); }
                     else { dthrow_blast(b2, e, atk, x, y, radius); }
                 }));
@@ -2803,7 +3171,9 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
     match key {
         "enemy_1116_liprr" | "enemy_1116_liprr_2" | "enemy_1118_lidbox_2" | "enemy_1119_vofsd" => vec![prisoner(&ab, false)],
         "enemy_1121_lifbos" | "enemy_1121_lifbos_2" => vec![prisoner(&ab, true)],
-        "enemy_1009_lurker" | "enemy_1019_jshoot" | "enemy_1019_jshoot_2" | "enemy_1023_jmage" | "enemy_1389_winbab_2" | "enemy_10042_prtrop" | "enemy_10042_prtrop_2" | "enemy_1283_sgkill" | "enemy_1283_sgkill_2" => vec![stealth()],
+        "enemy_1009_lurker" | "enemy_1389_winbab_2" | "enemy_10042_prtrop" | "enemy_10042_prtrop_2" => vec![stealth()],
+        "enemy_1019_jshoot" | "enemy_1019_jshoot_2" | "enemy_1023_jmage" |
+        "enemy_1283_sgkill" | "enemy_1283_sgkill_2" => vec![stealth(), no_air_targets()],
         "enemy_1299_ymkilr" | "enemy_1299_ymkilr_2" => vec![stealth(), shadow_killer(&ab)],
         "enemy_10027_vtsk" => vtsk(&ab),
         "enemy_1222_dpvt" | "enemy_1222_dpvt_2" | "enemy_1223_dmech" | "enemy_1223_dmech_2" => vec![death_rattle(&ab)],
@@ -2821,8 +3191,9 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
             }), true, None) { v.push(a); }
             v
         }
-        "enemy_1067_snslime" => { let r = _b.units[_e].def.enemy().raw.get("stats").and_then(|x| x.get("rawRangeRadius")).and_then(|x| x.as_f64()).filter(|v| *v != 0.0 && !v.is_nan()).unwrap_or(1.25);
-            vec![death_boom_st(ab.t(&["boom.atk_scale"]).unwrap_or(0.0), "phys", r, Some(("cold", ab.t(&["boom.freeze"]).unwrap_or(0.0))))] }
+        "enemy_1067_snslime" | "enemy_1067_snslime_2" => vec![
+            cold_blast(rtv(&ab, "boom.atk_scale", 2.0), rtv(&ab, "boom.freeze", 10.0), false)
+        ],
         "enemy_2021_syfish" => vec![ep("erosion", ab.t(&["EpDamage.attack@ep_damage_ratio"]).unwrap_or(0.0))],
         "enemy_1081_sotisd" => { let n = ab.t(&["taunt.taunt_level"]).unwrap_or(0.0); vec![Ability { spawn: spawn_fn(move |bt, e, _a| { if n != 0.0 && !n.is_nan() { let mut bs = BuffSpec::new("ab:taunt"); bs.mods = Some(vec![("taunt".into(), n)]); bs.persist = true; bt.add_buff(e, bs); } }), ..Default::default() }] }
         "enemy_1288_duskls" | "enemy_1288_duskls_2" | "enemy_1292_duskld" => vec![husk(ab.t(&["Revive[Trigger].prop_max_hp"]).unwrap_or(f64::NAN), ab.t(&["Revive[Trigger].interval"]).unwrap_or(f64::NAN), true, false, "ab:ember")],
@@ -2881,11 +3252,6 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
         "enemy_1363_spnshd_2" => spnshd(&ab),
         "enemy_1360_dfello" => dfello(&ab),
         "enemy_1064_snsbr" => vec![snsbr(&ab)],
-        "enemy_1067_snslime_2" => { // regulation.js kitSnslime(ab, e): the 冰爆源石虫 death blast, its radius the rawRangeRadius
-            let (scale, cold) = (rtv(&ab, "boom.atk_scale", 0.0), rtv(&ab, "boom.freeze", 0.0));
-            let r = _b.units[_e].def.enemy().raw.get("stats").and_then(|x| x.get("rawRangeRadius")).and_then(|x| x.as_f64()).filter(|v| *v > 0.0).unwrap_or(BOOM_RADIUS);
-            vec![death_boom_st(scale, "phys", r, if cold > 0.0 { Some(("cold", cold)) } else { None })]
-        }
         "enemy_1385_winbom" | "enemy_1385_winbom_2" => winbom(&ab),
         "enemy_1429_lrwzrd" | "enemy_1429_lrwzrd_2" => lrwzrd(&ab),
         "enemy_1220_dzoms" | "enemy_1220_dzoms_2" | "enemy_1221_dzomg" | "enemy_1221_dzomg_2" => vec![reborn_creation(&ab)],
@@ -3232,13 +3598,13 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
                 }
             }), ..Default::default() }]
         }
-        "enemy_1500_skulsr" => { // leaders.js 碎骨: ATK up below half; no air targets; unblocked grenades (26 %, 3×3) + DEF down 5 s
+        "enemy_1500_skulsr" => { // 碎骨: ATK up at or below half; no air targets; unblocked grenades (26 %, 3×3) + DEF down 5 s
             let dd = -ab.t(&["defdown.def"]).unwrap_or(0.0);
             vec![
-                low_hp_buff(ab.t(&["atkup.hp_ratio"]).unwrap_or(0.5), vec![("atkPct".into(), ab.t(&["atkup.atk"]).unwrap_or(0.0))], "ab:lowhp"),
+                hp_threshold(ab.t(&["atkup.hp_ratio"]).unwrap_or(0.5), vec![("atkPct".into(), ab.t(&["atkup.atk"]).unwrap_or(0.0))], "ab:lowhp", true),
                 Ability { spawn: spawn_fn(|bt, e, _a| { bt.units[e].mem.insert("_canTarget".into(), "noFly".into()); }), ..Default::default() },
                 splash_attack_each(0.26, 1.0, true, 1, 0.0, false, false, Some(Rc::new(move |bt: &mut Battle, e2: UId, u: UId| {
-                    if dd != 0.0 && !dd.is_nan() { bt.apply_status(u, "defDown", crate::sim::status::StatusOpts { duration: Some(5.0), source: Some(e2), value: Some(dd), ..Default::default() }); }
+                    if dd != 0.0 && !dd.is_nan() { bt.apply_status(u, "defDownPct", crate::sim::status::StatusOpts { duration: Some(5.0), source: Some(e2), value: Some(dd), ..Default::default() }); }
                 }))),
             ]
         }
@@ -4264,6 +4630,12 @@ pub fn field_allies(b: &mut Battle, src: UId) -> Vec<UId> {
 #[cfg(test)]
 mod tests {
     use crate::sim::ai::{Leg, RouteState};
+    #[test]
+    fn phalanx_membership_excludes_other_refractors() {
+        assert!(super::phalanx_member("enemy_1169_duphlx"));
+        assert!(super::phalanx_member("enemy_1169_duphlx_2"));
+        assert!(!super::phalanx_member("enemy_1170_dushld_2"));
+    }
     fn leg(t: &'static str, r: f64, c: f64) -> Leg { Leg { t, r, c, time: 3.0, fin: false } }
     /// SH_DEV_FIXES=spawner: 孽生者's EnemySkipWaitCheckPoint ends a wait it stands at, but not a stay route's
     #[test]

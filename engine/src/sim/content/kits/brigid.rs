@@ -1,5 +1,5 @@
 //! kits/ops/ver-brigid.js — 水灯心 (char_4177_brigid): S2 可驯服的 (the boomerang stays on the target and cuts), 结绳老手,
-//! the LPS-X 8-tile rider. S1 is todo.
+//! the LPS-X 8-tile rider and S1 returning ricochets.
 use super::{cheb, num, on_hit_by, pos_dur, rec_bb, selected_skill_id, skill_rec, talent_bb, trait_bb, up};
 use crate::sim::attack::DmgOpts;
 use crate::sim::content::{Kit, ProfileOv};
@@ -11,11 +11,38 @@ use crate::sim::Battle;
 use std::cell::Cell;
 use std::rc::Rc;
 
+// Only the last victim is excluded, so A -> B -> A is legal. The return
+// callback owns the sole projectile until the final catch. The acquisition
+// radius is an approximation shared with the engine's chain attacks.
+fn ricochet(bt: &mut Battle, ctx: Rc<BoomCtx>, last: Option<UId>, x: f64, y: f64, left: usize) {
+    if !(ctx.home)(bt) { return; }
+    let u = ctx.unit;
+    let mut next = None;
+    let mut dist = f64::INFINITY;
+    if left > 0 {
+        for e in bt.enemies_in_radius(x, y, 1.7, false) {
+            if Some(e) == last || !bt.can_target_enemy(Some(u), e, Some(ctx.profile.rule())) { continue; }
+            let d = (bt.units[e].x - x).powi(2) + (bt.units[e].y - y).powi(2);
+            if d < dist { next = Some(e); dist = d; }
+        }
+    }
+    let Some(t) = next else { (ctx.come_back)(bt, x, y); return };
+    bt.add_projectile(crate::sim::projectiles::ProjSpec {
+        from: u, from_xy: Some((x, y)), target: t, source: Some(u), hit_dead: true,
+        speed: crate::sim::projectiles::speed_of("boomerang"), visual: "boomerang",
+        on_hit: Rc::new(move |b, victim, px, py| {
+            if !(ctx.home)(b) { return; }
+            if victim.is_some() { (ctx.hit)(b, victim, px, py); }
+            ricochet(b, ctx.clone(), Some(t), px, py, left-1);
+        }),
+    });
+}
+
 pub fn brigid(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let (tb, t0) = (trait_bb(&chess), talent_bb(&chess, 0));
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some("skchr_brigid_2") { todo!("brigid skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some("skchr_brigid_1" | "skchr_brigid_2")) { todo!("brigid skill {:?}", sid); }
     let rec = skill_rec(&chess, "skchr_brigid_2");
     let sbb = rec_bb(rec.as_ref());
     let slug = num(sbb.get("attack@sluggish"), 0.0);
@@ -46,7 +73,17 @@ pub fn brigid(b: &mut Battle, u: UId) -> Kit {
         attack: Some(ProfileOv { on_hit_status: if slug > 0.0 { Some(OnHitStatus { key: "sluggish".into(), duration: slug, value: None }) } else { None }, boomerang_onward: Some(onward), ..Default::default() }),
         ..Default::default()
     };
-    let skill = super::select_spec(b, u, Some(s2), vec![]);
+    let bb = rec_bb(skill_rec(&chess, "skchr_brigid_1").as_ref());
+    let bounces = num(bb.get("times"), 0.0) as usize;
+    let skill = super::select_spec(b, u, Some(s2), vec![("skchr_brigid_1", SkillSpec {
+        kind: Some("instant".into()),
+        attack: Some(ProfileOv {
+            atk_scale: Some(num(bb.get("atk_scale"), 1.0)),
+            boomerang_onward: Some(Rc::new(move |bt, c| {
+                ricochet(bt, Rc::new(c.clone()), c.target, c.x, c.y, bounces);
+            })), ..Default::default()
+        }), ..Default::default()
+    })]);
     let need = crate::jsmath::max(1.0, num(t0.get("trigger_damage_count"), 0.0).floor());
     let prob = num(t0.get("prob"), 0.0);
     let near = num(tb.get("atk_scale"), 0.0);

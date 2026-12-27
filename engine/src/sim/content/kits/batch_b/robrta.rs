@@ -182,7 +182,7 @@ fn place_device(b: &mut Battle, unit: UId, st: &DevState) -> Option<UId> {
 pub fn robrta(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some(S2) { todo!("robrta skill {:?}", sid); }
+    if !matches!(sid.as_deref(), Some(S2 | "skchr_robrta_1")) { todo!("robrta skill {:?}", sid); }
     let stock_cap = crate::jsmath::max(1.0, (num(talent_bb(&chess, 0).get("cnt"), 3.0) + num(trait_bb(&chess).get("cnt"), 0.0)).floor());
     let rec = skill_rec(&chess, S2); let sbb = rec_bb(rec.as_ref());
     let st: DevState = Default::default();

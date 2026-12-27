@@ -7,18 +7,24 @@ use serde_json::Value;
 fn pos_of(v: Option<&Value>) -> Option<(f64, f64)> { let a = v?.as_array()?; Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)) }
 
 impl Battle {
+    pub(super) fn prepare_wave(&mut self) {
+        self.pending.sort_by(|a, c| a.time.partial_cmp(&c.time).unwrap().then(a.seq.cmp(&c.seq)));
+    }
     /// _queueSpawn(s, precount)
     pub fn queue_spawn(&mut self, s: &Value, precount: bool) {
         if s.get("time").and_then(|x| x.as_f64()) == Some(f64::INFINITY) { return; }
         let count = { let c = fin(s.get("count"), 1.0).floor(); (MAX_ALIVE_ENEMIES as f64).min(crate::jsmath::max(1.0, if c == 0.0 || c.is_nan() { 1.0 } else { c })) as usize };
         let interval = crate::jsmath::max(0.0, fin(s.get("interval"), 0.0));
+        let start = crate::jsmath::max(0.0, fin(s.get("time"), 0.0));
+
         let key = s.get("enemyKey").and_then(|x| x.as_str()).unwrap_or("").to_string();
         let def = self.data.get_enemy(&key);
         let ostr = |k: &str| s.get(k).and_then(|x| x.as_str()).map(|x| x.to_string());
         for i in 0..count {
             self.spawn_seq += 1;
+            let time = start + i as f64 * interval;
             let mut p = Pending {
-                time: crate::jsmath::max(0.0, fin(s.get("time"), 0.0)) + i as f64 * interval, enemy_key: key.clone(),
+                time, enemy_key: key.clone(),
                 route_index: s.get("routeIndex").and_then(|x| x.as_i64()).unwrap_or(0), route: s.get("route").cloned().unwrap_or(Value::Null),
                 mods: s.get("mods").cloned().unwrap_or(Value::Null), source_player_id: ostr("sourcePlayerId"), bounty: s.get("bounty").cloned().unwrap_or(Value::Null),
                 tag: ostr("tag"), owner_player_id: ostr("ownerPlayerId"), pos: pos_of(s.get("pos")), seq: self.spawn_seq,
@@ -38,10 +44,20 @@ impl Battle {
     }
     /// _processSpawns()
     #[inline(never)] pub fn process_spawns(&mut self) {
-        let now = self.time + 1e-9;
-        while !self.pending.is_empty() && self.pending[0].time <= now {
+        // Optional single-queue model. Dispatch occupies a battle frame
+        // without advancing the delay clock. Preserve authored timestamps,
+        // tie order and all other clocks, including projectile flight time.
+
+        let serial = self.kind == "normal" && crate::calibration::full();
+        let now = self.time + 1e-9 - self.wave_dispatch_ticks as f64 * self.dt;
+        while let Some(next) = self.pending.first() {
+            if next.time > now { break; }
             let p = self.pending.remove(0);
             self.safe("spawnEnemy", |b| b.spawn_enemy(&p.enemy_key.clone(), &p, true));
+            if serial {
+                self.wave_dispatch_ticks += 1;
+                break;
+            }
         }
     }
     /// _routeFor(idx, explicit)
@@ -53,7 +69,7 @@ impl Battle {
     fn default_route(&mut self) -> Option<super::ai::RouteSpec> {
         if let Some(d) = &self.def_route { return d.clone(); }
         let starts = self.grid.special_tiles("start"); let ends = self.grid.special_tiles("end");
-        let d = if !starts.is_empty() && !ends.is_empty() { Some(super::ai::RouteSpec { motion: "WALK".into(), start: Some((starts[0].0 as f64, starts[0].1 as f64)), end: Some((ends[0].0 as f64, ends[0].1 as f64)), checkpoints: vec![] }) } else { None };
+        let d = if !starts.is_empty() && !ends.is_empty() { Some(super::ai::RouteSpec { motion: "WALK".into(), start: Some((starts[0].0 as f64, starts[0].1 as f64)), end: Some((ends[0].0 as f64, ends[0].1 as f64)), checkpoints: vec![], spawn_offset: (0., 0.) }) } else { None };
         self.def_route = Some(d.clone());
         d
     }
@@ -124,6 +140,15 @@ impl Battle {
         e.deployed_at = self.time; e.atk_cd = 0.0;
         e.eprofile = EnemyProfile { no_attack: def.dmg_type == "none", max_targets: 1.0, atk_scale: 1.0, dmg_type: None, block_free: false };
         e.route = super::ai::RouteState { legs: route.as_ref().map(|rt| super::ai::compile_route(rt, Some(self.rect))).unwrap_or_default(), ..Default::default() };
+        // Only a declared route offset separates the entity and navigation
+        // cursor. A scripted spawn at a world position already has a body.
+        if self.kind == "normal" && e.motion == "WALK" && p.pos.is_none()
+            && crate::calibration::full() {
+            let offset = route.as_ref().map(|r| r.spawn_offset).unwrap_or_default();
+            e.route.motion.offset = offset;
+            e.x += offset.0;
+            e.y += offset.1;
+        }
         if e.route.legs.is_empty() { todo!("enemy without route legs"); }
         e.counted = p.count_in_total.unwrap_or(!def.not_count_in_total && e.tag.as_deref() != Some("boss") && e.tag.as_deref() != Some("part"));
         if self.kind == "unite" && !scheduled { e.unite_runtime = true; }

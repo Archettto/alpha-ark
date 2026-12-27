@@ -40,6 +40,9 @@ pub mod batch_a;
 pub mod batch_b;
 pub mod batch_c;
 pub mod batch_d;
+mod standin;
+mod alternatives;
+mod wisdel;
 
 use super::Kit;
 use crate::sim::defs::Grid;
@@ -211,6 +214,22 @@ pub fn install_aura(b: &mut Battle, unit: UId, key: &'static str, value: f64, in
     }), Owner::Unit(unit), true);
 }
 
+// Only plain duration stat skills. Preserve each operator's own traits, talents
+// and module, and never run the default skill's start/end/attack hooks.
+fn simple_stat(id: &str, bb: &crate::sim::defs::Bb) -> Option<SkillSpec> {
+    let fields: &[(&str, &str)] = match id {
+        "skcom_quickattack[3]" => &[("atk", "atkPct"), ("attack_speed", "aspd")],
+        "skcom_heal_up[3]" | "skcom_atk_up[3]" => &[("atk", "atkPct")],
+        "skcom_def_up[2]" => &[("def", "defPct")],
+        _ => return None,
+    };
+    let mods = fields.iter().map(|(key, stat)| (stat.to_string(), num(bb.get(*key), 0.))).collect();
+    Some(SkillSpec {
+        kind: Some("duration".into()), mods: Some(mods),
+        heal: (id == "skcom_heal_up[3]").then_some(true), ..Default::default()
+    })
+}
+
 /// index.js selectSkillSpec for a hand-written kit { skill, skills }: the def's exported skillSource says which spec
 /// the selected skill uses ('skills': skills[id], 'kit': the kit's own `skill`, 'generic': the generic spec)
 pub fn select_spec(b: &Battle, u: UId, skill: Option<SkillSpec>, skills: Vec<(&str, SkillSpec)>) -> Option<Rc<SkillSpec>> {
@@ -218,6 +237,10 @@ pub fn select_spec(b: &Battle, u: UId, skill: Option<SkillSpec>, skills: Vec<(&s
     let src = d.v.get("skillSource").and_then(|x| x.as_str()).unwrap_or("kit");
     let id = selected_skill_id(b, u);
     if let Some(id) = &id { if let Some((_, s)) = skills.into_iter().find(|(k, _)| k == id) { return Some(Rc::new(s)); } }
+    if let Some(sk) = &d.skill {
+        if let Some(s) = simple_stat(&sk.id, &sk.bb) { return Some(Rc::new(s)); }
+    }
+    if let Some(s) = alternatives::alternate(d) { return Some(Rc::new(s)); }
     // 'generic': the generic spec of the selected skill unless it is the default one (selectSkillSpec's skillIsDefault);
     // content/mod.rs setup_unit_kit also chains its generic install (counter damage)
     match src { "generic" if !super::generic::skill_is_default(d) => super::generic::generic_kit(b, u).skill, _ => skill.map(Rc::new) }
@@ -258,6 +281,10 @@ pub fn install_lord_arts_addition_tags(b: &mut Battle, unit: UId, scale: f64, ta
 /// the kit of an operator by key, with the selected skill's spec (selectSkillSpec)
 pub fn kit_for(b: &mut Battle, u: UId, key: &str) -> Kit {
     match key {
+        "char_1035_wisdel" => wisdel::kit(b, u),
+        "char_608_acpion" | "char_609_acguad" | "char_610_acfend" |
+        "char_611_acnipe" | "char_612_accast" | "char_613_acmedc" |
+        "char_614_acsupo" | "char_615_acspec" | "char_617_sharp2" => standin::kit(b, u, key),
         "char_4179_monstr" => mon3tr::monstr(b, u),
         "char_003_kalts" => mon3tr::kalts(b, u),
         "char_4166_varkis" => varkis::kit(b, u),

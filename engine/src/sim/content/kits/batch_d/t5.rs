@@ -46,8 +46,6 @@ pub fn lisa(b: &mut Battle, u: UId) -> Kit {
     let d = b.units[u].def.op_rc();
     let chess = d.raw.clone();
     let bb = sel_bb(b, u);
-    let sid = selected5(b, u, &chess);
-    if sid.as_deref() == Some("skchr_lisa_1") || sid.as_deref() == Some("skchr_lisa_2") { todo!("lisa skill {:?}", sid); }
     let (t0, t1, tm) = (talent5(&chess, 0), talent5(&chess, 1), talent5(&chess, -1));
     let boost = num5(bb.get("scale_delta_to_one"), 1.0);
     let heal_ratio = num5(bb.get("attack@atk_to_hp_recovery_ratio"), 0.0);

@@ -350,6 +350,7 @@ pub fn mlyss(b: &mut Battle, u: UId) -> Kit {
                 }), Owner::Unit(unit), false);
             }),
             Rc::new(move |bt: &mut Battle, unit: UId| { // 开源节流: 莱茵生命 ops of the owner cost less DP to redeploy (once per owner)
+                if crate::sim::roster::enabled(bt) { return; }
                 let oid = bt.units[unit].owner_id.clone();
                 if !bt.ext.contains_key("tier6:rhine") { let m: Rc<RefCell<Vec<Option<String>>>> = Rc::new(RefCell::new(vec![])); bt.ext.insert("tier6:rhine", m); }
                 let set = bt.ext.get("tier6:rhine").cloned().and_then(|x| x.downcast::<RefCell<Vec<Option<String>>>>().ok()).unwrap();

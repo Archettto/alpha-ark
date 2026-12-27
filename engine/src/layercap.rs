@@ -65,6 +65,45 @@ pub fn attach(b: &mut Battle) -> Rc<dyn std::any::Any> {
     b.lc_on = true;
     l
 }
+// The original st:* counters are entries. Track accepted refreshes separately
+// so another consumer cannot mistake a refreshed status for a new entry.
+fn status_counter(st: &str, entered: bool, refresh: bool, side: &str) -> Option<String> {
+    if entered && matches!(st, "sleep" | "stun" | "freeze" | "fear") {
+        Some(format!("st:{st}:{side}"))
+    } else if crate::sim::content::garrisons::control_event(st, entered, refresh) {
+        Some(format!("refresh:{st}:{side}"))
+    } else {
+        None
+    }
+}
+
+fn sleep_stun_triggers(events: &BTreeMap<String, f64>) -> f64 {
+    ["st:sleep:enemy", "st:stun:enemy", "st:sleep:ally", "st:stun:ally",
+     "refresh:sleep:enemy", "refresh:stun:enemy", "refresh:sleep:ally", "refresh:stun:ally"]
+        .iter().filter_map(|key| events.get(*key)).sum()
+}
+
+#[test]
+fn control_bound_includes_only_eligible_refreshes() {
+    for calibrated in [false, true] {
+        let mut ev = BTreeMap::new();
+        for side in ["ally", "enemy"] {
+            for status in ["stun", "sleep", "fear", "freeze", "silence"] {
+                for entered in [true, false, false] {
+                    if let Some(key) = status_counter(status, entered, calibrated, side) {
+                        *ev.entry(key).or_default() += 1.;
+                    }
+                }
+            }
+        }
+        assert_eq!(ev["st:stun:enemy"], 1.);
+        assert_eq!(ev["st:freeze:ally"], 1.);
+        assert!(!ev.contains_key("refresh:fear:enemy"));
+        assert!(!ev.contains_key("refresh:freeze:ally"));
+        assert_eq!(sleep_stun_triggers(&ev), if calibrated { 12. } else { 4. });
+    }
+}
+
 /// hooks::emit with a log attached: the fight's trigger events, field-wide (every unit, any range) — the ex-post trigger
 /// counts of the event-driven garrisons. Keys: kill:enemy / kill:ally (an operator), st:<sleep|stun|freeze|fear>:<enemy|ally>
 /// (a new entry, ctx.entered), burst:enemy, deploy:ally, deploy:<u>, death:<u> (knocked out), swap:<u> (dollSwap)
@@ -76,7 +115,10 @@ pub fn note_event(b: &Battle, name: &str, c: &crate::sim::hooks::Ctx) {
     let mut keys: Vec<String> = vec![];
     match name {
         "kill" => if let Some(s) = c.victim.and_then(side) { keys.push(format!("kill:{}", s)); },
-        "statusApplied" => if c.entered { if let (Some(st), Some(s)) = (c.status.as_deref(), c.target.and_then(side)) { if matches!(st, "sleep" | "stun" | "freeze" | "fear") { keys.push(format!("st:{}:{}", st, s)); } } },
+        "statusApplied" => if let (Some(st), Some(s)) = (c.status.as_deref(), c.target.and_then(side)) {
+            let refresh = crate::sim::content::garrisons::count_control_refresh(b);
+            if let Some(key) = status_counter(st, c.entered, refresh, s) { keys.push(key); }
+        },
         "elementBurst" => if c.target.and_then(side) == Some("enemy") { keys.push("burst:enemy".into()); },
         "deploy" => if let Some(u) = c.unit { if side(u) == Some("ally") { keys.push("deploy:ally".into()); keys.push(format!("deploy:{}", u)); } },
         "death" => if c.reason.as_deref() == Some("killed") { if let Some(u) = c.unit { keys.push(format!("death:{}", u)); } },
@@ -210,7 +252,7 @@ pub fn analyze(b: &mut Battle, l: &Rc<dyn std::any::Any>, ticks: usize, pid: &st
             "gar_event_enemykilled_inrange" => Some(evc("kill:enemy")),
             "gar_event_selfkillenemy" => Some(((evc("kill:enemy") + if v.desc.contains("我方干员") { evc("kill:ally") } else { 0.0 }) / per_n).floor()),
             "gar_event_enemy_abflag_inrange" => Some(evc(if bb_num(&v.bb, "check_ab_flag") == Some(33.0) { "st:fear:enemy" } else { "st:freeze:enemy" })),
-            "gar_event_allyenemy_sleepstun_inrange" => Some(evc("st:sleep:enemy") + evc("st:stun:enemy") + evc("st:sleep:ally") + evc("st:stun:ally")),
+            "gar_event_allyenemy_sleepstun_inrange" => Some(sleep_stun_triggers(&log.ev)),
             "gar_event_enemy_epbreak_inrange" => Some(evc("burst:enemy")),
             "gar_event_onstart_inrange" => Some(evc("deploy:ally")),
             "gar_event_selfdead" => Some(evc(&format!("death:{}", v.unit)) + evc(&format!("swap:{}", v.unit))),

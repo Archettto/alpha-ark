@@ -1,0 +1,8 @@
+{
+  "enemy_1010_demon": {"attack_end": 15, "repeat": [33, 15]},
+  "enemy_1010_demon_2": {"attack_end": 15, "repeat": [33, 15]},
+  "enemy_1019_jshoot": {"combat": [30, 15]},
+  "enemy_1019_jshoot_2": {"combat": [30, 15]},
+  "enemy_1360_dfello": {"combat": [30, 12]},
+  "enemy_1500_skulsr": {"combat": [77, 53], "combat_repeat": [77, 53], "end": 10}
+}

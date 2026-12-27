@@ -174,7 +174,7 @@ fn client_ticks(
 
 // The simulation consumes a marker on the next update. Convert from animation
 // frames to battle ticks only once (boss battles use a different tick rate).
-fn ticks([duration, hit]: Clip, interval: f64, dt: f64) -> u64 {
+pub(super) fn ticks([duration, hit]: Clip, interval: f64, dt: f64) -> u64 {
     let hz = dt.recip().round();
     let speed_scale = (interval * 30.0 / duration.max(1) as f64).min(1.0);
     let marker = hit as f64 * hz / 30.0 * speed_scale;
@@ -185,10 +185,21 @@ fn ticks([duration, hit]: Clip, interval: f64, dt: f64) -> u64 {
 pub(super) struct Swing {
     at: u64,
     seq: u64,
-    targets: Vec<UId>,
+    targets: Vec<(UId, u64)>,
     pub(super) profile: Rc<Profile>,
     detach: bool,
     reselect: Reselect,
+}
+
+impl Swing {
+    pub(super) fn due(&self) -> u64 { self.at }
+    pub(super) fn target_ids(&self) -> Vec<UId> { self.targets.iter().map(|x| x.0).collect() }
+}
+
+// While holding the old target, the healer cannot pre-lock a replacement.
+// On the due frame resolve() may discard it and start a fresh full windup.
+fn hold_lost_heal(direct: bool, wait: bool, tick: u64, due: u64) -> bool {
+    direct && wait && tick < due
 }
 
 pub(super) fn start(b: &mut Battle, u: UId, profile: Rc<Profile>, targets: Vec<UId>) {
@@ -204,10 +215,12 @@ pub(super) fn start(b: &mut Battle, u: UId, profile: Rc<Profile>, targets: Vec<U
             Some(cap) if experiment().clock => client_ticks(event, interval, b.dt, cap, rule.delay),
             _ => ticks(event, interval, b.dt),
         };
-        unit.ally_swing = Some(Box::new(Swing {
+        let seq = unit.deploy_seq;
+        super::ai::trace_lock(b, u, &targets, delay);
+        b.units[u].ally_swing = Some(Box::new(Swing {
             at: b.tick_count + delay,
-            seq: unit.deploy_seq,
-            targets,
+            seq,
+            targets: targets.into_iter().map(|t| (t, b.units[t].deploy_seq)).collect(),
             profile,
             detach: rule.detach,
             reselect: if experiment().target {
@@ -276,38 +289,62 @@ pub(super) fn selectable(b: &mut Battle, u: UId, p: &Profile, t: UId) -> bool {
     }
 }
 
+fn still_deployed(b: &Battle, (t, seq): (UId, u64)) -> bool {
+    let target = &b.units[t];
+    target.alive && target.deployed && target.deploy_seq == seq
+}
+
 // Only a FROM_OWNER search is equivalent to a fresh acquire_targets call.
 // Keep the original first target until after the death test.
 pub(super) fn resolve(b: &mut Battle, u: UId) -> bool {
-    let unit = &mut b.units[u];
+    let unit = &b.units[u];
     let Some(sw) = unit.ally_swing.as_ref() else {
         return true;
     };
     if sw.seq != unit.deploy_seq {
-        unit.ally_swing = None;
+        b.units[u].ally_swing = None;
         return true;
     }
-    if b.tick_count < sw.at {
+
+    let retry = b.kind == "normal" && crate::calibration::full()
+        && (!sw.profile.is_skill)
+        && matches!(sw.reselect, Reselect::Legacy)
+        && !sw.profile.range_aoe && !sw.profile.all_in_range
+        && !sw.targets.iter().any(|&t| still_deployed(b, t));
+    // Test a full patient at the action marker. Group heals, chains and
+    // special attacks must not lose their other targets or change clocks.
+
+    if retry && hold_lost_heal(
+        sw.profile.heal.is_some() && sw.profile.dmg_type == "heal",
+        false,
+        b.tick_count, sw.at,
+    ) {
+        return false;
+    }
+    if b.tick_count < sw.at && !retry {
         return false;
     }
     let Swing {
-        mut targets,
-        profile,
-        reselect,
-        ..
-    } = *unit.ally_swing.take().unwrap();
+        targets: locked, profile, reselect, ..
+    } = *b.units[u].ally_swing.take().unwrap();
+
     let refresh = match reselect {
         Reselect::Spell => true,
-        Reselect::Dead => targets.first().is_none_or(|&t| !b.units[t].alive),
+        Reselect::Dead => locked.first().is_none_or(|&t| !still_deployed(b, t)),
         Reselect::Legacy => profile.range_aoe || profile.all_in_range,
     };
-    if refresh {
-        targets = acquire_targets(b, u, &profile);
+    let targets = if refresh {
+        acquire_targets(b, u, &profile)
     } else {
-        targets.retain(|&t| selectable(b, u, &profile, t));
-    }
+        locked.into_iter().filter_map(|lock| {
+            (still_deployed(b, lock) && selectable(b, u, &profile, lock.0)).then_some(lock.0)
+        }).collect()
+    };
     if !targets.is_empty() {
         perform_attack(b, u, &profile, targets, false);
+    } else if retry && !profile.is_skill {
+        // Separate experiment: another attack must pay a full windup.
+        b.units[u].atk_cd = 0.;
     }
     true
 }
@@ -315,6 +352,15 @@ pub(super) fn resolve(b: &mut Battle, u: UId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_heal_defers_retry_until_marker_only_for_direct_heals() {
+        assert!(hold_lost_heal(true, true, 41, 42));
+        assert!(!hold_lost_heal(true, true, 42, 42));
+        assert!(!hold_lost_heal(true, true, 43, 42));
+        assert!(!hold_lost_heal(false, true, 41, 42));
+        assert!(!hold_lost_heal(true, false, 41, 42));
+    }
 
     #[test]
     fn marker_at_equality_and_fixed_delay_follow_separate_clocks() {

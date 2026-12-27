@@ -4,7 +4,6 @@ use super::num;
 use crate::sim::attack::DmgOpts;
 use crate::sim::content::{Kit, ProfileOv};
 use crate::sim::hooks::{Ctx, Owner, SchedRef};
-use crate::sim::queries::TargetRule;
 use crate::sim::skills::{SkillCtx, SkillSpec, Targeting};
 use crate::sim::status::StatusOpts;
 use crate::sim::unit::*;
@@ -51,7 +50,8 @@ pub fn sntlla(b: &mut Battle, u: UId) -> Kit {
             cd2.set(crate::sim::ai::attack_countdown(cd2.get(), c.dt));
             if cd2.get() > 0.0 || !bt.units[unit].can_act() || bt.units[unit].s().flags.has("disarm") { return; }
             let keys = bt.units[unit].range_keys.clone();
-            if bt.enemies_in_keys(&keys, Some(unit), Some(TargetRule { can_hit_fly: true, ..Default::default() })).is_empty() { return; }
+            // Once active, S2 selects a tile every interval even if no
+            // selectable enemy remains. Apply hit checks only on landing.
             let iv = bt.units[unit].s().interval; cd2.set(iv);
             let (tr, tc, dir) = (bt.units[unit].tile_r, bt.units[unit].tile_c, bt.units[unit].dir);
             let mut k: Option<i32> = None;

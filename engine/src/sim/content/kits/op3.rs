@@ -462,7 +462,9 @@ pub fn shu(b: &mut Battle, u: UId) -> Kit {
                     let many = per.len() >= PROF_NEEDED;
                     let same = per.iter().map(|x| x.1).max().unwrap_or(0) >= PROF_NEEDED;
                     let sq = squad(b2);
-                    let ready = sui_n(b2, &sq) >= SUI_NEEDED;
+                    let ready = if crate::sim::roster::enabled(b2) {
+                        b2.units[unit].player.is_some_and(|p| b2.players[p].four_sui)
+                    } else { sui_n(b2, &sq) >= SUI_NEEDED };
                     let bonus = season_atk > 0.0 && (many as i32 + same as i32 + ready as i32) >= 2;
                     for a in ops {
                         if many && hp_up != 0.0 { let mut bs = BuffSpec::new("talent:shu:seasons:hp"); bs.duration = Some(FARM_HOLD); bs.mods = Some(vec![("hpPct".into(), hp_up)]); bs.source = Some(unit); bs.tags = vec!["talent".into()]; b2.add_buff(a, bs); }
@@ -470,6 +472,7 @@ pub fn shu(b: &mut Battle, u: UId) -> Kit {
                         if bonus { let mut bs = BuffSpec::new("talent:shu:seasons:atk"); bs.duration = Some(FARM_HOLD); bs.mods = Some(vec![("atkPct".into(), season_atk)]); bs.source = Some(unit); bs.tags = vec!["talent".into()]; b2.add_buff(a, bs); }
                     }
                 }), Owner::Unit(unit), true);
+                if crate::sim::roster::enabled(bt) { return; }
                 let sp_buff = move |b2: &mut Battle, a: UId| {
                     if !(sp1 > 0.0 && iv1 > 0.0) { return; }
                     let mut bs = BuffSpec::new("talent:shu:suiSp"); bs.interval = iv1; bs.source = Some(unit); bs.tags = vec!["talent".into()];

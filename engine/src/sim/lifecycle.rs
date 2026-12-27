@@ -1,9 +1,62 @@
 //! server/sim/battle/lifecycle.js: start (battle-start deployment), step (the tick order), end checks, BattleResult.
 use super::deploy::DeployOpts;
-use super::hooks::Ctx;
+use super::hooks::{Ctx, Owner};
+
+use std::rc::Rc;
 use super::unit::*;
 use super::{Battle, MAX_BATTLE_TIME};
 use serde_json::{json, Map, Value};
+
+// Start the clock at the first deployment. The empty three seconds before
+// it are outside the simulation. The four seconds are the replay protocol's
+// common pre-wave window, not a claim of frame-perfect wall-clock timing.
+pub(super) fn opening_delay(queued: Option<f64>) -> (u64, f64) {
+    match queued {
+        Some(s) => ((s.max(0.) * 30.).round() as u64, 0.),
+        None => (120, 4.),
+    }
+}
+
+fn deploy_tick(slot: u64, opening: u64) -> u64 {
+    (5 * slot).min(opening)
+}
+
+// PRTS 卫戍协议/作战机制/Sandbox, ordinary prebuild. Test the initial
+// recovery phase separately from the replay's fixed wave epoch. Counting
+// operator slots (excluding tokens) and using the round are hypotheses.
+fn prebuild_phase(slots: usize, round: i64, opening: u64) -> i64 {
+    if slots == 0 || round <= 0 || opening == 0 { return 0; }
+    6 * slots as i64 + 60 + 3 * round - opening as i64
+}
+
+#[test]
+fn initial_sp_phase_is_signed_and_does_not_need_a_wave_override() {
+    assert_eq!(prebuild_phase(8, 9, 120), 15);
+    assert_eq!(prebuild_phase(4, 4, 120), -24);
+    assert_eq!(prebuild_phase(8, 9, 0), 0);
+    assert_eq!(prebuild_phase(8, 0, 120), 0);
+}
+
+#[cfg(test)]
+mod opening_tests {
+    use super::{deploy_tick, opening_delay};
+
+    #[test]
+    fn adapters_and_raw_waves_get_the_same_opening_once() {
+        assert_eq!(opening_delay(None), (120, 4.0));
+        assert_eq!(opening_delay(Some(4.0)), (120, 0.0));
+        assert_eq!(opening_delay(Some(0.0)), (0, 0.0));
+        assert_eq!(opening_delay(Some(3.5)), (105, 0.0));
+    }
+
+    #[test]
+    fn opening_slots_are_five_ticks_apart_with_a_bounded_tail() {
+        let ticks: Vec<_> = (0..9).map(|slot| deploy_tick(slot, 120)).collect();
+        assert_eq!(ticks, [0, 5, 10, 15, 20, 25, 30, 35, 40]);
+        assert_eq!(deploy_tick(8, 25), 25);
+        assert_eq!(deploy_tick(1, 0), 0);
+    }
+}
 
 impl Battle {
     pub fn start(&mut self) {
@@ -11,7 +64,8 @@ impl Battle {
         self.started = true;
         self.safe("stageDevices", |b| b.spawn_stage_devices());
         let seq0 = self.deploy_seq;
-        let row_bottom_up = super::content::ids::deploy_row_bottom_up(self); // data config.version.rules.deployOrder
+        let row_bottom_up = !crate::calibration::full()
+            && super::content::ids::deploy_row_bottom_up(self); // data config.version.rules.deployOrder
         let lists: Vec<Vec<UId>> = (0..self.players.len()).map(|pi| {
             let mirror = self.players[pi].mirror;
             let mut l: Vec<UId> = self.players[pi].units.iter().copied().filter(|&u| matches!(self.units[u].kind, Kind::Op | Kind::Token)).collect();
@@ -26,11 +80,48 @@ impl Battle {
             l
         }).collect();
         self.start_deploying = true;
+        let stagger = self.opening_ticks > 0 && crate::calibration::full();
+        let mut slot = 0;
+        let mut last = 0;
         for kind in [Kind::Op, Kind::Token] {
             let per: Vec<Vec<UId>> = lists.iter().map(|l| l.iter().copied().filter(|&u| self.units[u].kind == kind && !self.units[u].defer_deploy).collect()).collect();
             let n = per.iter().map(|l| l.len()).max().unwrap_or(0);
-            for i in 0..n { for l in &per { if let Some(&u) = l.get(i) { self.safe("initialDeploy", |b| b.deploy(u, DeployOpts { initial: true, ..Default::default() })); } } }
+            if kind == Kind::Op && self.kind == "normal" && stagger && crate::calibration::full() {
+                self.opening_sp_phase = prebuild_phase(n, self.round, self.opening_ticks);
+                // Test one extra prebuild poll at the queue boundary.
+                // Do not move the first wave or any deployment.
+
+            }
+            for i in 0..n {
+                last = if !stagger { 0 } else { deploy_tick(slot, self.opening_ticks) };
+                for &u in per.iter().filter_map(|l| l.get(i)) {
+                    if last == 0 {
+                        self.initial_deploy(u);
+                    } else {
+                        // Not yet deployed is distinct from down and eligible
+                        // for automatic redeployment.
+                        self.units[u].respawn_at = f64::INFINITY;
+                        self.after(last as f64 * self.dt, Rc::new(move |b, _| b.initial_deploy(u)), Owner::None, false);
+                    }
+                }
+                slot += 1;
+            }
         }
+        if last > 0 {
+            self.after(last as f64 * self.dt, Rc::new(move |b, _| b.finish_deployments(seq0)), Owner::None, false);
+        } else {
+            self.finish_deployments(seq0);
+        }
+    }
+
+    fn initial_deploy(&mut self, u: UId) {
+        self.safe("initialDeploy", |b| b.deploy(u, DeployOpts { initial: true, ..Default::default() }));
+        if self.opening_sp_phase != 0 && self.units[u].kind == Kind::Op && self.units[u].deployed {
+            self.phase_initial_recovery(u);
+        }
+    }
+
+    fn finish_deployments(&mut self, seq0: u64) {
         self.start_deploying = false;
         let mut summons: Vec<UId> = self.ally_units.iter().copied().filter(|&u| { let x = &self.units[u]; x.kind == Kind::Token && x.alive && x.deployed && x.deploy_seq > seq0 }).collect();
         summons.sort_by_key(|&u| self.units[u].deploy_seq);
@@ -39,6 +130,12 @@ impl Battle {
             let u = self.ally_units[i];
             if self.units[u].kind == Kind::Op && self.units[u].alive && self.units[u].carry.get("down").and_then(|x| x.as_bool()) == Some(true) { self.safe("forcedExit", |b| { b.units[u].hp = 0.0; b.retreat(u, super::FORCED_EXIT, false, false); }); }
         }
+        {
+            self.emit_battle_start(seq0);
+        }
+    }
+
+    fn emit_battle_start(&mut self, seq0: u64) {
         let mut c = Ctx::default();
         self.emit("battleStart", &mut c);
         // 联防 restores the previous phase's state after the opening effects set the new stats (HP ratio for an operator, SP for
@@ -63,34 +160,70 @@ impl Battle {
         }
     }
 
+    fn step_allies(&mut self, dt: f64) {
+        // Include summons appended during the tick, as in the upstream loop.
+        let mut i = 0;
+        while i < self.ally_units.len() && self.end_req.is_none() {
+            let u = self.ally_units[i];
+            i += 1;
+            if !self.units[u].alive || !self.units[u].deployed { continue; }
+            if self.units[u].skill.is_some() { self.skill_tick(u, dt); }
+            if self.units[u].alive && self.units[u].kind != Kind::Device {
+                super::ai::update_ally(self, u, dt);
+            }
+        }
+    }
+
     pub fn step(&mut self) {
         if self.finished || self.stepping { return; }
         self.stepping = true;
+        self.fresh_contacts.clear();
+        self.spent_slots.clear();
+        self.contact_positions.clear();
+        let lifts = std::mem::take(&mut self.lift_releases);
         if !self.started && self.phase_ok() { self.start(); }
         let dt = self.dt;
         if self.phase_ok() { self.run_scheduled(); }
         if self.phase_ok() { self.process_spawns(); }
-        if self.phase_ok() { for p in self.players.iter_mut() { p.dp = crate::jsmath::min(self.flags.dp_max, p.dp + self.flags.dp_per_sec * dt); } }
+        if self.phase_ok() { for p in self.players.iter_mut() { p.dp = crate::jsmath::min(self.flags.dp_max, p.dp + self.flags.dp_per_sec * dt * if p.dp_floor < 0.0 && p.dp < 0.0 { 0.5 } else { 1.0 }); } }
         if self.phase_ok() { self.tick_buffs(dt); }
+        // Release before a new scan, but after buff expiry. A newly
+        // started stealth recovery must get its full duration.
+        for (e, blocker, seq) in lifts {
+            if self.phase_ok() && self.units[e].blocked_by == Some(blocker)
+                && self.units[blocker].deploy_seq == seq && self.units[e].s().flags.has("levitate") {
+                self.unblock(e);
+            }
+        }
         if self.phase_ok() { super::ai::note_attack_commit(self, dt); }
+        let normal = self.kind == "normal";
+        // Resolve one contact scan after movement and retirement, before allies
+        // and projectile impacts. The optional trace only samples positions.
+        let contacts_after_move = normal && crate::calibration::full();
         if self.phase_ok() {
+            if contacts_after_move && self.has_hook("scanDelta") {
+                self.contact_positions.resize(self.units.len(), None);
+                for &e in &self.enemies {
+                    let u = &self.units[e];
+                    if u.alive && !u.hidden { self.contact_positions[e] = Some((u.x, u.y)); }
+                }
+            }
+            if !self.static_pulls.is_empty() { self.update_static_pulls(); }
             let list = self.enemies.clone();
             for e in list { if self.end_req.is_some() { break; } if !self.units[e].alive || self.units[e].kind == Kind::Device { continue; } super::ai::update_enemy(self, e, dt); self.clamp_pos(e); }
         }
         self.compact_enemies();
+        if contacts_after_move && self.phase_ok() { self.scan_ground_contacts(); }
         if self.phase_ok() { self.build_enemy_index(); }
-        if self.phase_ok() {
-            let mut i = 0;
-            while i < self.ally_units.len() && self.end_req.is_none() {
-                let u = self.ally_units[i];
-                i += 1;
-                if !self.units[u].alive || !self.units[u].deployed { continue; }
-                if self.units[u].skill.is_some() { self.skill_tick(u, dt); }
-                if self.units[u].alive && self.units[u].kind != Kind::Device { super::ai::update_ally(self, u, dt); }
-            }
-        }
+        if self.phase_ok() { self.step_allies(dt); }
+
         if self.phase_ok() { self.emit_rate_changes(); }
         if self.phase_ok() { self.projectiles_update(dt); }
+        // Integrate each pushed body once, after all ordinary impulses.
+        if (!self.pushes.is_empty() || !self.pulls.is_empty()) && self.phase_ok() { self.step_pushes(); }
+
+        // Still exactly one scan per deployment-relative third frame.
+
         if self.phase_ok() { self.check_redeploys(); }
         if self.phase_ok() { self.boss_sync(); }
         if self.has_hook("tick") && self.phase_ok() { let mut c = Ctx { dt, ..Default::default() }; self.emit("tick", &mut c); }
@@ -118,6 +251,11 @@ impl Battle {
             let r = crate::jsmath::round(iv * 1000.0) / 1000.0;
             if self.units[u].rate_sent == Some(r) { continue; }
             self.units[u].rate_sent = Some(r);
+            if self.has_hook("intervalChange") {
+                let mut ctx = Ctx { unit: Some(u), amount: iv, ..Default::default() };
+                ctx.extra.insert("aspd".into(), self.units[u].s().aspd.into());
+                self.emit("intervalChange", &mut ctx);
+            }
         }
     }
 

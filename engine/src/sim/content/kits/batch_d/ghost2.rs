@@ -77,6 +77,7 @@ pub fn ghost2(b: &mut Battle, u: UId) -> Kit {
                 }));
             }),
             Rc::new(move |bt: &mut Battle, unit: UId| { // 阿戈尔的深邃
+                if crate::sim::roster::enabled(bt) { return; }
                 if abyss_hp == 0.0 || abyss_hp.is_nan() { return; }
                 bt.on("battleStart", Rc::new(move |b2: &mut Battle, _c: &mut Ctx| {
                     let list = match b2.units[unit].player { Some(p) => b2.players[p].units.clone(), None => vec![] };

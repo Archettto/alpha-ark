@@ -291,6 +291,7 @@ pub fn whitw2(b: &mut Battle, u: UId) -> Kit {
 
     // 叙拉古的荣幸: one team effect per player, the strongest copy's numbers
     let honor = Rc::new(move |b: &mut Battle, unit: UId| {
+        if crate::sim::roster::enabled(b) { return; }
         type Sira = RefCell<Vec<(Option<String>, Rc<Cell<(f64, f64)>>)>>;
         let all: Rc<Sira> = match b.ext.get("whitw2:siracusa").and_then(|x| x.clone().downcast::<Sira>().ok()) { Some(s) => s, None => { let s: Rc<Sira> = Default::default(); b.ext.insert("whitw2:siracusa", s.clone()); s } };
         let oid = b.units[unit].owner_id.clone();
