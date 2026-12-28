@@ -157,7 +157,8 @@ pub fn battle_gains(gn: &Gains, d: &Data, round: i64, ops: &[OpSnap], active: &[
             if gb >= 0.95 * c { let pv = get(&potential[i], &b).unwrap_or(gb); let nv = crate::jsmath::min(c * (1.0 + mb) + add, pv); set(&mut per_op[i].1, &b, nv); }
         }
     }
-    // 3. gifts
+    // 3. gifts (two 华法琳 of one form on one target: one copy, realfix WFLSAME)
+    let mut given: Vec<(CId, u32)> = vec![];
     for o in ops {
         let tr = &gn.traits[o.id as usize];
         let lk = match &tr.link { Some(l) => l.clone(), None => continue };
@@ -171,6 +172,7 @@ pub fn battle_gains(gn: &Gains, d: &Data, round: i64, ops: &[OpSnap], active: &[
                     for e in per_op[ti].1.iter_mut() { e.1 += add * e.1 / per; }
                 }
                 Link::Grant { add, cap } => {
+                    if crate::realfix::on(crate::realfix::WFLSAME) { if given.contains(&(o.id, t)) { continue; } given.push((o.id, t)); }
                     let v = crate::jsmath::min(cap, add * gn.skill_acts(d, ops[ti].id));
                     for b in &own { let cur = get(&per_op[ti].1, b).unwrap_or(0.0); set(&mut per_op[ti].1, b, cur + v); }
                 }

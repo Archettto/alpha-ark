@@ -27,7 +27,7 @@ class Run:
         self.d = d
         self.meta = json.load(open(os.path.join(d, 'tok.json')))
         g = json.load(open(os.path.join(d, 'games.json')))
-        self.games, self.N, self.K, self.D = g['games'], g['N'], g['K'], g['D']
+        self.raw = g; self.games, self.N, self.K, self.D = g['games'], g['N'], g['K'], g['D']   # raw: the whole games.json
         TI, TF, T = self.meta['TI'], self.meta['TF'], self.meta['T']
         m = lambda f, dt, shape=None: np.memmap(os.path.join(d, f), dtype=dt, mode='r', shape=shape)
         self.tn = np.fromfile(os.path.join(d, 'tn.u8'), np.uint8).astype(np.int64)
@@ -47,12 +47,24 @@ class Run:
         self.logp = np.fromfile(os.path.join(d, 'logp.f32'), np.float32)
         self.value = np.fromfile(os.path.join(d, 'value.f32'), np.float32)
         self.round = np.fromfile(os.path.join(d, 'round.i16'), np.int16)
-        self.obs = m('obs.f16', np.float16, (self.N, self.D)) if obs and os.path.exists(os.path.join(d, 'obs.f16')) else None
+        self.obs = m('obs.f16', np.float16, (self.N, self.D)) if obs and os.path.exists(os.path.join(d, 'obs.f16')) and os.path.getsize(os.path.join(d, 'obs.f16')) else None   # (SH_NO_OBS=1: an empty file)
         tm = self.meta.get('team')   # 联合模拟: the teammate input per step (or None)
         self.tmu = m('tmu.i16', np.int16, (self.N, tm['N'], tm['U'], tm['UI'])) if tm and self.N else None
         self.tmf = m('tmf.f16', np.float16, (self.N, tm['N'], tm['F'])) if tm and self.N else None
         # SH_POOL_FEAT (tok.json "pool"): tp.f16, the pool-copies input per token (model.py pool=True), else None
         self.tp = m('tp.f16', np.float16, (T,)) if self.meta.get('pool') and T else None
+        # ECON_LAYOUT_CHOICE (tok.json "lay": LAYF): ly.f16, LAYF floats per T_LAYOUT (14) candidate (model.py lay=True); a layout step's
+        # candidates are all of that type. islay[s]: step s is one; lyoff[s]: its first row in ly (N + 1 entries). None without it
+        # ECON_SWAP's T_SWAP (15) candidates have their rows in the same file, and islay counts their steps too (ct tells them apart)
+        self.ly = self.islay = self.lyoff = None
+        if self.meta.get('lay'):
+            LF = int(self.meta['lay'])
+            first = self.ct[self.koff[:-1]] if self.N else np.zeros(0, np.uint8)
+            self.islay = (self.kc > 0) & ((first == 14) | (first == 15))
+            nl = np.where(self.islay, self.kc, 0)
+            assert int(nl.sum()) == int((self.ct >= 14).sum()), 'ly: a layout step with candidates of other types'
+            self.lyoff = np.concatenate([[0], np.cumsum(nl)])
+            self.ly = m('ly.f16', np.float16, (int(nl.sum()), LF)) if nl.sum() else np.zeros((0, LF), np.float16)
 
     def step(self, s):
         t0, t1, k0, k1 = self.toff[s], self.toff[s + 1], self.koff[s], self.koff[s + 1]
@@ -125,6 +137,12 @@ def check(run, max_steps=20000, seed=0):
             elif t in (T_FIELD, T_BENCH): want = [(p0, TY_UNIT, 1, A)]
             elif t == T_LINK: want = [(p0, TY_UNIT, 1, A), (p1, TY_UNIT, 1, B)]
             elif t == T_EQUIP: want = [(p0, TY_UNIT, 1, B), (p1, TY_ITEM, 1, I)]
+            if t == 15:   # ECON_SWAP: the operator coming in (整备区) and the one leaving (fielded); candidate 0 (the lineup as it is) none
+                n_ptr += 1
+                if j == 0: bad['ptr'] += int(p0 != -1 or p1 != -1)
+                elif p0 < 0 or p1 < 0: bad['ptr_missing'] += 1
+                elif ti[p0, 0] != TY_UNIT or ti[p1, 0] != TY_UNIT or ti[p0, 11] != 2 or ti[p1, 11] != 1: bad['ptr'] += 1
+                continue
             if want is None:
                 if p0 != -1 or p1 != -1: bad['ptr'] += 1
                 continue

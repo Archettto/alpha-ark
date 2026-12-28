@@ -90,6 +90,13 @@ pub struct AttnNet {
     team: Option<(Vec<f32>, Lin, Lin)>,
     /// SH_POOL_FEAT's input (crate::econ::tokens pool_feat; tensor pool_emb.weight, NTYPE × d): token t gets p_t · pool_emb[type]; None: a net without it
     pool: Option<Vec<f32>>,
+    /// ECON_LAYOUT_CHOICE's input (crate::laychoice; tensors lay.weight / lay.bias, LAYF → d, and lay_b0.b): a T_LAYOUT candidate's q0 gets
+    /// lay(symlog(features)), and candidate 0 of a layout decision lay_b0 on its logit; None: a net without it (it makes no layout decision)
+    lay: Option<(Lin, f32)>,
+    /// ECON_SWAP's input (crate::swapchoice; tensors swp.weight / swp.bias, LAYF → d, swa.weight / swb.weight, d → d, swp_b0.b): a T_SWAP candidate's q0 gets
+    /// swp(symlog(features)) + swa · h[the operator coming in] + swb · h[the one leaving], and its pointers go nowhere else; swp_b0 on candidate 0's logit; None: a
+    /// net without it (it makes no swap decision)
+    swap: Option<(Lin, Lin, Lin, f32)>,
 }
 
 /// 0.5 x (1 + erf(x / √2)) (PyTorch's exact GELU); erf by Abramowitz–Stegun 7.1.28 (|error| ≤ 3e-7, no exp: four squarings)
@@ -139,6 +146,10 @@ impl AttnNet {
     }
     /// the net reads the 联合模拟 teammate input (crate::econ::team)
     pub fn has_team(&self) -> bool { self.team.is_some() }
+    /// the net has ECON_LAYOUT_CHOICE's layout input (crate::laychoice): only such a net makes the layout decision
+    pub fn has_lay(&self) -> bool { self.lay.is_some() }
+    /// the net has ECON_SWAP's input (crate::swapchoice): only such a net makes the swap decision
+    pub fn has_swap(&self) -> bool { self.swap.is_some() }
     pub fn load(path: &str) -> AttnNet {
         let spec: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}.json", path)).expect("attn spec")).unwrap();
         let buf = std::fs::read(path).expect("attn weights");
@@ -191,6 +202,14 @@ impl AttnNet {
             xq: xpart(0), xk: xpart(1), xv: xpart(2), xout: lin("xattn.out_proj"),
             oln: ln("out.0"), o1: lin("out.1"), o2: lin("out.3"),
             team, pool: ts.get("pool_emb.weight").map(|t| { assert_eq!(t.0, vec![NTYPE, d], "{}: pool_emb.weight shape", path); t.1.clone() }),
+            lay: ts.get("lay.weight").map(|t| {
+                assert_eq!(t.0, vec![d, crate::laychoice::LAYF], "{}: lay.weight shape (this build's LAYF = {})", path, crate::laychoice::LAYF);
+                (lin("lay"), g("lay_b0.b").1[0])
+            }),
+            swap: ts.get("swp.weight").map(|t| {
+                assert_eq!(t.0, vec![d, crate::laychoice::LAYF], "{}: swp.weight shape (this build's LAYF = {})", path, crate::laychoice::LAYF);
+                (lin("swp"), lin("swa"), lin("swb"), g("swp_b0.b").1[0])
+            }),
         }
     }
 
@@ -198,7 +217,9 @@ impl AttnNet {
 
     /// (candidate logits, value) for one decision: its tokens (ids `ti` n × TI, features `tf` n × TF, pointers per
     /// candidate) and candidates
-    pub fn forward(&self, w: &mut AttnWork, ti: &[i16], tf: &[f32], ptr: &[[i16; 2]], cands: &[Cand], tm: Option<&Team>, pool: Option<&[f32]>) -> (Vec<f32>, f32) {
+    /// (`ly`: ECON_LAYOUT_CHOICE's LAYF floats per T_LAYOUT candidate, Toks.ly; ignored by a net without the layout input)
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward(&self, w: &mut AttnWork, ti: &[i16], tf: &[f32], ptr: &[[i16; 2]], cands: &[Cand], tm: Option<&Team>, pool: Option<&[f32]>, ly: Option<&[f32]>) -> (Vec<f32>, f32) {
         let d = self.d;
         let n = ti.len() / TI;
         // ---- token embeddings
@@ -304,11 +325,33 @@ impl AttnNet {
         self.lb.fwd(&eb, kc, &mut tmp); for (a, &b) in q0.iter_mut().zip(&tmp) { *a += b; }
         self.li.fwd(&ei, kc, &mut tmp); for (a, &b) in q0.iter_mut().zip(&tmp) { *a += b; }
         self.ldyn.fwd(&dy, kc, &mut tmp); for (a, &b) in q0.iter_mut().zip(&tmp) { *a += b; }
+        // ECON_LAYOUT_CHOICE: lay(symlog(features)) on each T_LAYOUT candidate's q0 (rows of `ly` in candidate order)
+        let is_swap = cands[0].t == super::cands::T_SWAP;
+        let lay_on = !is_swap && self.lay.is_some() && ly.map(|l| !l.is_empty()).unwrap_or(false);
+        if let (true, Some((ll, _)), Some(l)) = (lay_on, &self.lay, ly) {
+            let lf = crate::laychoice::LAYF;
+            let js: Vec<usize> = (0..kc).filter(|&j| cands[j].t == super::cands::T_LAYOUT).collect();
+            assert_eq!(l.len(), js.len() * lf, "attn: {} layout features for {} layout candidates", l.len(), js.len());
+            let x: Vec<f32> = l.iter().map(|&v| symlog(h16(v))).collect();
+            ll.fwd(&x, js.len(), &mut tmp);
+            for (r, &j) in js.iter().enumerate() { for k in 0..d { q0[j * d + k] += tmp[r * d + k]; } }
+        }
+        // ECON_SWAP: a swap decision's candidates are all T_SWAP
+        if let (true, Some((ls, la, lb, _)), Some(l)) = (is_swap, &self.swap, ly) {
+            assert!(l.len() == kc * crate::laychoice::LAYF && cands.iter().all(|c| c.t == super::cands::T_SWAP), "attn: {} swap features for {} candidates", l.len(), kc);
+            let x: Vec<f32> = l.iter().map(|&v| symlog(h16(v))).collect();
+            ls.fwd(&x, kc, &mut tmp); for (a, &b) in q0.iter_mut().zip(&tmp) { *a += b; }
+            for (s, m) in [la, lb].into_iter().enumerate() {
+                let mut hp = vec![0f32; kc * d];
+                for j in 0..kc { let p = ptr[j][s]; if p >= 0 { hp[j * d..(j + 1) * d].copy_from_slice(Self::row(&h, d, p as usize)); } }
+                m.fwd(&hp, kc, &mut tmp); for (a, &b) in q0.iter_mut().zip(&tmp) { *a += b; }
+            }
+        }
         let mut qin = vec![0f32; kc * 4 * d];
         for (j, c) in cands.iter().enumerate() {
             let r = &mut qin[j * 4 * d..(j + 1) * 4 * d];
             for k in 0..d { r[k] = q0[j * d + k] + self.ctemb[c.t as usize * d + k] + self.yemb[c.y as usize * d + k]; }
-            for (s, p) in ptr[j].iter().enumerate() { if *p >= 0 { r[(1 + s) * d..(2 + s) * d].copy_from_slice(Self::row(&h, d, *p as usize)); } }
+            for (s, p) in ptr[j].iter().enumerate() { if *p >= 0 && !is_swap { r[(1 + s) * d..(2 + s) * d].copy_from_slice(Self::row(&h, d, *p as usize)); } }
             r[3 * d..].copy_from_slice(&h[..d]);
         }
         self.q1.fwd(&qin, kc, &mut tmp);
@@ -326,9 +369,14 @@ impl AttnNet {
         for a in tmp.iter_mut() { *a = gelu(*a); }
         self.o2.fwd(&tmp, kc, &mut w.y);
         lg.copy_from_slice(&w.y[..kc]);
+        // ECON_LAYOUT_CHOICE: lay_b0 on candidate 0 of a layout decision (model.py: ct[:, 0] == T_LAYOUT)
+        if let Some((_, b0)) = &self.lay { if cands[0].t == super::cands::T_LAYOUT { lg[0] += *b0; } }
+        if let (true, Some((_, _, _, b0))) = (is_swap, &self.swap) { lg[0] += *b0; }   // ECON_SWAP: swp_b0 likewise
         (lg, value)
     }
 }
 
 /// forward on an SH_TOK token set (crate::econ::tokens::Toks)
-pub fn forward_toks(net: &AttnNet, w: &mut AttnWork, tk: &Toks, cands: &[Cand]) -> (Vec<f32>, f32) { net.forward(w, &tk.i, &tk.f, &tk.ptr, cands, tk.tm.as_deref(), if tk.p.is_empty() { None } else { Some(&tk.p) }) }
+pub fn forward_toks(net: &AttnNet, w: &mut AttnWork, tk: &Toks, cands: &[Cand]) -> (Vec<f32>, f32) {
+    net.forward(w, &tk.i, &tk.f, &tk.ptr, cands, tk.tm.as_deref(), if tk.p.is_empty() { None } else { Some(&tk.p) }, if tk.ly.is_empty() { None } else { Some(&tk.ly) })
+}

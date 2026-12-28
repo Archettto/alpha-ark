@@ -76,6 +76,27 @@ def route_map(stage, routes):
     return m
 
 
+# The second route input (a generator with cfg.routes = 2). route_map above reads every route of the round's template:
+# also those no enemy of this round takes, a flyer's as a straight line, a walker's without the crates, one per route however many
+# enemies are on it, and a leader round's on rows 0-5 while the board shows that field on rows 7-12 (so there it marked nothing an
+# operator could reach). route_map2 reads the ways the enemies really take, state wave.ways (engine/src/ways.rs).
+WAY_W = 0.25         # the unit of the weights: an enemy counts 1/4 (the values stay in the range of the first input's route counts)
+WAY_LEADER = 10      # a leader counts as this many enemies (bot.rs LEADER_WEIGHT)
+
+
+def route_map2(ways):
+    """(G, 3) float32: the enemies on the ground ways through the tile, the best progress toward the exit on one, the enemies on
+    the ways only anti-air attacks reach; engine/src/gen.rs route_map2 the same."""
+    if ways is None: raise ValueError('the state has no wave.ways: its engine is from before src/ways.rs')
+    m = np.zeros((G, 3), np.float32)
+    for w in ways:
+        L = max(1, len(w['t']) - 1); n = (w['n'] + WAY_LEADER * w['b']) * WAY_W
+        for k, i in enumerate(a * NC + b for a, b in w['t']):
+            if not w['f']: m[i, 1] = max(m[i, 1], k / L)
+        for i in {a * NC + b for a, b in w['t']}: m[i, 2 if w['f'] else 0] += n
+    return m
+
+
 # ---- positional prep layers (exp/teacher2.mjs prepPositional), deterministic per layout ----
 GAR = Fe.GAR
 

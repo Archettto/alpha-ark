@@ -12,12 +12,32 @@ log σ(g_i) + log p(tile, dir | i) for a tile, log σ(−g_i) for staying (g: mo
 returned one column wider (NT·4 + 1), so the sampling, the entropy, the KL and the replay below are the same code; a slot that
 stayed has cur_t = −2.
 """
+import os
+
 import torch
 import torch.nn.functional as F
 
 from model import geometry, masked_logsoftmax
 
 NEG = -1e9
+
+
+def gate_greedy(model):
+    """the greedy choice of the summon phase, as engine/src/gen.rs summon_gate_greedy: True = field or stay first, then the best tile
+    (a generator on the real ways, cfg.routes 2); False = the joint argmax, which sets the whole "stay" probability against one tile's
+    share of "field" (an older one). SH_SUMMON_GREEDY=gate | joint overrides both"""
+    v = os.environ.get('SH_SUMMON_GREEDY') or ''
+    if v not in ('', 'gate', 'joint'): raise ValueError(f'SH_SUMMON_GREEDY={v}: gate or joint')
+    return v == 'gate' if v else model.cfg.get('routes', 1) == 2
+
+
+def greedy_ok(bt, lpl, sel, legal, gate):
+    """the entries [B,P,NT·4(+1)] a greedy step may take; gate: in the summon phase σ(g) ≥ 0.5 fields, then the best tile"""
+    ok = legal & sel[:, :, None]
+    if gate and 'late' in bt:
+        tiles = legal[:, :, :-1].any(2); field = tiles & (lpl[:, :, -1] <= -0.6931471)
+        ok = ok & torch.cat([(field | ~bt['late'])[:, :, None].expand(-1, -1, legal.shape[2] - 1), (~field)[:, :, None]], 2)
+    return ok
 
 
 def step_dists(model, bt, cur_t, cur_d, geo, xmask, prio):
@@ -81,7 +101,7 @@ def decode(model, B_, tb, mode='sample', temp=1.0, gen=None, amp=None):
     """B_: online.Batch. → cur_t, cur_d [B,T], logp [B] (temperature 1), act_i / act_td / lp_step [B,S], ent [B] (sum of
     per-step entropies), ok [B] (every operator placed)"""
     bt = B_.bt
-    model.eval()
+    model.eval(); gate = gate_greedy(model)
     geo = geometry(tb, bt['frg'], bt['tiles'], bt['route'])
     cur_t, cur_d = B_.init_cur()
     B, P = bt['fsl'].shape
@@ -97,7 +117,7 @@ def decode(model, B_, tb, mode='sample', temp=1.0, gen=None, amp=None):
         if not act.any(): break
         NT4 = lpl.shape[2]
         if mode == 'greedy':
-            joint = (lpp[:, :, None] + lpl).masked_fill(~(legal & sel[:, :, None]), NEG).reshape(B, -1)
+            joint = (lpp[:, :, None] + lpl).masked_fill(~greedy_ok(bt, lpl, sel, legal, gate), NEG).reshape(B, -1)
             a = joint.argmax(1); i = a // NT4; td = a % NT4
         else:
             pi = torch.softmax(lpp / temp, 1) if temp != 1.0 else lpp.exp()

@@ -39,6 +39,10 @@
 //! and a stack copy by the stack's uid (one row per copy fielded); a summon left out goes back to the 整备区
 //! (teach::realize_plan). A state without "summons", or a bundle without the phase, runs as before.
 //!
+//! Routes (src/ways.rs): a bundle with cfg.routes = 2 (SHGENRS5) was trained on the ways the round's enemies really
+//! take (state wave.ways: only the ones in use, weighted by the enemies on them, a leader round's on the board's rows); any other
+//! bundle keeps the first route input, every route of the round's template, as it was trained. The scorer keeps the first one.
+//!
 //! Numerics: float32 as torch on the CPU. Matrix products sum over the inner dimension in order with fused multiply-adds
 //! from zero and add the bias last (an sgemm micro-kernel's order), identically on every instruction set (scalar, AVX2,
 //! AVX-512, NEON) and whatever the batch, so a layout does not depend on the node; the attention softmax sums in f64 (torch's
@@ -110,6 +114,9 @@ struct Net {
 /// model.SUMMON_ROWS / online.KO
 const SUMMON_ROWS: usize = 64;
 const KO: usize = 16;
+/// common.WAY_W / WAY_LEADER: the unit of the route weights (cfg.routes = 2) and the enemies a leader counts as
+const WAY_W: f32 = 0.25;
+const WAY_LEADER: f64 = 10.0;
 
 // ---------------------------------------------------------------------------------------------------------------
 // tables (export_gen_rs.py `tab`)
@@ -145,7 +152,8 @@ fn terrain_field(v: &Value) -> Option<(Vec<String>, Vec<Vec<u8>>)> {
     Some((names, rows))
 }
 
-pub struct GenRs { net: Net, tab: Tab, pub path: String, pub version: String, isa: IsaKind }
+/// routes2: the bundle was trained on the real ways (cfg.routes = 2); else on the template's routes
+pub struct GenRs { net: Net, tab: Tab, routes2: bool, pub path: String, pub version: String, isa: IsaKind }
 
 fn pairs(v: &Value) -> Vec<(i32, i32)> {
     v.as_array().map(|a| a.iter().filter_map(|x| { let x = x.as_array()?; Some((x.first()?.as_f64()? as i32, x.get(1)?.as_f64()? as i32)) }).collect()).unwrap_or_default()
@@ -157,8 +165,8 @@ impl GenRs {
     pub fn load(path: &str) -> Result<GenRs, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("ECON_GEN_RS {}: {}", path, e))?;
         // SHGENRS2: the same format with trained terrain weights (so an sh_env from before the terrain input refuses it);
-        // SHGENRS3: with the layer-potential input
-        if bytes.len() < 16 || (&bytes[..8] != b"SHGENRS1" && &bytes[..8] != b"SHGENRS2" && &bytes[..8] != b"SHGENRS3" && &bytes[..8] != b"SHGENRS4") { return Err(format!("ECON_GEN_RS {}: not an export_gen_rs.py bundle", path)); }
+        // SHGENRS3: with the layer-potential input; SHGENRS5: trained on the real ways (cfg.routes = 2, Tab::route_map2)
+        if bytes.len() < 16 || (&bytes[..8] != b"SHGENRS1" && &bytes[..8] != b"SHGENRS2" && &bytes[..8] != b"SHGENRS3" && &bytes[..8] != b"SHGENRS4" && &bytes[..8] != b"SHGENRS5") { return Err(format!("ECON_GEN_RS {}: not an export_gen_rs.py bundle", path)); }
         let hl = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
         let head: Value = serde_json::from_slice(&bytes[16..16 + hl]).map_err(|e| format!("ECON_GEN_RS {}: header: {}", path, e))?;
         let blob = &bytes[16 + hl..];
@@ -166,6 +174,8 @@ impl GenRs {
         let cfg = &head["cfg"];
         let u = |k: &str| cfg[k].as_u64().unwrap_or_else(|| panic!("ECON_GEN_RS: cfg.{}", k)) as usize;
         let (d, heads, dh, fs, fg, fe, nb, nl) = (u("d"), u("heads"), u("dh"), u("FS"), u("FG"), u("FE"), u("NB"), u("L"));
+        let routes2 = match cfg["routes"].as_u64().unwrap_or(1) { 1 => false, 2 => true, x => return Err(format!("ECON_GEN_RS {}: cfg.routes {} is not known here", path, x)) };
+        if routes2 != (&bytes[..8] == b"SHGENRS5") { return Err(format!("ECON_GEN_RS {}: the header and cfg.routes disagree", path)); }
         if cfg["cond_start"].as_u64().unwrap_or(0) != 0 { return Err("ECON_GEN_RS: cond_start generators are not ported".into()); }
         let mut tens: HashMap<String, (Vec<usize>, usize)> = HashMap::new();
         for t in head["tensors"].as_array().unwrap() {
@@ -243,7 +253,7 @@ impl GenRs {
                 v["v"].as_object().map(|o| o.iter().map(|(ok, ov)| (ok.clone(), pairs(ov))).collect()).unwrap_or_default()))).collect()).unwrap_or_default() };
         if net.gate.is_some() && t.get("sumids").is_none() { return Err(format!("ECON_GEN_RS {}: the summon phase without tab.sumids", path)); }
         if net.fs != 8 + tab.nbond + tab.ngk || net.fg != 8 + 3 * tab.nbond || net.fe != tab.ne { return Err("ECON_GEN_RS: the tables do not match the weights".into()); }
-        Ok(GenRs { net, tab, path: path.to_string(), version: t["version"].as_str().unwrap_or("?").to_string(), isa: IsaKind::detect() })
+        Ok(GenRs { net, tab, routes2, path: path.to_string(), version: t["version"].as_str().unwrap_or("?").to_string(), isa: IsaKind::detect() })
     }
 }
 
@@ -256,6 +266,8 @@ impl GenRs {
     pub fn has_lp(&self) -> bool { self.net.lpg.is_some() }
     /// the bundle has the summon phase (sumemb / gate): a state with "summons" gets a layout that fields them
     pub fn has_summon(&self) -> bool { self.net.gate.is_some() }
+    /// the route input reads the ways the enemies really take (state wave.ways)
+    pub fn has_ways(&self) -> bool { self.routes2 }
 }
 
 fn load_env(var: &str) -> Option<GenRs> {
@@ -291,7 +303,7 @@ struct Feats {
     tiles: Vec<i32>, tcls: Vec<u8>, route: Vec<[f32; 3]>,
     fsl: Vec<usize>, xm: Option<Vec<bool>>, prio: Vec<bool>, pinned: Vec<bool>,
     /// layer potential (a bundle with the lp table): the fielded operators' pair values lpv [P × P] (lpfeat::scaled) and holder
-    /// kinds lpk [P]; empty without
+    /// kinds lpk [P] (+ 4 × group for twins of a trait an operator takes once, LpTab::twins; cfg.routes = 2 only: an older bundle keeps the inputs it was trained on); empty without
     lpv: Vec<f32>, lpk: Vec<u8>,
     /// the summon phase (sm_on: the bundle has it and the state carries "summons"): the pieces in slot order (the board, the
     /// stacks' copies, the bench — online.feats' s_enc), per fielded slot late / the summoner's index in fsl (−1) / the range rule
@@ -301,6 +313,13 @@ struct Feats {
 /// online.feats' rows: how a slot enters the plan
 #[derive(Clone)]
 enum Row { None, Fix(Value, String, String), Op(Value), Sm(Value) }
+/// the greedy decoding of the summon phase. gate: the gate alone decides field or stay, then the best tile; joint: the argmax over the tiles and "stay" together,
+/// where one tile's share of "field" stands against the whole of "stay". A bundle on the real ways (cfg.routes = 2) is played with gate, an older one as it was
+/// released, with joint; SH_SUMMON_GREEDY=gate | joint sets it for every bundle
+fn summon_gate_greedy(routes2: bool) -> bool {
+    static G: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    G.get_or_init(|| match std::env::var("SH_SUMMON_GREEDY").as_deref() { Ok("") | Err(_) => None, Ok("gate") => Some(true), Ok("joint") => Some(false), Ok(x) => panic!("SH_SUMMON_GREEDY={x}: gate or joint") }).unwrap_or(routes2)
+}
 /// one summon copy a layout may field (online.summon_copies)
 struct SmCopy { uid: Value, id: String, own: Value, at: Option<String>, j: usize }
 
@@ -419,7 +438,47 @@ impl Tab {
         out
     }
 
-    fn feats(&self, s: &Value, sm: bool) -> Result<Feats, String> {
+    /// common.route_map2: the ways the round's enemies really take (crate::ways) → per tile [enemies on ground ways through it,
+    /// best progress on one, enemies on anti-air ways] in units of 1 / WAY_W enemies, a leader as WAY_LEADER of them
+    fn route_map2(&self, s: &Value) -> Result<Vec<[f32; 3]>, String> {
+        let ways = s["wave"].get("ways").and_then(|x| x.as_array()).ok_or("the state has no wave.ways")?;
+        let mut m = vec![[0f32; 3]; G + 1];
+        for w in ways {
+            let tl = pairs(&w["t"]);
+            let l = (tl.len() as i64 - 1).max(1) as f64;
+            let n = (w["n"].as_f64().unwrap_or(0.0) + WAY_LEADER * w["b"].as_f64().unwrap_or(0.0)) as f32 * WAY_W;
+            let fly = w["f"].as_i64() == Some(1);
+            let mut seen = vec![false; G];
+            for (k, &(a, b)) in tl.iter().enumerate() {
+                if !(0..NR).contains(&a) || !(0..NC).contains(&b) { continue; }
+                let i = (a * NC + b) as usize;
+                if !seen[i] { seen[i] = true; m[i][if fly { 2 } else { 0 }] += n; }
+                if !fly { let v = k as f64 / l; if v > m[i][1] as f64 { m[i][1] = v as f32; } }
+            }
+        }
+        Ok(m)
+    }
+
+    /// the route map of a state's wave per board cell (G + 1 rows), as float16 (online.Batch)
+    fn route_map(&self, stage_s: &str, s: &Value) -> Result<Vec<[f32; 3]>, String> {
+        let mut m = vec![[0f32; 3]; G + 1];
+        for r in s["wave"].get("routes").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+            if !truthy(Some(&r)) || r.as_object().map(|o| o.is_empty()).unwrap_or(false) { continue; }
+            let tl = self.route_tiles(stage_s, &r)?;
+            let l = (tl.len() as i64 - 1).max(1) as f64;
+            let fly = pstr(&r, "m") == Some("FLY");
+            for (k, &(a, b)) in tl.iter().enumerate() {
+                if !(0..NR).contains(&a) || !(0..NC).contains(&b) { continue; }
+                let i = (a * NC + b) as usize;
+                if fly { m[i][2] += 1.0; } else { m[i][0] += 1.0; let v = k as f64 / l; if v > m[i][1] as f64 { m[i][1] = v as f32; } }
+            }
+        }
+        for row in m.iter_mut() { for v in row.iter_mut() { *v = half::f16::from_f32(*v).to_f32(); } }
+        Ok(m)
+    }
+
+    /// routes2: the route input of a cfg.routes = 2 generator (route_map2), else the first one (the scorer's too)
+    fn feats(&self, s: &Value, sm: bool, routes2: bool) -> Result<Feats, String> {
         let orig = s["pieces"].as_array().ok_or("error KeyError('pieces')")?;
         // the summon phase: the stacks' copies get slots of their own, right after the board pieces (the bench operators follow)
         let sm_on = sm && s.get("summons").map(|x| !x.is_null()).unwrap_or(false);
@@ -559,20 +618,7 @@ impl Tab {
                 }
             }
         }
-        // route map → float16 (online.Batch)
-        let mut m = vec![[0f32; 3]; G + 1];
-        for r in s["wave"].get("routes").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
-            if !truthy(Some(&r)) || r.as_object().map(|o| o.is_empty()).unwrap_or(false) { continue; }
-            let tl = self.route_tiles(stage_s, &r)?;
-            let l = (tl.len() as i64 - 1).max(1) as f64;
-            let fly = pstr(&r, "m") == Some("FLY");
-            for (k, &(a, b)) in tl.iter().enumerate() {
-                if !(0..NR).contains(&a) || !(0..NC).contains(&b) { continue; }
-                let i = (a * NC + b) as usize;
-                if fly { m[i][2] += 1.0; } else { m[i][0] += 1.0; let v = k as f64 / l; if v > m[i][1] as f64 { m[i][1] = v as f32; } }
-            }
-        }
-        for row in m.iter_mut() { for v in row.iter_mut() { *v = half::f16::from_f32(*v).to_f32(); } }
+        let m = if routes2 { let mut m = self.route_map2(s)?; for row in m.iter_mut() { for v in row.iter_mut() { *v = half::f16::from_f32(*v).to_f32(); } } m } else { self.route_map(stage_s, s)? };
         // layer potential (lpfeat.state_table): the fielded pieces as layerpot.ops_from_state reads them
         let (lpv, lpk) = match &self.lp {
             None => (vec![], vec![]),
@@ -584,8 +630,9 @@ impl Tab {
                 }).collect();
                 let round = if truthy(s.get("round")) { s["round"].as_f64().unwrap_or(1.0) as i64 } else { 1 };
                 let kind = if truthy(s.get("hidden")) { "hidden" } else if truthy(s.get("boss")) { "final" } else { "normal" };
-                let (v, hk) = crate::lpfeat::pair_table(lt, &units, s.get("bonds"), round, kind);
-                (crate::lpfeat::scaled(&v, &hk), hk)
+                let rk = lt.rate_kind(kind, s.get("wave").and_then(|w| w.get("enemies")).and_then(|e| e.as_object()).into_iter().flat_map(|o| o.keys().map(|k| k.as_str())));
+                let (v, hk) = crate::lpfeat::pair_table_rk(lt, &units, s.get("bonds"), round, kind, &rk);
+                (crate::lpfeat::scaled(&v, &hk), if routes2 { lt.twins(&units, &hk) } else { hk })
             }
         };
         // the summon slots follow the operators
@@ -1112,33 +1159,41 @@ impl GenRs {
             if tj >= nt { return pn; }
             match slot_at[tj] { usize::MAX => pn, s => inv[s] }
         };
-        let g_hold = |p: usize, j: usize, dd: usize| -> f32 {
-            let (tr, tc) = (f.tiles[j] / NC, f.tiles[j] % NC);
-            match f.lpk[p] {
-                1 => vv(p, occ_at(tr + DVEC[dd].0, tc + DVEC[dd].1)),
-                2 => vv(p, occ_at(tr - DVEC[dd].0, tc - DVEC[dd].1)),
-                3 => { let mut a = vv(p, occ_at(tr + O8[0].0, tc + O8[0].1)); for q in 1..8 { a = a + vv(p, occ_at(tr + O8[q].0, tc + O8[q].1)); } a }
-                _ => 0.0,
-            }
-        };
-        // g_tgt [P × NT]: Σ over the placed holders h (ascending) whose reach covers tile j of V[h, p]
-        let mut tgt = vec![0f32; if lp_on { pn * nt } else { 0 }];
+        // the tiles each placed holder reaches
+        let mut reach: Vec<Vec<usize>> = vec![vec![]; if lp_on { pn } else { 0 }];
         if lp_on {
-            let mut reach: Vec<Vec<usize>> = vec![vec![]; pn];
             for h in 0..pn {
                 let s = f.fsl[h];
                 if !placed(s) || f.lpk[h] == 0 { continue; }
                 let b = f.tiles[cur_t[s] as usize];
                 let (hr, hc) = (b / NC, b % NC);
                 let dv = DVEC[cur_d[s].clamp(0, 3) as usize];
-                let cells: Vec<(i32, i32)> = match f.lpk[h] { 1 => vec![(hr + dv.0, hc + dv.1)], 2 => vec![(hr - dv.0, hc - dv.1)], _ => O8.iter().map(|o| (hr + o.0, hc + o.1)).collect() };
+                let cells: Vec<(i32, i32)> = match f.lpk[h] % 4 { 1 => vec![(hr + dv.0, hc + dv.1)], 2 => vec![(hr - dv.0, hc - dv.1)], _ => O8.iter().map(|o| (hr + o.0, hc + o.1)).collect() };
                 for (rr, cc) in cells {
                     if !(0..NR).contains(&rr) || !(0..NC).contains(&cc) { continue; }
                     let tj = c.lut[(rr * NC + cc) as usize];
                     if tj < nt { reach[h].push(tj); }
                 }
             }
-            for p in 0..pn { for j in 0..nt { let mut a = 0f32; for h in 0..pn { if reach[h].contains(&j) { a = a + vv(h, p); } } tgt[p * nt + j] = a; } }
+        }
+        // does a twin of holder p (two 华法琳 of one form) among the holders `hs` already reach tile j?
+        let twin = |p: usize, j: usize, hs: std::ops::Range<usize>| -> bool { f.lpk[p] > 3 && hs.into_iter().any(|h| h != p && f.lpk[h] / 4 == f.lpk[p] / 4 && reach[h].contains(&j)) };
+        let g_hold = |p: usize, j: usize, dd: usize| -> f32 {
+            let (tr, tc) = (f.tiles[j] / NC, f.tiles[j] % NC);
+            match f.lpk[p] % 4 {
+                1 => {
+                    let (rr, cc) = (tr + DVEC[dd].0, tc + DVEC[dd].1);
+                    if f.lpk[p] > 3 && (0..NR).contains(&rr) && (0..NC).contains(&cc) && twin(p, c.lut[(rr * NC + cc) as usize], 0..pn) { 0.0 } else { vv(p, occ_at(rr, cc)) }
+                }
+                2 => vv(p, occ_at(tr - DVEC[dd].0, tc - DVEC[dd].1)),
+                3 => { let mut a = vv(p, occ_at(tr + O8[0].0, tc + O8[0].1)); for q in 1..8 { a = a + vv(p, occ_at(tr + O8[q].0, tc + O8[q].1)); } a }
+                _ => 0.0,
+            }
+        };
+        // g_tgt [P × NT]: Σ over the placed holders h (ascending, one of each group of twins) whose reach covers tile j of V[h, p]
+        let mut tgt = vec![0f32; if lp_on { pn * nt } else { 0 }];
+        if lp_on {
+            for p in 0..pn { for j in 0..nt { let mut a = 0f32; for h in 0..pn { if reach[h].contains(&j) && !twin(h, j, 0..h) { a = a + vv(h, p); } } tgt[p * nt + j] = a; } }
             // unit tokens: hp = piece_in(px) + lpp([max_q V[p,q], max_h V[h,p], g_hold / g_tgt where p stands now])
             fsv = vec![0f32; sn * 4];
             for s in 0..sn {
@@ -1406,7 +1461,7 @@ impl GenRs {
     /// online.Batch.init_cur (summons, items, fixed pieces, pinned owners) with the first k fielded operators on their built-in
     /// tiles (export_gen_rs.py ref --step k); lpz: also the lp linears' contributions (large)
     pub fn debug_step(&self, s: &Value, k: usize, lpz: bool) -> Value {
-        let f = match self.tab.feats(s, self.has_summon()) { Ok(f) => f, Err(e) => return json!({ "fb": e }) };
+        let f = match self.tab.feats(s, self.has_summon(), self.routes2) { Ok(f) => f, Err(e) => return json!({ "fb": e }) };
         let c = self.ctx(&f);
         let mut cur_t: Vec<i32> = (0..f.sn).map(|s| if f.kind[s] == K_TOKEN { f.tok[s] } else { -1 }).collect();
         let mut cur_d: Vec<i32> = (0..f.sn).map(|s| if f.kind[s] == K_TOKEN { f.tokd[s] } else { 0 }).collect();
@@ -1437,22 +1492,56 @@ impl GenRs {
         out
     }
 
+    /// the relations of a layer plan (crate::theory::links): entries that break one, or leave its partner no tile, are taken out; once one of a pair stands, the other is next
+    fn rel_mask(f: &Feats, so: &mut StepOut, cur_t: &[i32], cur_d: &[i32], rel: &[Rel]) {
+        let rc = |t: usize| (f.tiles[t] / NC, f.tiles[t] % NC);
+        let hits = |x: &Rel, at: (i32, i32), d: usize, t: (i32, i32)| -> bool { let (u, v) = (DVEC[d], DVEC[(d + 1) % 4]); x.off.iter().any(|o| (at.0 + u.0 * o.0 + v.0 * o.1, at.1 + u.1 * o.0 + v.1 * o.1) == t) };
+        let placed = |s: usize| cur_t[s] >= 0;
+        let half: Vec<usize> = rel.iter().filter_map(|x| match (placed(x.i), placed(x.j)) { (true, false) => Some(x.j), (false, true) => Some(x.i), _ => None }).collect();
+        let rows = so.rows.clone();
+        let of = |s: usize| f.fsl.iter().position(|x| *x == s).filter(|&q| so.sel[q]).map(|q| &rows[q]);
+        let mut new: Vec<Option<Vec<(u32, f32)>>> = vec![None; f.fsl.len()];
+        for p in 0..f.fsl.len() {
+            let s = f.fsl[p];
+            if !so.sel[p] || (f.sm_on && f.late[p]) { continue; }
+            if !half.is_empty() && !half.contains(&s) { new[p] = Some(vec![]); continue; }
+            new[p] = Some(rows[p].iter().filter(|e| {
+                let (t, d) = (rc(e.0 as usize / 4), e.0 as usize % 4);
+                rel.iter().all(|x| if x.i == s {
+                    if placed(x.j) { hits(x, t, d, rc(cur_t[x.j] as usize)) }
+                    else { match of(x.j) {
+                        Some(r) => r.iter().any(|e2| { let t2 = rc(e2.0 as usize / 4); t2 != t && hits(x, t, d, t2) }),
+                        None => (0..f.tiles.len()).any(|k| rc(k) != t && hits(x, t, d, rc(k)) && !cur_t.contains(&(k as i32))) } }
+                } else if x.j == s {
+                    if placed(x.i) { hits(x, rc(cur_t[x.i] as usize), cur_d[x.i] as usize, t) }
+                    else { of(x.i).map(|r| r.iter().any(|e2| { let t2 = rc(e2.0 as usize / 4); t2 != t && hits(x, t2, e2.0 as usize % 4, t) })).unwrap_or(true) }
+                } else { true })
+            }).copied().collect());
+        }
+        for (p, r) in new.into_iter().enumerate() { if let Some(r) = r { if r.is_empty() { so.sel[p] = false; } so.rows[p] = r; } }
+    }
+
     /// place every fielded piece (serve_gen decode_mixed, one row): greedy, or sampled with the uniforms u [P][2]
     #[inline(always)]
-    unsafe fn decode<I: Isa>(&self, c: &Ctx, greedy: bool, u: &[f32]) -> (Vec<i32>, Vec<i32>) {
+    unsafe fn decode<I: Isa>(&self, c: &Ctx, greedy: bool, u: &[f32], rel: &[Rel]) -> (Vec<i32>, Vec<i32>) {
         let f = c.f;
         let (sn, pn) = (f.sn, f.fsl.len());
         let mut cur_t: Vec<i32> = (0..sn).map(|s| if f.kind[s] == K_TOKEN { f.tok[s] } else { -1 }).collect();
         let mut cur_d: Vec<i32> = (0..sn).map(|s| if f.kind[s] == K_TOKEN { f.tokd[s] } else { 0 }).collect();
         for (q, &s) in f.fsl.iter().enumerate() { if f.pinned[q] { cur_t[s] = f.ys[s]; cur_d[s] = f.ds[s]; } }
         for k in 0..pn {
-            let so = self.step::<I>(c, &cur_t, &cur_d);
+            let mut so = self.step::<I>(c, &cur_t, &cur_d);
+            if !rel.is_empty() { Self::rel_mask(f, &mut so, &cur_t, &cur_d, rel); }
             if !so.sel.iter().any(|x| *x) { break; }
             let (i, td) = if greedy {
                 let (mut best, mut bi, mut bt) = (f32::NEG_INFINITY, 0usize, 0u32);
+                let stay = (f.tiles.len() * 4) as u32;
                 for p in 0..pn {
                     if !so.sel[p] { continue; }
-                    for &(td, l) in &so.rows[p] { let v = so.lpp[p] + l; if v > best { best = v; bi = p; bt = td; } }
+                    let gated = summon_gate_greedy(self.routes2) && f.sm_on && f.late[p] && so.rows[p].iter().any(|e| e.0 != stay);
+                    for &(td, l) in &so.rows[p] {
+                        if gated && (td == stay) == (so.glog[p] >= 0.0) { continue; }
+                        let v = so.lpp[p] + l; if v > best { best = v; bi = p; bt = td; } }
                 }
                 (bi, bt)
             } else {
@@ -1476,33 +1565,40 @@ impl GenRs {
     /// inlined into the run_* entry points, so the whole decode (GELU, norms, softmax: their mul_add) compiles with that
     /// entry's instruction set
     #[inline(always)]
-    unsafe fn decode_isa<I: Isa>(&self, c: &Ctx, rows: &[(bool, Vec<f32>)]) -> Vec<(Vec<i32>, Vec<i32>)> {
+    unsafe fn decode_isa<I: Isa>(&self, c: &Ctx, rows: &[(bool, Vec<f32>)], rel: &[Rel]) -> Vec<(Vec<i32>, Vec<i32>)> {
         // a plain loop: a closure (rows.iter().map(…)) is its own function, compiled without the entry's target features
         let mut out = Vec::with_capacity(rows.len());
-        for (g, u) in rows { out.push(self.decode::<I>(c, *g, u)); }
+        for (g, u) in rows { out.push(self.decode::<I>(c, *g, u, rel)); }
         out
     }
     /// decode the rows (greedy flag, uniforms) on this CPU's instruction set (the same numbers on all of them)
-    fn decode_rows(&self, c: &Ctx, rows: &[(bool, Vec<f32>)]) -> Vec<(Vec<i32>, Vec<i32>)> {
+    fn decode_rows(&self, c: &Ctx, rows: &[(bool, Vec<f32>)], rel: &[Rel]) -> Vec<(Vec<i32>, Vec<i32>)> {
         unsafe {
             match self.isa {
                 #[cfg(target_arch = "x86_64")]
-                IsaKind::Avx512 => run_avx512(self, c, rows),
+                IsaKind::Avx512 => run_avx512(self, c, rows, rel),
                 #[cfg(target_arch = "x86_64")]
-                IsaKind::Avx2 => run_avx2(self, c, rows),
+                IsaKind::Avx2 => run_avx2(self, c, rows, rel),
                 #[cfg(target_arch = "aarch64")]
-                IsaKind::Neon => self.decode_isa::<Neon>(c, rows),
-                _ => self.decode_isa::<Scalar>(c, rows),
+                IsaKind::Neon => self.decode_isa::<Neon>(c, rows, rel),
+                _ => self.decode_isa::<Scalar>(c, rows, rel),
             }
         }
     }
 }
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn run_avx2(g: &GenRs, c: &Ctx, rows: &[(bool, Vec<f32>)]) -> Vec<(Vec<i32>, Vec<i32>)> { g.decode_isa::<Avx2>(c, rows) }
+unsafe fn run_avx2(g: &GenRs, c: &Ctx, rows: &[(bool, Vec<f32>)], rel: &[Rel]) -> Vec<(Vec<i32>, Vec<i32>)> { g.decode_isa::<Avx2>(c, rows, rel) }
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx2,fma")]
-unsafe fn run_avx512(g: &GenRs, c: &Ctx, rows: &[(bool, Vec<f32>)]) -> Vec<(Vec<i32>, Vec<i32>)> { g.decode_isa::<Avx512>(c, rows) }
+unsafe fn run_avx512(g: &GenRs, c: &Ctx, rows: &[(bool, Vec<f32>)], rel: &[Rel]) -> Vec<(Vec<i32>, Vec<i32>)> { g.decode_isa::<Avx512>(c, rows, rel) }
+
+/// a relation between two slots (crate::theory::Link)
+struct Rel { i: usize, j: usize, off: Vec<(i32, i32)> }
+/// the operator (uid) of each slot
+fn slot_uids(s: &Value, f: &Feats) -> Vec<Option<String>> {
+    (0..f.sn).map(|i| if f.sm_on { match f.rows.get(i) { Some(Row::Op(u)) => Some(vstr(u)), _ => None } } else { s["pieces"].as_array().and_then(|a| a.get(i)).map(uid_str) }).collect()
+}
 
 /// serve_gen.inv_cdf of one row: cumulative sums in f64 stored as float (torch's CPU cumsum), v = max(u, 1e-7) · total in
 /// float, the first index whose sum reaches v (searchsorted, left), at most n − 1
@@ -1708,7 +1804,7 @@ impl GenRs {
             json!({ "plan": plan, "src": src, "changed": sig(plan) != sig(&start), "mode": mode, "vStart": null, "vPick": null, "gain": null,
                 "fallback": fb, "illegal": nill, "ms": ((t0.elapsed().as_secs_f64() * 1e4).round() / 10.0), "plans": plans })
         };
-        let f = match self.tab.feats(s, self.has_summon()) { Ok(f) => f, Err(why) => return Ok(reply(&start, "start", json!(format!("feats: {}", why)), 0, Value::Null)) };
+        let f = match self.tab.feats(s, self.has_summon(), self.routes2) { Ok(f) => f, Err(why) => return Ok(reply(&start, "start", json!(format!("feats: {}", why)), 0, Value::Null)) };
         let c = self.ctx(&f);
         let pn = f.fsl.len();
         let mut rows: Vec<(bool, Vec<f32>)> = vec![(true, vec![0.5; pn * 2])];
@@ -1718,7 +1814,16 @@ impl GenRs {
             let all: Vec<f32> = (0..(1 + k) * pn * 2).map(|_| rng.next_f64() as f32).collect();
             for q in 1..=k { rows.push((false, all[q * pn * 2..(q + 1) * pn * 2].to_vec())); }
         }
-        let dec = self.decode_rows(&c, &rows);
+        // "rel": [[holder uid, partner uid, [[ahead, right]…]]…], the relations every proposal keeps
+        let rel: Vec<Rel> = match req.get("rel").and_then(|x| x.as_array()) {
+            Some(a) => {
+                let us = slot_uids(s, &f);
+                let slot = |v: &Value| { let u = vstr(v); us.iter().position(|x| x.as_deref() == Some(u.as_str())) };
+                a.iter().filter_map(|e| Some(Rel { i: slot(&e[0])?, j: slot(&e[1])?, off: e[2].as_array()?.iter().map(|o| (o[0].as_i64().unwrap_or(0) as i32, o[1].as_i64().unwrap_or(0) as i32)).collect() })).collect()
+            }
+            None => vec![],
+        };
+        let dec = self.decode_rows(&c, &rows, &rel);
         // proposals: (plan or None, why)
         let props: Vec<(Option<Vec<Value>>, Option<String>)> = dec.iter().map(|(ct, cd)| match self.plan_of(s, &f, ct, cd) {
             None => (None, Some("unplaced".to_string())),
@@ -1811,7 +1916,7 @@ impl ScorerRs {
     /// `gen` supplies the state features (its tables must have the scorer's dimensions)
     pub fn heads(&self, gen: &GenRs, s: &Value, plans: &[Vec<Value>]) -> Result<Vec<([f32; 4], [f32; 3])>, String> {
         let n = &self.net;
-        let f = gen.tab.feats(s, false)?;
+        let f = gen.tab.feats(s, false, false)?;   // the scorer was trained on the first route input
         if n.fs != 8 + gen.tab.nbond + gen.tab.ngk || n.fg != 8 + 3 * gen.tab.nbond || n.fe != gen.tab.ne { return Err("ECON_GEN_SCORER: the scorer's dimensions differ from the generator's tables".into()); }
         let pieces = s["pieces"].as_array().ok_or("error KeyError('pieces')")?;
         let sn = f.sn;

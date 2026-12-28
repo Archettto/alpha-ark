@@ -218,8 +218,18 @@ def state_ctx(state):
     return active, tiers, int(state.get('round') or 1), kind
 
 
-def pair_table(tab, units, active, tiers, round_, kind):
-    """→ (V [P][P] f64, hk [P]); units [(form, t or None, items, rec bonds or None)]"""
+def rate_kind(tab, kind, state):
+    """the table's rates row of a state: '<kind>:fly' when the table has the event-cap switch baked in (layerpot.export_table:
+    'fly' = the flying enemy keys, '<kind>:fly' rows) and every enemy of the state's wave flies; else the kind"""
+    fly = tab.get('fly')
+    if not fly or f'{kind}:fly' not in tab['rates']: return kind
+    en = (state.get('wave') or {}).get('enemies') or {}
+    return f'{kind}:fly' if en and all(k in fly for k in en) else kind
+
+
+def pair_table(tab, units, active, tiers, round_, kind, rk=None):
+    """→ (V [P][P] f64, hk [P]); units [(form, t or None, items, rec bonds or None)]; rk: the rates row (rate_kind), default kind"""
+    rk = rk or kind
     P = len(units)
     hk = [int((tab['pieces'].get(u[0]) or {}).get('hk') or 0) for u in units]
     V = [[0.0] * P for _ in range(P)]
@@ -227,14 +237,14 @@ def pair_table(tab, units, active, tiers, round_, kind):
     ops = make_ops(tab, units, active)
     tk = tkey(tab, round_, kind)
     sunt_on = float(tiers.get('suntShip') or 0) >= 2
-    base = potential(tab, ops, active, tk, kind, sunt_on)
+    base = potential(tab, ops, active, tk, rk, sunt_on)
     for h in range(P):
         if not hk[h]: continue
         at = {1: (0, 4 * h + 1), 2: (0, 4 * h - 1), 3: (1, 4 * h)}[hk[h]]
         for w in range(P):
             if w == h: continue
             ops[w].r, ops[w].c = at
-            V[h][w] = potential(tab, ops, active, tk, kind, sunt_on) - base
+            V[h][w] = potential(tab, ops, active, tk, rk, sunt_on) - base
             ops[w].r, ops[w].c = 0, 4 * w
     return V, hk
 
@@ -253,13 +263,33 @@ def state_table(tab, state, fsl):
     """→ (lpv float32 [P, P] = min(V, 64) / 16, lpk int64 [P])"""
     units = units_of(state, fsl)
     active, tiers, rnd, kind = state_ctx(state)
-    V, hk = pair_table(tab, units, active, tiers, rnd, kind)
+    V, hk = pair_table(tab, units, active, tiers, rnd, kind, rate_kind(tab, kind, state))
     P = len(units)
     lpv = np.zeros((P, P), np.float32)
     for h in range(P):
         if not hk[h]: continue
         for w in range(P): lpv[h, w] = np.float32(min(V[h][w], VMAX) / VSCALE)
-    return lpv, np.asarray(hk, np.int64)
+    return lpv, np.asarray(twins(tab, units, hk), np.int64)
+
+
+def once(tab, form):
+    """the trait of which an operator takes one copy, however many of this form face it (华法琳); None: no such form"""
+    for g in (tab['pieces'].get(form) or {}).get('g') or []:
+        if g.startswith(('garrison_122_', 'garrison_72_')): return (tab['gar'].get(g) or {}).get('gr')
+    return None
+
+
+def twins(tab, units, hk):
+    """the holder kinds with the twins marked: kind + 4 × group for the operators of one `once` trait held twice or more (groups from 1, in the
+    fielded order); everybody else keeps the kind. The pair table is per pair: only this tells lp_step that a second one facing the same
+    operator adds nothing (engine/src/lpfeat.rs LpTab::twins)"""
+    on = [once(tab, u[0]) for u in units]
+    seen, out = [], list(hk)
+    for i, g in enumerate(on):
+        if g is None or on.count(g) < 2: continue
+        if g not in seen: seen.append(g)
+        out[i] = hk[i] + 4 * (seen.index(g) + 1)
+    return out
 
 
 # ---- per-step features (model.forward), written once for torch and numpy: X is the array backend (model.TX / NX here)
@@ -296,16 +326,19 @@ class NX:
 
 def lp_step(X, lpv, lpk, fsl, fval, tiles, cur_t, cur_d, slot_at, lut):
     """the layer-potential features of one decoding step.
-    lpv [B,P,P] float32 (pair values, scaled), lpk [B,P] int64 (holder kind), fsl [B,P] (T = padding), fval [B,P],
+    lpv [B,P,P] float32 (pair values, scaled), lpk [B,P] int64 (holder kind, + 4 × group for twins: twins()), fsl [B,P] (T = padding), fval [B,P],
     tiles [B,NT] board indices (−1 padding), cur_t / cur_d [B,T] (deploy-tile index / facing, −1 off the board),
     slot_at [B,NT+1] the slot on each deploy tile (T none; column NT = T), lut [B,G+1] board index → deploy-tile index (NT none)
     → lf [B,P,NT,4,2] (placement head: per piece p, tile j, facing d —
          g_hold = V[p, the operator p would reach from (j, d)]: the one in front (kind 1) / behind (2), Σ of the 8 around (3);
-         g_tgt  = Σ over the placed holders h whose reach covers j of V[h, p], h in fielded order),
+         g_tgt  = Σ over the placed holders h whose reach covers j of V[h, p], h in fielded order;
+         of twins (two 华法琳 of one form) reaching one tile only the first counts, and g_hold of a twin is 0 where another one already reaches),
        fs [B,T,4] (unit tokens: per fielded slot max_q V[p,q], max_h V[h,p] (both ≥ 0), and g_hold / g_tgt where it stands now,
          0 when not placed; 0 for other slots).
     Sums run in a fixed order (around: the 8 cells in O8 order; g_tgt: h ascending), as engine/src/gen.rs."""
     B, P = lpk.shape; NT = tiles.shape[1]; T = cur_t.shape[1]
+    grp = lpk // 4; lpk = lpk % 4
+    tw = bool((grp > 0).any())   # twins on some board of the batch
     iP = X.arange(P, lpk)
     eq = (fsl[:, :, None] == X.arange(T + 1, lpk)[None, None, :]) & fval[:, :, None]                     # [B,P,T+1]
     inv = X.where(eq.any(1), (X.i64(eq) * iP[None, :, None]).sum(1), X.full((B, T + 1), P, lpk))          # [B,T+1]
@@ -332,7 +365,6 @@ def lp_step(X, lpv, lpk, fsl, fval, tiles, cur_t, cur_d, slot_at, lut):
     for n in range(1, 8): ar = ar + h8[..., n]
     k = lpk[:, :, None, None]
     zero4 = X.zeros((B, P, NT, 4), lpv)
-    hold = X.where(k == 1, hf, X.where(k == 2, hb, X.where(k == 3, X.expand(ar[..., None], (B, P, NT, 4)), zero4)))
     # the placed holders' reach (8 cells each; front / behind: cell 0 only)
     ct = X.cat([cur_t, X.full((B, 1), -1, cur_t)], 1); cd = X.cat([cur_d, X.zeros((B, 1), cur_d)], 1)
     ht = X.gather(ct, 1, fsl); hd = X.gather(cd, 1, fsl)                                                 # [B,P]
@@ -350,6 +382,17 @@ def lp_step(X, lpv, lpk, fsl, fval, tiles, cur_t, cur_d, slot_at, lut):
     cc = X.where(k3, hc[:, :, None] + O8C, X.where(k1, e8(hc + dc), X.where(k2, e8(hc - dc), none8)))
     rti = tile_of(rr, cc)                                                                                # [B,P,8]
     M = (rti[:, :, :, None] == X.arange(NT, lpk)[None, None, None, :]).any(2)                            # [B,P(h),NT]
+    if tw:
+        same = (grp[:, :, None] == grp[:, None, :]) & (grp[:, :, None] > 0)                              # [B,P,P]
+        no = X.zeros((B, P, NT), lpv) > 0
+        other, before = no, no                                                                           # a twin of p (any / an earlier one) reaches j
+        for h in range(P):
+            c = same[:, :, h, None] & M[:, h, None, :]                                                   # [B,P,NT]
+            other = other | (c & (iP != h)[None, :, None]); before = before | (c & (iP > h)[None, :, None])
+        ot = X.cat([other, no[:, :, :1]], 2)                                                             # [B,P,NT+1]
+        hf = X.where(X.gather(ot, 2, X.expand(fti.reshape(B, 1, NT * 4), (B, P, NT * 4))).reshape(B, P, NT, 4), zero4, hf)
+        M = M & ~before
+    hold = X.where(k == 1, hf, X.where(k == 2, hb, X.where(k == 3, X.expand(ar[..., None], (B, P, NT, 4)), zero4)))
     zt = X.zeros((B, P, NT), lpv)
     tgt = zt
     for h in range(P): tgt = tgt + X.where(M[:, h, None, :], X.expand(lpv[:, h, :, None], (B, P, NT)), zt)

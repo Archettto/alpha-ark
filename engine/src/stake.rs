@@ -12,7 +12,7 @@
 //! ECON_STAKE_SEC (default 30) the dummy fight's length in seconds of the in-game countdown (the boss clock ÷ timeScale, the
 //!   clock of real.hcSec); ECON_STAKE_KEY (default enemy_1007_slime) the enemy record the dummy is built from.
 use crate::game::*;
-use crate::teach::{boss_wave, boss_field_spawns, battle_input, content_info, boss_flag_scale, jn, normal_wave, state_of, SimCtx};
+use crate::teach::{boss_wave, boss_field_spawns, battle_input, content_info, boss_flag_scale, jn, normal_wave, SimCtx};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -65,7 +65,7 @@ pub fn optimise(g: &mut Game, t: &mut Tally) -> Gains {
     let t0 = std::time::Instant::now();
     let boss = g.wave.is_none() && g.boss_wave.is_some();
     let wave = if boss { let bid = g.boss_id.clone().unwrap_or_default(); boss_wave(g.d, &g.setup, g.round, &bid) } else { normal_wave(g.d, &g.setup, g.round) };
-    let st = state_of(g, &wave, boss);
+    let st = crate::laychoice::state(g, &wave);
     if let Some((f, n)) = dump() {
         // ECON_STAKE_DUMP=<file>[:n]: the first n states (default 2000) as {"state": …} lines, for the parity test
         use std::io::Write;
@@ -75,7 +75,7 @@ pub fn optimise(g: &mut Game, t: &mut Tally) -> Gains {
     if let Some(tab) = local {
         // ECON_STAKE_TAB: the engine's own theoretical optimum (crate::theory), no layer server
         t.calls += 1;
-        let r = crate::theory::opt_state(tab, &st, cap());
+        let r = crate::theory::best(tab, &st, cap(), usize::MAX, crate::theory::bond_w(tab));
         t.ms += t0.elapsed().as_secs_f64() * 1000.0;
         return match r {
             Ok(o) => { crate::teach::apply_plan(g, &o.plan_json(), 8); t.moved += o.moved as f64; if o.skipped.is_some() { t.skips += 1; } Some(o.perm) }

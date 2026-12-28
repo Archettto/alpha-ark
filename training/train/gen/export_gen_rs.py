@@ -23,6 +23,8 @@ export  one binary file: the checkpoint's weights (float32; the id embedding wid
         Layer potential (2026-12-17, model lp / lpfeat.py): a generator with non-zero lpg / lpp weights adds them, cfg.lp = 1 and
         tab.lp = its frozen table (ck['lptab'], layerpot.export_table()) and starts with b'SHGENRS3' (an sh_env without
         src/lpfeat.rs refuses it); with zero lp weights they are left out (SHGENRS1 / 2: the same layouts).
+        Routes: a generator trained on the ways the enemies really take has cfg.routes = 2 and starts with
+        b'SHGENRS5', whatever else it has (an sh_env from before src/ways.rs refuses it).
 ref     serve_gen.py's own responses to recorded requests (serve_gen.py --dump): its process() run in this process on one
         request at a time (as --max-batch 1), mode b and / or mode a with K samples and "plans" (the battle search's
         request) → one JSON line per request {i, b: response, a: response}; plus, with --feats, the generator inputs and the
@@ -87,9 +89,10 @@ def export(ckpt, out):
                                            v={o: [[int(a), int(b)] for a, b in (v.get('rangeGrid') or [])] for o, v in (t.get('variants') or {}).items() if v.get('rangeGrid')})
                                  for tid, t in O.TOKDATA.items() if isinstance(t, dict)}} if sm_on else {}),
                src=dict(ckpt=os.path.basename(ckpt), stage=ck.get('stage'), epoch=ck.get('epoch'), tables=os.path.basename(O._tables_path())))   # names only: bundles are published
+    if cfg.get('routes', 1) == 1: cfg.pop('routes', None)
     assert cfg['FS'] == 8 + len(Fe.BOND) + len(Fe.GKEYS) and cfg['FG'] == 8 + 3 * len(Fe.BOND) and cfg['FE'] == len(Fe.EKEYS), cfg
     head = json.dumps(dict(cfg=cfg, tensors=tensors, tab=tab), ensure_ascii=False).encode()
-    magic = b'SHGENRS4' if sm_on else b'SHGENRS3' if lp_on else (b'SHGENRS2' if 'teremb.weight' in sd and bool(sd['teremb.weight'].any()) else b'SHGENRS1')
+    magic = b'SHGENRS5' if cfg.get('routes') == 2 else b'SHGENRS4' if sm_on else b'SHGENRS3' if lp_on else (b'SHGENRS2' if 'teremb.weight' in sd and bool(sd['teremb.weight'].any()) else b'SHGENRS1')
     with open(out, 'wb') as f:
         f.write(magic); f.write(struct.pack('<Q', len(head))); f.write(head)
         for b in blobs: f.write(b)

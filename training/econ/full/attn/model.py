@@ -43,12 +43,42 @@ TM_N, TM_UNITS, TM_UI, TM_F = 3, 24, 5, 64
 
 def pad_team(sd, m):
     """a state dict without the teammate tensors, for a team=True model m: m's own initial values added (tm_proj and tm_board
-    zero, tm_lin its init; in place; returns sd)"""
+    zero, tm_lin its init; in place; returns sd); likewise SH_POOL_FEAT's pool_emb, ECON_LAYOUT_CHOICE's lay / lay_b0 and ECON_SWAP's
+    swp / swa / swb / swp_b0"""
     if getattr(m, 'team', False):
         for k, v in m.state_dict().items():
             if k.startswith('tm_') and k not in sd: sd[k] = v.detach().clone()
     if getattr(m, 'pool', False) and 'pool_emb.weight' not in sd: sd['pool_emb.weight'] = m.pool_emb.weight.detach().clone()   # SH_POOL_FEAT's tensor, zero
+    if getattr(m, 'lay_on', False):   # ECON_LAYOUT_CHOICE's tensors at their init (lay zero, lay_b0 LAY_B0)
+        for k in ('lay.weight', 'lay.bias', 'lay_b0.b'):
+            if k not in sd: sd[k] = m.state_dict()[k].detach().clone()
+    if getattr(m, 'swap_on', False):   # ECON_SWAP's tensors at their init (all zero, swp_b0 LAY_B0)
+        for k in ('swp.weight', 'swp.bias', 'swa.weight', 'swb.weight', 'swp_b0.b'):
+            if k not in sd: sd[k] = m.state_dict()[k].detach().clone()
     return sd
+
+
+# ECON_LAYOUT_CHOICE (engine/src/laychoice.rs): at a prep's end the net picks one of up to 6 layouts whose layers per bond differ —
+# candidates of type T_LAYOUT (14, one of NCT's spare rows), candidate 0 the placement model's own. Each carries LAYF floats (sh_env
+# ly.f16; per bond, minus candidate 0's: predicted, tried permanent and temporary battle layers, the prep end's and the next prep start's
+# layers; then LP lost, leaks, totals, seconds, moved, is-0). lay=True adds lay (LAYF → d, zero at init) onto those candidates' q0 and
+# lay_b0 (LAY_B0 at init) onto candidate 0's logit: with 6 candidates the net starts at ~87 % candidate 0 and the greedy choice is
+# candidate 0, so a widened net plays as before. The two are registered last (after pool_emb). A step's ly rows come as b['ly'] (n × LAYF)
+# with their positions in the flattened B × K candidates, b['lyk'].
+T_LAYOUT, LAYF, LAY_B0 = 14, 26 * 5 + 14, 3.5
+# ECON_SWAP (engine/src/swapchoice.rs): before the layout the net may put an operator of the 整备区 in the place of a fielded one —
+# candidates of type T_SWAP (15, the last of NCT's rows), candidate 0 the lineup as it is. Each carries LAYF floats of its own meaning in
+# the same ly / lyk (a step's candidates are all of one of the two types), and its pointers cp name the operator coming in and the one
+# leaving. swap=True (with lay=True) adds swp (LAYF → d) + swa · h[in] + swb · h[out] onto q0, the pointers then go nowhere else, and swp_b0
+# onto candidate 0's logit: swp, swa, swb start at zero and swp_b0 at LAY_B0, so a widened net's greedy choice is always candidate 0.
+# Registered last, after lay_b0.
+T_SWAP = 15
+
+
+class Scalar(nn.Module):
+    """one learnable scalar (its tensor: <name>.b)"""
+    def __init__(self, v):
+        super().__init__(); self.b = nn.Parameter(torch.tensor(float(v)))
 
 
 # SH_POOL_FEAT (2026-12-16, stronghold-rs tokens.rs pool_feat): per token one more float, tp — for a unit token or a shop slot holding
@@ -89,9 +119,10 @@ def symlog(x):
 
 
 class AttnNet(nn.Module):
-    def __init__(self, d=128, layers=3, heads=4, ffn=512, dyn=92, team=False, pool=False):
+    def __init__(self, d=128, layers=3, heads=4, ffn=512, dyn=92, team=False, pool=False, lay=False, swap=False):
         super().__init__()
-        self.d, self.dyn, self.team, self.pool = d, dyn, team, pool
+        self.d, self.dyn, self.team, self.pool, self.lay_on, self.swap_on = d, dyn, team, pool, lay, swap
+        assert lay or not swap, 'swap=True needs lay=True (the parameter order of a saved Adam state)'
         off, o = {}, 1
         for name, n in SECS: off[name] = o - 1; o += n - 1  # value v ≥ 1 of section s → row off[s] + v
         self.sec_off = off
@@ -121,6 +152,13 @@ class AttnNet(nn.Module):
             nn.init.zeros_(self.tm_proj.weight); nn.init.zeros_(self.tm_proj.bias)
         if pool:   # SH_POOL_FEAT's input (below); the last parameter (pad_opt_new), exactly neutral at init
             self.pool_emb = nn.Embedding(NTYPE, d); nn.init.zeros_(self.pool_emb.weight)   # a module of its own, registered last: its weight is the last parameter
+        if lay:    # ECON_LAYOUT_CHOICE's input (above T_LAYOUT); after pool_emb, the last parameters
+            self.lay = nn.Linear(LAYF, d); nn.init.zeros_(self.lay.weight); nn.init.zeros_(self.lay.bias)
+            self.lay_b0 = Scalar(LAY_B0)   # a module of its own: a parameter on the root would come first in parameters() (before every submodule's) and shift a resumed Adam's slots
+        if swap:   # ECON_SWAP's input (above T_SWAP); after lay_b0, the last parameters
+            self.swp = nn.Linear(LAYF, d); self.swa, self.swb = nn.Linear(d, d, bias=False), nn.Linear(d, d, bias=False)
+            for p in (self.swp.weight, self.swp.bias, self.swa.weight, self.swb.weight): nn.init.zeros_(p)
+            self.swp_b0 = Scalar(LAY_B0)
 
     def tok_ids(self, ti):
         ty = ti[..., 0].long().clamp(0, NTYPE - 1)
@@ -159,24 +197,40 @@ class AttnNet(nn.Module):
         u = (h * um[..., None]).sum(1) / n.clamp(min=1)
         return self.vhead(torch.cat([g, u, n / 10], 1))[:, 0]
 
-    def logits(self, h, tmask, ct, cA, cB, cI, cY, cd, cp, cmask):
+    def logits(self, h, tmask, ct, cA, cB, cI, cY, cd, cp, cmask, ly=None, lyk=None):
         E = self.emb.weight
         ch = lambda v: F.embedding(torch.where(v > 0, v + self.sec_off['chess'], torch.zeros_like(v)), E, padding_idx=0)
         it = lambda v: F.embedding(torch.where(v > 0, v + self.sec_off['item'], torch.zeros_like(v)), E, padding_idx=0)
         q0 = self.ctemb(ct) + self.la(ch(cA)) + self.lb(ch(cB)) + self.li(it(cI)) + self.yemb(cY) + self.ldyn(symlog(cd))
         B, K = ct.shape
+        if self.lay_on and ly is not None and ly.shape[0] > 0:   # ECON_LAYOUT_CHOICE: lay(symlog(features)) on the T_LAYOUT candidates
+            xl = symlog(ly.to(q0.dtype)); add = self.lay(xl).to(q0.dtype)
+            if self.swap_on:   # ECON_SWAP: the rows of T_SWAP candidates (the padding row's type is 0)
+                sw = torch.cat([ct.reshape(B * K), ct.new_zeros(1)])[lyk] == T_SWAP
+                p2 = torch.cat([cp.reshape(B * K, 2), cp.new_full((1, 2), -1)])[lyk]; bi = lyk.clamp(max=B * K - 1) // K
+                hp = lambda s: h[bi, p2[:, s].clamp(min=0)] * (p2[:, s] >= 0)[:, None].to(h.dtype)
+                add = torch.where(sw[:, None], (self.swp(xl) + self.swa(hp(0)) + self.swb(hp(1))).to(q0.dtype), add)
+            # (row B·K is the trainer's padding, ECON_BUCKET: dropped)
+            q0 = torch.cat([q0.reshape(B * K, self.d), q0.new_zeros(1, self.d)]).index_add(0, lyk, add)[:B * K].reshape(B, K, self.d)
         def ptr(p):
             ok = (p >= 0)
             hp = torch.gather(h, 1, p.clamp(min=0)[..., None].expand(B, K, self.d))
             return hp * ok[..., None].to(h.dtype)
         g = h[:, :1].expand(B, K, self.d)
+        if self.swap_on: cp = torch.where((ct == T_SWAP)[..., None], torch.full_like(cp, -1), cp)   # ECON_SWAP: only through swa / swb
         q = self.qln(self.qmlp(torch.cat([q0, ptr(cp[..., 0]), ptr(cp[..., 1]), g], 2)))
         a, _ = self.xattn(q, h, h, key_padding_mask=~tmask, need_weights=False)
         lg = self.out(q + a)[..., 0]
+        if self.lay_on:   # ECON_LAYOUT_CHOICE: lay_b0 on candidate 0 of a layout decision
+            first = torch.zeros_like(lg); first[:, 0] = (ct[:, 0] == T_LAYOUT).to(lg.dtype)
+            lg = lg + self.lay_b0.b.to(lg.dtype) * first
+        if self.swap_on:   # ECON_SWAP: swp_b0 likewise
+            first = torch.zeros_like(lg); first[:, 0] = (ct[:, 0] == T_SWAP).to(lg.dtype)
+            lg = lg + self.swp_b0.b.to(lg.dtype) * first
         return lg.masked_fill(~cmask, -1e9)
 
     def forward(self, b):
         h, ty = self.encode(b['ti'], b['tf'], b['tmask'], b.get('tmu'), b.get('tmf'), b.get('tp'))
         v = self.value(h, ty, b['tmask'])
-        lg = self.logits(h, b['tmask'], b['ct'], b['cA'], b['cB'], b['cI'], b['cY'], b['cd'], b['cp'], b['cmask'])
+        lg = self.logits(h, b['tmask'], b['ct'], b['cA'], b['cB'], b['cI'], b['cY'], b['cd'], b['cp'], b['cmask'], b.get('ly'), b.get('lyk'))
         return lg, v
