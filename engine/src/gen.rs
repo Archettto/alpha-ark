@@ -653,7 +653,9 @@ struct Scalar;
 impl Isa for Scalar { #[inline(always)] unsafe fn gemm(x: &[f32], rows: usize, w: &Packed, bias: Option<&[f32]>, y: &mut [f32]) { gemm_scalar(x, rows, w, bias, y) } }
 
 /// the panels' columns of one row block, scalar: acc_j = Σ_k x_k · w_kj (fused, k ascending, from 0), then + bias_j
-#[inline(always)]
+// Not inlined on x86-64 MSVC: copies of this loop in every scalar forward pass make release builds there take several times as long.
+#[cfg_attr(all(target_arch = "x86_64", target_env = "msvc"), inline(never))]
+#[cfg_attr(not(all(target_arch = "x86_64", target_env = "msvc")), inline(always))]
 fn gemm_scalar(x: &[f32], rows: usize, w: &Packed, bias: Option<&[f32]>, y: &mut [f32]) {
     let (k, o) = (w.k, w.o);
     for p in 0..w.np {
