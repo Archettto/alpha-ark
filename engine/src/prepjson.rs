@@ -4,16 +4,18 @@
 //!
 //! Request {"id"?, "st": the seat's state (below), "us": {"refreshes", "buys", "sells", "steps"}: the prep's counters (econ::encode::St), "sc"?: {"total",
 //!   "dmg", "surv", "pen"}: the lineup score the prep's last decision had (absent: the board's now), "tm"? (co-op): {"u": TM_N × TM_UNITS × TM_UI ints, "f":
-//!   TM_N × TM_F floats (econ/team.rs), "held": [[base chess id, copies], …]: the pool copies the three teammates hold}, "summons"? (true): lay summons
-//!   out, "overflow"? (false): see prepfin::Opts}
+//!   TM_N × TM_F floats (econ/team.rs), "held": [[base chess id, copies], …]: the pool copies the three teammates hold, "items"?: [[base item id, copies], …]:
+//!   the pieces of equipment they hold (an advanced one counts 2), the four seats' stock being one}, "summons"? (true): lay summons out, "overflow"? (false):
+//!   see prepfin::Opts}
 //! Answer {"id", "swaps": [[uid that comes in, uid that goes out], …], "board": [[uid, "r,c", facing, "chess" | "token" | "item", id, summoner's uid], …],
+//!   "links": the state's "econLinks" from here on (who faces whom, by the built-in layout: an input of the net, so the next request brings it back as it is),
 //!   "sw", "pick", "lc": the steps' records, "check": {"bonds", "cap"}: where the rebuilt seat differs from the "bonds" and "cap" the state brought along
 //!   (empty, 0: nowhere), "ms"} or {"id", "error"}
 //! A front end carries out the swaps, then puts every piece where "board" has it. A summon taken off a stack has a new uid; its row's last entry and id tell
 //! which stack.
 //!
 //! The state: `state` writes it, `game` reads it. SH_PREP_DUMP=<file> makes every real-battle match (env.rs, coop.rs) append its preps: {"q": request, "a": {"board",
-//! "sw", "lc"} as the match went on}, for examples and to check a front end against. Fields:
+//! "links", "sw", "lc"} as the match went on}, for examples and to check a front end against. Fields:
 //!   seed, round, band, lp, funds, pendingFunds, uidSeq (the largest uid in use), level under shop: {level, upgradePrice, freeRefreshes, frozen, slots: [null |
 //!   {kind, id, basePrice, frozen, sold}]}
 //!   stage, factions, bossId, hiddenBossId, typeSlots, picks: [null | {round, type, key, normal, elite, fly, firstHalf}]: the match's waves (waves::Setup)
@@ -188,7 +190,8 @@ pub fn state(g: &Game) -> Value {
 pub fn request(g: &Game, st: &St, score: Option<(f64, f64, f64, f64)>) -> Value {
     let mut q = json!({ "st": state(g), "us": { "refreshes": st.refreshes, "buys": st.buys, "sells": st.sells, "steps": st.steps }, "overflow": true });
     if let Some(x) = score { q["sc"] = json!({ "total": x.0, "dmg": x.1, "surv": x.2, "pen": x.3 }); }
-    if let Some(t) = crate::econ::team::current() { q["tm"] = json!({ "u": t.u, "f": t.f, "held": t.held.iter().enumerate().filter(|x| *x.1 != 0).map(|(c, n)| json!([g.d.ch_raw(c as u16).id, n])).collect::<Vec<_>>() }); }
+    if let Some(t) = crate::econ::team::current() { q["tm"] = json!({ "u": t.u, "f": t.f, "held": t.held.iter().enumerate().filter(|x| *x.1 != 0).map(|(c, n)| json!([g.d.ch_raw(c as u16).id, n])).collect::<Vec<_>>(),
+        "items": g.mates_items.iter().enumerate().filter(|x| *x.1 != 0).map(|(c, n)| json!([g.d.it(c as u16).id, n])).collect::<Vec<_>>() }); }
     q
 }
 /// [uid, "r,c", facing, kind, id, summoner's uid] of every piece on the board
@@ -199,7 +202,7 @@ pub fn dump_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::Once
 /// one line of it: the request made before the prep end, and the seat after it
 pub fn dump(q: Value, g: &Game, sw: &[Value], lc: Option<&Value>) {
     static F: std::sync::OnceLock<std::sync::Mutex<std::fs::File>> = std::sync::OnceLock::new();
-    let l = json!({ "q": q, "a": { "board": board(g), "sw": sw.iter().filter(|x| x["r"] == json!(g.round)).collect::<Vec<_>>(), "lc": lc.filter(|x| x["r"] == json!(g.round)) } }).to_string() + "\n";
+    let l = json!({ "q": q, "a": { "board": board(g), "links": g.econ_links, "sw": sw.iter().filter(|x| x["r"] == json!(g.round)).collect::<Vec<_>>(), "lc": lc.filter(|x| x["r"] == json!(g.round)) } }).to_string() + "\n";
     let f = F.get_or_init(|| { let p = std::env::var("SH_PREP_DUMP").unwrap(); std::sync::Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&p).unwrap_or_else(|e| panic!("SH_PREP_DUMP {p}: {e}"))) });
     let _ = f.lock().unwrap().write_all(l.as_bytes());
 }
@@ -234,16 +237,31 @@ pub fn answer(sh: &Shared, gc: &crate::teach::GenCfg, q: &Value) -> Result<Value
     let chk = check(&g, &q["st"]);
     let _clear = NoTeam;
     crate::econ::team::set(team(&sh.d, q)?);
+    for x in list(&q["tm"], "items") { if let Some(c) = x[0].as_str().and_then(|k| sh.d.iid(k)) {
+        if g.mates_items.len() < sh.d.items.len() { g.mates_items.resize(sh.d.items.len(), 0); }
+        g.mates_items[sh.d.it(c).base as usize] += x[1].as_i64().unwrap_or(0);
+    } }
     let us = &q["us"];
     let p = Prep { st: St { refreshes: i(us, "refreshes"), buys: i(us, "buys"), sells: i(us, "sells"), steps: i(us, "steps") }, score: q.get("sc").filter(|x| x.is_object()).map(|x| (f(x, "total"), f(x, "dmg"), f(x, "surv"), f(x, "pen"))) };
     let o = Opts { summons: q.get("summons").and_then(|x| x.as_bool()).unwrap_or(true), overflow: b(q, "overflow") };
     let mut logits = prepfin::forward(net);
     let Fin { swapped, sw, pick, lc } = prepfin::finish(&mut g, &Tables { tabs: &sh.tabs, score: &sh.score, gains: &sh.gains }, gc, &p, o, &mut Net { swap: net.has_swap(), lay: net.has_lay(), logits: &mut logits })?;
-    Ok(json!({ "swaps": swapped, "board": board(&g), "sw": sw, "pick": pick, "lc": lc, "check": chk, "ms": t0.elapsed().as_millis() as u64 }))
+    Ok(json!({ "swaps": swapped, "board": board(&g), "links": g.econ_links, "sw": sw, "pick": pick, "lc": lc, "check": chk, "ms": t0.elapsed().as_millis() as u64 }))
 }
 /// the command (module comment)
 pub fn serve(net: &str) {
     let mode = std::env::var("ECON_MODE").ok().filter(|m| !m.is_empty()).unwrap_or_else(|| "mode_single_20".into());
+    // a file that is not there would stop the loading below with a panic: say which one, and refuse the requests by it
+    let files = [net.to_string(), format!("{net}.json")].into_iter().chain(["ECON_GEN_RS", "ECON_GEN_RS_NORMAL", "ECON_STAKE_TAB"].iter().filter_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())));
+    let lost: Vec<String> = files.filter(|f| !std::path::Path::new(f).is_file()).map(|f| format!("{f}: no such file")).collect();
+    if !lost.is_empty() {
+        println!("{}", json!({ "ready": false, "net": net, "mode": mode, "missing": lost }));
+        for line in std::io::stdin().lock().lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
+            let id = serde_json::from_str::<Value>(&line).ok().and_then(|q| q.get("id").cloned());
+            println!("{}", match id { Some(id) => json!({ "error": lost.join("; "), "id": id }), None => json!({ "error": lost.join("; ") }) });
+        }
+        return;
+    }
     let sh = Shared::load_mode(Some(net), &mode);
     let (swap, lay) = sh.attn.as_ref().map(|n| (n.has_swap(), n.has_lay())).unwrap_or((false, false));
     let gc = crate::teach::GenCfg::from_env();

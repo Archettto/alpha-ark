@@ -614,7 +614,7 @@ fn run_unite_s(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<V
     let seed = derive_seed(root.unwrap_or(c.seats[0].seed), &format!("u:{}", round));
     let spec = json!({
         "seed": seed, "kind": "unite", "modeId": d.mode_id, "round": round, "stageId": c.seats[0].stage_id, "rect": { "r0": 9, "r1": 12, "c0": 0, "c1": 20 },
-        "timeLimit": jn(limit.time_limit), "players": players, "spawns": crate::teach::sanitize_spawns(d, spawns, None), "routes": routes, "sharedBoss": null,
+        "timeLimit": jn(unite_limit(d, round, limit.time_limit, unite_clock_on())), "players": players, "spawns": crate::teach::sanitize_spawns(d, spawns, None), "routes": routes, "sharedBoss": null,
         "flags": dp_flags(d, &[("layerGainsEnabled", json!(false))]), "fieldId": "u", "enemyOverrides": limit.overrides, "waveId": template_id,
     });
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "u");
@@ -802,6 +802,14 @@ pub fn level_clock_on() -> bool { static C: std::sync::OnceLock<bool> = std::syn
 /// as SH_REAL_FIXES=bossclock (needed with it) does in solo. Real co-op leader fights, 10 steps per real second: periodic damage repeats on
 /// multiples of 0.05 game s at 1.5, once-a-second effects every 6.67 steps. =0: bossRules.timeScale (2), as before the switch
 pub fn boss_speed_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_BOSSCLOCK")) }
+/// SH_COOP_UNITECLOCK (2026-12-29): the 联防 field ends after its own limit (unite_limit_real), and round 7 of the own fields after 70 real seconds, not 85
+/// (Data::combat_time_limit_for), as the countdowns of the real 终极模拟 say. =0: 联防 lasts as long as the round's own fields, round 7 as in the data, the
+/// engine as it was before the switch
+pub fn unite_clock_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_UNITECLOCK")) }
+/// the 联防 limit in real seconds, rounds 1–13; the game data has no value for it
+fn unite_limit_real(round: i64) -> f64 { match round { i64::MIN..=2 => 40.0, 3..=5 => 60.0, _ => 80.0 } }
+/// the 联防 field's limit in game seconds; `own` = the round's own limit
+fn unite_limit(d: &Data, round: i64, own: f64, on: bool) -> f64 { if on { unite_limit_real(round) * d.combat_time_scale() } else { own } }
 /// the second of the in-game countdown after which a leader fight costs team LP (bossRules)
 fn overtime_start(br: &Value, round: i64, level: bool) -> f64 {
     let lt = br["levelTime"].get(round.to_string()).and_then(|x| x.as_f64()).filter(|x| level && *x != 0.0 && !x.is_nan());
@@ -1416,6 +1424,26 @@ mod tests {
         for r in [14, 15] { assert_eq!((overtime_start(&br, r, true), overtime_start(&br, r, false)), (120.0, 150.0), "round {}", r); }
         let br = json!({ "overtimeAfterReal": 150, "levelTime": { "14": 0 } });
         for r in [14, 15] { assert_eq!((overtime_start(&br, r, true), overtime_start(&br, r, false)), (150.0, 150.0), "round {}", r); }
+    }
+
+    /// SH_COOP_UNITECLOCK: off = the round's own limit; on = 40 / 60 / 80 real seconds at the field's speed of 2
+    #[test]
+    fn the_unite_limit() {
+        if std::env::var("ECON_VERSION").is_err() { std::env::set_var("ECON_VERSION", "act3autochess@V3_1_1"); }
+        let dir = crate::data::version_dir();
+        if !std::path::Path::new(&dir).exists() { eprintln!("skip: no data at {}", dir); return; }
+        let d: &'static Data = Box::leak(Box::new(Data::load(&dir, "mode_multi_abyss")));
+        // what a match's own field of round 7 is built with
+        let c = Coop::new(d, 1);
+        assert_eq!(crate::teach::normal_wave(d, &c.seats[0].setup, 7).time_limit / 2.0, if unite_clock_on() { 70.0 } else { 85.0 });
+        let own = |on: bool| (1..=13).map(|r| d.combat_time_limit_for(r, on) / 2.0).collect::<Vec<_>>();
+        assert_eq!(own(false), [45., 45., 55., 55., 55., 70., 85., 85., 95., 95., 115., 115., 115.]);
+        assert_eq!(own(true), [45., 45., 55., 55., 55., 70., 70., 85., 95., 95., 115., 115., 115.]);
+        let all = |on: bool| (1..=13).map(|r| unite_limit(d, r, d.combat_time_limit_for(r, false), on) / 2.0).collect::<Vec<_>>();
+        assert_eq!(all(false), own(false));
+        assert_eq!(all(true), [40., 40., 60., 60., 60., 80., 80., 80., 80., 80., 80., 80., 80.]);
+        let solo: &'static Data = Box::leak(Box::new(Data::load(&dir, "mode_single_20")));
+        for r in 1..=13 { assert_eq!(solo.combat_time_limit_for(r, true), solo.combat_time_limit_for(r, false), "solo keeps the data's limits"); }
     }
 
     #[test]

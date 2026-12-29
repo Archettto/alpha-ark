@@ -308,7 +308,7 @@ struct Feats {
     /// the summon phase (sm_on: the bundle has it and the state carries "summons"): the pieces in slot order (the board, the
     /// stacks' copies, the bench — online.feats' s_enc), per fielded slot late / the summoner's index in fsl (−1) / the range rule
     /// (0 none, 1 inside, 2 outside) / the summoner's range grid, per slot the summon embedding row and its plan row
-    sm_on: bool, #[allow(dead_code)] pieces: Vec<Value>, late: Vec<bool>, sm_own: Vec<i32>, sm_rule: Vec<u8>, sm_grid: Vec<Vec<(i32, i32)>>, smid: Vec<usize>, rows: Vec<Row>,
+    sm_on: bool, plat: Vec<bool>, #[allow(dead_code)] pieces: Vec<Value>, late: Vec<bool>, sm_own: Vec<i32>, sm_rule: Vec<u8>, sm_grid: Vec<Vec<(i32, i32)>>, smid: Vec<usize>, rows: Vec<Row>,
 }
 /// online.feats' rows: how a slot enters the plan
 #[derive(Clone)]
@@ -593,6 +593,8 @@ impl Tab {
         let tiles: Vec<i32> = dmap.iter().map(|x| x.0).collect();
         let tcls: Vec<u8> = dmap.iter().map(|x| x.1).collect();
         let nt = tiles.len();
+        let off: Vec<i32> = s.get("noSummon").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|k| k.as_str().and_then(tile_index)).collect()).unwrap_or_default();
+        let plat: Vec<bool> = tiles.iter().map(|t| off.contains(t)).collect();
         let p_n = fsl.len();
         let u2s: HashMap<i64, usize> = pieces.iter().enumerate().filter_map(|(i, p)| p.get("uid").and_then(|u| u.as_i64()).map(|u| (u, i))).collect();
         let fq = |slot: usize| fsl.iter().position(|&x| x == slot);
@@ -663,7 +665,7 @@ impl Tab {
             }
         }
         Ok(Feats { sn, sid, sf, kind, pcls, rg, tok, tokd, ys, ds, gl, ecnt, stage, bossid, tiles, tcls, route: m, fsl, xm, prio, pinned, lpv, lpk,
-            sm_on, pieces: enc.clone(), late, sm_own, sm_rule, sm_grid, smid, rows })
+            sm_on, plat, pieces: enc.clone(), late, sm_own, sm_rule, sm_grid, smid, rows })
     }
 }
 
@@ -1327,7 +1329,7 @@ impl GenRs {
         let legal = |p: usize, j: usize, dd: usize| -> bool {
             let (pc, tc) = (c.fpcls[p], f.tcls[j]);
             let comp = (pc == 1 && tc > 0) || (pc == 0 && tc == 1) || (pc == 2 && tc == 2);
-            comp && free[j] && remaining[p] && rmask[p].as_ref().map(|m| m[j]).unwrap_or(true) && f.xm.as_ref().map(|x| x[(p * nt + j) * 4 + dd]).unwrap_or(true)
+            comp && !(f.plat[j] && f.sm_on && f.late[p]) && free[j] && remaining[p] && rmask[p].as_ref().map(|m| m[j]).unwrap_or(true) && f.xm.as_ref().map(|x| x[(p * nt + j) * 4 + dd]).unwrap_or(true)
         };
         let has: Vec<bool> = (0..pn).map(|p| remaining[p] && (0..nt).any(|j| (0..4).any(|dd| legal(p, j, dd)))).collect();
         let late = |p: usize| f.sm_on && f.late[p];
@@ -1737,6 +1739,7 @@ impl GenRs {
             if pl == "melee" && t != "melee" { return Some(format!("{} melee on {}", u, k)); }
             if pl == "high" && t == "melee" { return Some(format!("{} high on {}", u, k)); }
             if pstr(p, "kind") != Some("token") { continue; }
+            if s.get("noSummon").and_then(|x| x.as_array()).map(|a| a.iter().any(|x| x.as_str() == Some(k))).unwrap_or(false) { return Some(format!("summon {} on a platform {}", u, k)); }
             let tid = pstr(p, "id").unwrap_or("");
             let own = own_of(&u);
             let (inside, outside) = (self.tab.tok_inside.contains(tid), self.tab.tok_outside.contains(tid));

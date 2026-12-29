@@ -452,14 +452,19 @@ impl Data {
     }
     pub fn lp_cap_per_round(&self) -> i64 { jsv::pos_int_or(self.config.get("lpCapPerRound"), 10) }
     /** combat limit of round r in game seconds */
-    pub fn combat_time_limit(&self, r: i64) -> f64 {
+    pub fn combat_time_limit(&self, r: i64) -> f64 { self.combat_time_limit_for(r, crate::coop::unite_clock_on()) }
+    /// `real_clock` (SH_COOP_UNITECLOCK): round 7 of the co-op modes lasts 70 real seconds, as the countdown of the real 终极模拟 says; the data has 85.
+    /// Every other round agrees with the data
+    pub fn combat_time_limit_for(&self, r: i64, real_clock: bool) -> f64 {
+        if real_clock && r == 7 && self.mode_id.starts_with("mode_multi") { return 70.0 * self.combat_time_scale(); }
         let real = match self.round_cfg(r).and_then(|rc| rc.get("combatTimeLimit")).and_then(|x| x.as_f64()) {
             Some(v) if v.is_finite() && v > 0.0 => v,
             _ => match self.mode.get("combatTimeLimit").and_then(|m| m.get(r.to_string())).and_then(|x| x.as_f64()) { Some(v) if v.is_finite() && v > 0.0 => v, _ => 60.0 },
         };
-        let k = jsv::num_or(self.config.get("combatTimeScale"), 2.0);
-        real * if k > 0.0 { k } else { 2.0 }
+        real * self.combat_time_scale()
     }
+    /// game seconds per real second of the normal and the 联防 fields
+    pub fn combat_time_scale(&self) -> f64 { let k = jsv::num_or(self.config.get("combatTimeScale"), 2.0); if k > 0.0 { k } else { 2.0 } }
 }
 
 /// JS default string order (UTF-16 code units); the ids here are ASCII, where it equals byte order.

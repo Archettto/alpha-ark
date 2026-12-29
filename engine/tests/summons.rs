@@ -384,3 +384,34 @@ fn the_evaluators_check_takes_summon_rows() {
     // the state itself is untouched by the checks
     assert_eq!(plan_of(&g), start);
 }
+
+/// a 射击台 takes operators only: no summon may be moved there, whatever its position class; the other tiles stay as they were
+#[test]
+fn no_summon_stands_on_a_platform() {
+    let Some(d) = data() else { return };
+    let stages: Vec<String> = d.file("stages").unwrap().as_object().unwrap().iter().filter(|(_, s)| s["active"] == serde_json::json!(true)).map(|(k, _)| k.clone()).collect();
+    let mut seen = 0;
+    for st in stages {
+        let off = stronghold_rs::board::no_summon(d, Some(&st), "normal");
+        let map = stronghold_rs::board::build_deploy_map(d, Some(&st), "normal");
+        for k in off.iter() { assert!(map.contains(&(*k, false)), "{st} {k:?}: a platform is a ranged tile of the map"); }
+        if off.is_empty() { continue; }
+        let mut g = game(d);
+        g.setup.stage_id = Some(st.clone()); g.stage_id = Some(st.clone());
+        let u = gain(&mut g, MACH_OWNER);
+        let k = map.iter().map(|x| x.0).find(|&k| !off.contains(&k) && can(&g, u, k, Dir::Right)).unwrap();
+        g.move_to_board(u, k.0, k.1, Dir::Right).unwrap();
+        let s = stacks(&g, u)[0].0;
+        for k in off.iter() { assert!(!DIRS.iter().any(|&f| can(&g, s, *k, f)), "{st} {k:?}: a summon went onto a platform"); seen += 1; }
+        assert!(map.iter().any(|x| !off.contains(&x.0) && can(&g, s, x.0, Dir::Right)), "{st}: no tile left for the summon");
+        // the placement model is told
+        let mut h = g.clone();
+        h.wave = Some(stronghold_rs::waves::build_normal_wave(d, &h.setup, h.round));
+        let w = stronghold_rs::teach::prep_wave(&h).0;
+        let mut told: Vec<String> = stronghold_rs::teach::state_of(&mut h, &w, false)["noSummon"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
+        let mut want: Vec<String> = off.iter().map(|k| key_str(*k)).collect();
+        told.sort(); want.sort();
+        assert_eq!(told, want, "{st}");
+    }
+    assert!(seen > 0, "no active stage has a platform");
+}

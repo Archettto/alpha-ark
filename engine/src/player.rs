@@ -928,6 +928,7 @@ impl<'d> Game<'d> {
         let pos = self.placement_of(p);
         let map = self.deploy_map_now();
         if !can_place(&map, pos, r, c) { return false; }
+        if p.kind == Kind::Token && crate::board::no_summon(self.d, self.stage_id.as_deref(), self.deploy_field_of()).contains(&(r, c)) { return false; }
         for m in &self.command_marks {
             if m.get("enemyId").and_then(|x| x.as_str()) == Some("enemy_9038_achest") && m.get("row").and_then(|x| x.as_i64()) == Some(r as i64) && m.get("col").and_then(|x| x.as_i64()) == Some(c as i64)
                 && (crate::jsv::truthy(m.get("persistent")) || m.get("round").and_then(|x| x.as_i64()) == Some(self.round)) { return false; }

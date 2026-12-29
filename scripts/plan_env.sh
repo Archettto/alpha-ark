@@ -4,7 +4,7 @@
 # The same list as engine/src/prepfin.rs INPUTS and SWITCHES (engine/tests/prep_state.rs compares them).
 export SH_MAP_FEAT=1 ECON_OFFER_FEAT=1 ECON_MERGE_FEAT=1
 export SH_POOL_FEAT=1 ECON_LAYER_FULL=1 ECON_SWAP=8:8:3 ECON_LAYOUT_CHOICE=5:0 ECON_LAYOUT_PLACE=1 ECON_LAYOUT_BOSS=1
-export ECON_LAYER_SOLVE=1 ECON_PREP_SIM=1 ECON_FACE_GEAR=1
+export ECON_LAYER_SOLVE=1 ECON_PREP_SIM=1 ECON_FACE_GEAR=1 ECON_NO_LINK=1
 if [ -f "${1:-}" ] && [ -f "${2:-}" ] && [ -f "${3:-}" ]; then
   GENRS=$(realpath "$1"); ECON_GEN_RS_NORMAL=$(realpath "$2"); ECON_STAKE_TAB=$(realpath "$3"); export GENRS ECON_GEN_RS=$GENRS ECON_GEN_RS_NORMAL ECON_STAKE_TAB
 else echo "plan_env.sh: needs three files: the leader placement model, the normal placement model, the layer table" >&2; return 1 2>/dev/null || exit 1; fi

@@ -57,7 +57,7 @@ pub fn plans<'d>(g: &mut Game<'d>, place: bool, decide: impl FnOnce(&mut Game<'d
 
 /// the switches a net with the layer-plan and swap inputs was trained with, beside those of econ-v0.3.x (README): what its inputs hold and which steps ask
 /// it. They are read once, so set them before anything of the engine runs (`setup`)
-pub const SWITCHES: [(&str, &str); 9] = [
+pub const SWITCHES: [(&str, &str); 10] = [
     ("SH_POOL_FEAT", "1"),          // the shared pool's copies left, an input per operator
     ("ECON_LAYER_FULL", "1"),       // a bond's layers up to 999 in the inputs (300 before)
     ("ECON_SWAP", "8:8:3"),         // step 1: up to 8 lineups, 8 of the pairs climbed, 3 swaps a prep
@@ -67,6 +67,7 @@ pub const SWITCHES: [(&str, &str); 9] = [
     ("ECON_LAYER_SOLVE", "1"),      // the layer plans solved exactly (crate::exact)
     ("ECON_PREP_SIM", "1"),         // the prep's layers by places, asked of the traits themselves (crate::prepsim)
     ("ECON_FACE_GEAR", "1"),        // relations without layers that are worth something, where they cost none
+    ("ECON_NO_LINK", "1"),          // whom an operator faces is no decision of its own: steps 4 and 5 see to it
 ];
 /// the input switches of every net since econ-v0.3.0 (an older one: set them to 0 yourself)
 pub const INPUTS: [(&str, &str); 3] = [("SH_MAP_FEAT", "1"), ("ECON_OFFER_FEAT", "1"), ("ECON_MERGE_FEAT", "1")];

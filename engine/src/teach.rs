@@ -1418,9 +1418,12 @@ pub fn state_of(g: &mut Game, wave: &WaveJs, boss: bool) -> Value {
     let spawns = if boss { boss_field_spawns(d, g.round, wave, &g.bounties, "ai_0") } else { with_bounties(d, g.round, wave, &g.bounties, "ai_0") };
     let ways = crate::ways::ways(d, g.stage_id.as_deref(), &wave.routes, &spawns, boss);
     let dm: Vec<Value> = g.deploy_map_now().iter().map(|(k, m)| json!([key_str(*k), if *m { "melee" } else { "ranged" }])).collect();
-    json!({ "round": g.round, "boss": boss, "hidden": hidden, "stage": g.stage_id, "bossId": if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }, "lp": jn(g.lp), "actLayers": jn(act),
+    let off: Vec<Value> = crate::board::no_summon(d, g.stage_id.as_deref(), g.deploy_field_of()).iter().map(|k| json!(key_str(*k))).collect();
+    let mut st = json!({ "round": g.round, "boss": boss, "hidden": hidden, "stage": g.stage_id, "bossId": if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }, "lp": jn(g.lp), "actLayers": jn(act),
         "lvl": g.shop.level, "cap": g.deploy_cap(), "band": g.band_id, "P": null, "pieces": pieces, "bonds": bonds, "layers": layers, "deployMap": dm,
-        "wave": { "id": wave.template_id, "enemies": counts, "routes": routes, "ways": ways } })
+        "wave": { "id": wave.template_id, "enemies": counts, "routes": routes, "ways": ways } });
+    if !off.is_empty() { st["noSummon"] = Value::Array(off); }      // the tiles no summon may stand on (gen.rs)
+    st
 }
 
 /// prepPositional(ps, gd, pieces, plan): the positional prep-phase layers of a layout
