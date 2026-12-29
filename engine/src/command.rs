@@ -1,20 +1,21 @@
-//! bandCommands.js / bandCommandEffects.js (upstream dev 8772b8fc): the 规程 command (指令) helpers beyond syncCommand
-//! (env.rs) — the live row, keepsFunds, commandView's block reason, useCommand for a NO_TARGET row, and the band's prep
-//! keys read from the live row (bands/meta.js through commandMetaHandler). Only the use plans of the ported bands run:
-//! skill_gain_gold_cd_by_gold (小贾斯汀); any other plan key refuses (COMMAND_NOT_PORTED), it never applies half a plan.
+//! Strategy state machine. Usage, costs and cooldowns are keyed by effectId.
+#[path = "command_actions.rs"] mod actions;
+pub use actions::Target;
+#[path = "command_hooks.rs"] mod hooks;
 use crate::game::*;
 use serde_json::{Map, Value};
 
+pub(crate) const FUND: &str = "aceffect_band_80";
 const ERR_BAD_TARGET: &str = "BAD_TARGET";
 const ERR_NO_FUNDS: &str = "NO_FUNDS";
 pub const ERR_NOT_PORTED: &str = "COMMAND_NOT_PORTED";
-/// the commandPlan keys of the remake (each returns a plan); only PLAN_PORTED run here
+/// the commandPlan keys of the remake
 const PLAN_KEYS: &[&str] = &["skill_mark_char_inst_tag", "skill_mark_pos_grow_use_cnt", "skill_add_pos_effect_enemy", "skill_next_equip_buy_discount",
     "skill_transform_char_same_tier", "skill_copy_char_with_equip", "skill_act_bond_grow_garr_cnt", "skill_upgrade_char", "skill_gain_gold_cd_by_gold",
     "skill_trigger_garr_event", "skill_garr_event_extra_exec", "skill_transform_char_up_tier", "skill_drop_hp_to_low_gain_coin", "skill_take_shop_char",
     "skill_gain_all_shop_char", "skill_sell_char_bond_layer", "skill_refresh_shop_high_tier", "skill_refresh_shop_bond_char", "skill_refresh_shop_board_char",
     "skill_change_shop_equip", "skill_mark_shop_equip_tag", "skill_layer_limit_grow_round", "skill_remove_gain_bond_char", "skill_gain_bond_char"];
-const PLAN_PORTED: &[&str] = &["skill_gain_gold_cd_by_gold"];
+
 
 /// paramsOf(b) = { ...b.bb, ...b.bbStr }
 pub fn params_of(b: &Value) -> Map<String, Value> {
@@ -38,7 +39,7 @@ impl<'d> Game<'d> {
         let eff = self.command.as_ref()?.current_effect_id.as_deref()?;
         self.skill_row(eff)
     }
-    /// keepsFunds(ps): the live row has coin_carry_over (no command: gd.leftoverKeptBands — none of the ported bands)
+    /// keepsFunds(ps): the live row has coin_carry_over
     pub fn keeps_funds(&self) -> bool {
         match self.command_skill() { Some(s) => buffs(s).iter().any(|b| st(b, "key") == Some("coin_carry_over")), None => false }
     }
@@ -96,7 +97,7 @@ impl<'d> Game<'d> {
     fn command_record(&self, eff: &str) -> Option<&CommandRecord> { self.command.as_ref()?.records.iter().find(|r| r.effect_id == eff) }
     /// commandView(ps).reason: locked / passive / cooldown / exhausted / specialRecruit / funds, None = usable (gate aside)
     pub fn command_reason(&self, s: &Value) -> Option<&'static str> {
-        let state = self.command_record(st(s, "effectId")?)?;
+        let Some(state)=st(s,"effectId").and_then(|e|self.command_record(e)) else{return Some("unknown")};
         let used = if state.round == self.round { state.used } else { 0 };
         let count = crate::jsv::to_number(s.get("availCount"));
         let uses_left = match st(s, "availType") {
@@ -111,63 +112,38 @@ impl<'d> Game<'d> {
         else if cooldown > 0 { Some("cooldown") } else if uses_left == Some(0.0) { Some("exhausted") } else if special { Some("specialRecruit") }
         else if self.funds < state.current_cost { Some("funds") } else { None }
     }
-    /// the econ candidate's test (ECON_CMD_CAND): the live row is a usable (commandView.usable) NO_TARGET command whose use
-    /// plan is ported here → its effect id
-    pub fn command_usable_no_target(&self) -> Option<&'d str> {
-        if self.gate().is_err() { return None; }
-        let s = self.command_skill()?;
-        if st(s, "targetType") != Some("NO_TARGET") || self.command_reason(s).is_some() { return None; }
-        // the plan commandPlan would pick (the first buff with a plan key) must be a ported one
-        let k = buffs(s).iter().filter_map(|b| st(b, "key")).find(|k| PLAN_KEYS.contains(k))?;
-        if !PLAN_PORTED.contains(&k) { return None; }
-        st(s, "effectId")
-    }
-    /// bandCommands.js useCommand(ps, effectId, {}, ctx) for a NO_TARGET row (PlayerCommands.useCommand: ctx = makeCtx(…,
-    /// 'onCommand'), its rng = m.rngMeta): validate, draw the plan, pay, count the use, set the cooldown, apply, onSpend, recompute
-    pub fn use_command(&mut self, effect_id: &str) -> R {
+    /// Apply only a choice from the first pending draft. The opening strategy
+    /// remains the same. An old command keeps its accumulated cost and cooldown.
+    pub fn pick_command_draft(&mut self, id: &str, index: usize) -> R {
         self.gate()?;
+        let draft = self.command_drafts.first().ok_or(ERR_BAD_TARGET)?;
+        if st(draft, "id") != Some(id) { return Err(ERR_BAD_TARGET); }
+        let effect = draft.get("cards").and_then(Value::as_array)
+            .and_then(|cards| cards.get(index)).and_then(Value::as_str)
+            .ok_or(ERR_BAD_TARGET)?;
+        let row = self.skill_row(effect).ok_or(ERR_BAD_TARGET)?;
+        if !matches!(st(row,"type"),Some("ACTIVE"|"PASSIVE")) {return Err(ERR_BAD_TARGET)}
+        let cmd = self.command.as_mut().ok_or(ERR_BAD_TARGET)?;
+        if Some(&cmd.band_id) != self.band_id.as_ref() { return Err(ERR_BAD_TARGET); }
+        if let Some(rec) = cmd.records.iter_mut().find(|r| r.effect_id == effect) {
+            if rec.round != self.round {
+                rec.round = self.round;
+                rec.used = 0;
+            }
+        } else {
+            cmd.records.push(CommandRecord {
+                effect_id: effect.to_owned(), current_cost: crate::jsv::to_number(row.get("cost")),
+                used: 0, round: self.round, ready_round: 0, total_used: 0,
+            });
+        }
+        cmd.current_effect_id = Some(effect.to_owned());
+        cmd.swapped = true;
+        self.command_drafts.remove(0);
         self.sync_command();
-        let s = match self.command_skill() { Some(s) => s, None => return Err(ERR_BAD_TARGET) };
-        if st(s, "effectId") != Some(effect_id) { return Err(ERR_BAD_TARGET); }
-        if let Some(r) = self.command_reason(s) { return Err(if r == "funds" { ERR_NO_FUNDS } else { ERR_BAD_TARGET }); }
-        // commandTargets: NO_TARGET → [{}]; the target {} matches only that (the other target types are not ported)
-        if st(s, "targetType") != Some("NO_TARGET") { return Err(ERR_BAD_TARGET); }
-        // commandPlan: the first buff with a plan key; seeded rolls only
-        let mut plan: Option<(Option<i64>, f64)> = None;
-        for b in buffs(s) {
-            let k = st(b, "key").unwrap_or("");
-            if !PLAN_KEYS.contains(&k) { continue; }
-            if k != "skill_gain_gold_cd_by_gold" { return Err(ERR_NOT_PORTED); }
-            let p = params_of(b);
-            let (lo, hi) = (crate::jsv::to_number(p.get("mingold")), crate::jsv::to_number(p.get("maxgold")));
-            let gold = lo + self.rng_meta.int(hi - lo + 1.0);
-            plan = Some((Some(gold as i64), gold));
-            break;
-        }
-        let (cd, gold) = match plan { Some(x) => x, None => return Err(ERR_BAD_TARGET) };
-        let eff = effect_id.to_string();
-        let cost = self.command_record(&eff).map(|r| r.current_cost).unwrap_or(0.0);
-        self.spend(cost);
-        let round = self.round;
-        let avail_cooldown = st(s, "availType") == Some("COOLDOWN");
-        let avail_count = crate::jsv::to_number(s.get("availCount")) as i64;
-        let base_cost = crate::jsv::to_number(s.get("cost"));
-        let grow: f64 = buffs(s).iter().filter(|b| st(b, "key") == Some("skill_cost_grow_per_use")).map(|b| crate::jsv::to_number(params_of(b).get("count"))).sum();
-        let reset = buffs(s).iter().any(|b| matches!(st(b, "key"), Some("skill_cost_round_grow_reset_on_use") | Some("skill_cost_reduce_on_buy_bond")));
-        if let Some(state) = self.command.as_mut().and_then(|c| c.records.iter_mut().find(|r| r.effect_id == eff)) {
-            state.used += 1;
-            state.total_used += 1;
-            if avail_cooldown { state.ready_round = round + cd.unwrap_or(avail_count); }
-            // (buff order: a reset and a grow on one row do not occur together in the data)
-            if reset { state.current_cost = base_cost; }
-            state.current_cost += grow;
-        }
-        // plan.apply: ps.addFunds(gold, { reason: 'command' })
-        self.add_funds(gold);
-        self.after_spend(cost, "command");
         self.recompute();
         Ok(())
     }
+
 }
 
 #[cfg(test)]
@@ -350,3 +326,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "strategy_tests.rs"] mod strategy_tests;

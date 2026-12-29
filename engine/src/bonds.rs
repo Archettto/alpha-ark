@@ -46,6 +46,10 @@ pub fn tier_for(d: &Data, b: BId, count: f64) -> i64 {
 }
 
 pub fn compute_bonds(d: &Data, board: &Board, hand: &[Option<Piece>], layers: &[(BId, f64)], bonus: &[(BId, i64)]) -> Vec<Option<BondState>> {
+    compute_available(d,board,hand,layers,bonus,&[])
+}
+
+pub(crate) fn compute_available(d:&Data,board:&Board,hand:&[Option<Piece>],layers:&[(BId,f64)],bonus:&[(BId,i64)],off:&[BId])->Vec<Option<BondState>>{
     let nb = d.bonds.len();
     // membership: sets of base ids (insertion order irrelevant: only sizes are read)
     let mut on_board: Vec<Vec<u16>> = vec![vec![]; nb];
@@ -73,7 +77,7 @@ pub fn compute_bonds(d: &Data, board: &Board, hand: &[Option<Piece>], layers: &[
     let layers_of = |b: BId| { if d.no_layers(b) { return 0.0; } let v = layers.iter().find(|x| x.0 == b).map(|x| x.1).unwrap_or(0.0); if v.is_finite() && v > 0.0 { v } else { 0.0 } };
     let mut raw: Vec<Option<f64>> = vec![None; nb];
     for &b in &d.bond_ids {
-        if d.mode_inactive_bonds.contains(&b) { continue; }
+        if off.contains(&b) || d.mode_inactive_bonds.contains(&b) { continue; }
         let bond = d.bond(b);
         let cm = bond.raw.get("countMode").and_then(|x| x.as_str());
         let tt = bond.raw.get("thresholdTemplate").and_then(|x| x.as_str());

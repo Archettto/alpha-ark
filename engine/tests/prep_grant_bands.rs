@@ -104,8 +104,15 @@ fn the_morph_item_makes_its_carrier_a_member() {
 #[test]
 fn the_lists() {
     assert_eq!(PORTED_BANDS[..4], DRAFT_BANDS, "the four drawn by default come first");
-    assert_eq!(PORTED_BANDS[4..], ["band_jesica", "band_damaztic"]);
+    assert_eq!(PORTED_BANDS[4..6], ["band_jesica", "band_damaztic"]);
     let Some(e) = load() else { return };
     let coop = stronghold_rs::data::Data::load(&stronghold_rs::data::version_dir(), "mode_multi_abyss");
-    for b in PORTED_BANDS { assert!(e.d.band_ids().iter().any(|x| x == b) && coop.band_ids().iter().any(|x| x == b), "{} in solo and co-op", b); }
+    let solo = e.d.band_ids();
+    let multi = coop.band_ids();
+    for &b in &PORTED_BANDS[..6] {
+        assert!(solo.iter().any(|x| x == b) && multi.iter().any(|x| x == b), "{b} in solo and co-op");
+    }
+    let all: std::collections::BTreeSet<_> = solo.iter().chain(&multi).map(String::as_str).collect();
+    assert_eq!(all.len(), PORTED_BANDS.len());
+    assert_eq!(all, PORTED_BANDS.into_iter().collect());
 }

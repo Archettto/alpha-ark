@@ -294,7 +294,13 @@ fn main() {
         l14: real && std::env::var("ECON_LINEUP14").map(|v| v == "1").unwrap_or(false),
         diy: std::env::var("ECON_DIY").map(|v| v == "1").unwrap_or(false), band };
     // ECON_DIY=1 (env_full.mjs 7e41bc2): the net needs the 选择自编 type row (rl/widen_diy.py)
-    if cfg.diy && !stronghold_rs::econ::attn::AttnNet::is_attn(&net) {
+    let v3=stronghold_rs::curriculum::enabled();
+    let uniform=v3 && net=="uniform";
+    if uniform && (coop||greedy||teach) {panic!("uniform is for stochastic solo exploration only");}
+    if coop && ["SH_CURRICULUM","SH_BOND_BANS","SH_ONLY_CORE"].iter().any(|k|!std::env::var(k).unwrap_or_default().is_empty()){
+        panic!("custom training bans require solo mode");
+    }
+    if cfg.diy && !uniform && !stronghold_rs::econ::attn::AttnNet::is_attn(&net) {
         let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{}.json", net)).unwrap_or_default()).unwrap_or(serde_json::Value::Null);
         let rows = spec["tensors"].as_array().and_then(|a| a.iter().find(|t| t[0] == "embT")).and_then(|t| t[1][0].as_u64()).unwrap_or(0);
         if rows <= 12 { eprintln!("ECON_DIY=1: {} has no 选择自编 type row (12 types): widen it with rl/widen_diy.py", net); std::process::exit(2); }
@@ -303,7 +309,7 @@ fn main() {
     if !real && std::env::var("ECON_PICK").map(|v| !v.is_empty() && v != "0").unwrap_or(false) { eprintln!("ECON_PICK is ported for ECON_REAL=1 only (the picker test of ECON_TEACH is not)"); std::process::exit(2); }
     std::fs::create_dir_all(&out).unwrap();
     let t0 = std::time::Instant::now();
-    let sh = Arc::new(Shared::load_mode(Some(&net), &econ_mode));
+    let sh = Arc::new(Shared::load_mode((!uniform).then_some(net.as_str()), &econ_mode));
     let cfg = Arc::new(cfg);
     // results by game index; written in order as soon as the prefix is complete
     let slots: Arc<Mutex<Vec<Option<Result<Vec<GameOut>, String>>>>> = Arc::new(Mutex::new((0..games).map(|_| None).collect()));
@@ -328,6 +334,7 @@ fn main() {
             if d % 100 == 0 { eprintln!("{}/{} {}s", d, games, t0.elapsed().as_secs()); }
         }));
     }
+    let mut strategy=v3.then(||std::io::BufWriter::new(std::fs::File::create(format!("{}/strategy.jsonl",out)).unwrap()));
     let mut fds: Vec<std::io::BufWriter<std::fs::File>> = FILES.iter().map(|f| std::io::BufWriter::new(std::fs::File::create(format!("{}/{}", out, f)).unwrap())).collect();
     let tok = stronghold_rs::econ::tokens::on() && !teach;
     let lite = std::env::var("SH_LITE").map(|v| v == "1").unwrap_or(false);
@@ -365,6 +372,11 @@ fn main() {
                     let skip = skip_frozen && seat_frozen(&o);
                     let (n, k) = if teach || skip { (0, 0) } else { (o.steps.len(), o.steps.iter().map(|s| s.cands.len()).sum()) };
                     if n > 0 {
+                        if let Some(file)=strategy.as_mut(){
+                            for (i,step) in o.steps.iter().enumerate(){
+                                writeln!(file,"{}",serde_json::json!({"seed":o.seed,"step":i,"selected":step.a,"count":step.cands.len(),"state":step.strategy})).unwrap();
+                            }
+                        }
                         d_dim = o.obs_dim;
                         let mut bufs: [Vec<u8>; 13] = Default::default();
                         arrays(&o, &mut bufs);

@@ -16,6 +16,7 @@ pub fn jn(x: f64) -> Value {
 // waves.js: the round's wave object as the Match holds it (templateSpawns with mods / preview, routes, overrides, actions)
 
 /// shared/constants.js gateOf(start, leader)
+#[path="duck.rs"] pub mod duck;
 fn gate_of(start: Option<&Value>, leader: Option<bool>) -> &'static str {
     let r = match start.and_then(|s| s.get(0)).and_then(|x| x.as_f64()) { Some(r) if r.is_finite() => r, _ => return "lower" };
     let lead = leader.unwrap_or(r <= 8.0);
@@ -611,11 +612,49 @@ pub fn battle_input(g: &Game, seat: &SeatTables, board: &Board, bonds: &[Option<
     // commandBattleInput
     let cmd = g.command.as_ref().and_then(|c| c.current_effect_id.clone());
     let marks: Vec<Value> = g.command_marks.iter().filter(|m| jsv::truthy(m.get("persistent")) || m.get("round").and_then(|x| x.as_i64()) == Some(g.round)).cloned().collect();
-    if !marks.is_empty() { todo!("battleInput command marks"); }
+    let mut reserves=Vec::<Value>::new();
+    let mut overrides=Map::new();
+    for b in g.band_id.as_ref().and_then(|id|g.d.rec("bands",id)).into_iter().chain(g.command_skill()) {
+        for bf in b["buffs"].as_array().into_iter().flatten().filter(|v|v["key"]=="auto_chess_effect_replace"){
+            overrides.extend(crate::command::params_of(bf));
+        }
+    }
+    for m in &marks {
+        let tag=m["tag"].as_str();
+        if tag==Some("eff_band24"){
+            if let Some(item)=m["itemId"].as_str(){
+                for u in units.iter_mut().filter(|u|u["kind"]=="chess"){
+                    if let Some(id)=u["chessId"].as_str().and_then(|s|g.d.cid(s)){
+                        let items=u["items"].as_array_mut().unwrap();
+                        if items.len() < g.d.equip_slots(id) as usize { items.push(json!(item)); }
+                    }
+                }
+            }
+        }
+        let Some(u)=units.iter_mut().find(|u|u["kind"]=="chess" && u["uid"]==m["uid"]) else {continue};
+        if let Some(n)=m["layerCapBonus"].as_i64(){u["commandLayerCapBonus"]=json!(u["commandLayerCapBonus"].as_i64().unwrap_or_default()+n);}
+        if tag==Some("eff_band14"){
+            if let Some(id)=u["chessId"].as_str().and_then(|s|g.d.cid(s)).and_then(|c|g.d.golden_chess(c)){
+                u["chessId"]=json!(g.d.ch(id).id);
+                seat.loadout_fields(g,id,u.as_object_mut().unwrap());
+            }
+        }
+        if tag==Some("eff_band22"){
+            let tile=(u["row"].as_i64().unwrap() as i32,u["col"].as_i64().unwrap() as i32);
+            let mut preview=g.clone();
+            if let Some(pc)=g.hand.iter().rev().flatten().find(|p|p.kind==Kind::Chess&&preview.legal(p,tile.0,tile.1,None)){
+                let mut copy=chess_unit(g,seat,pc,tile);
+                copy["dir"]=u["dir"].clone();
+                copy["commandReserveFor"]=u["uid"].clone();
+                reserves.push(copy);
+            }
+        }
+    }
     input.insert("units".into(), Value::Array(units));
+    input.insert("touchCommand".into(),json!(!g.band_meta_params("auto_chess_change_map").is_empty()||g.counters.get("team:touch")==Some(&Value::Bool(true))));
     if let Some(e) = cmd {
-        input.insert("commandEffectId".into(), json!(e)); input.insert("commandMarks".into(), json!([])); input.insert("commandReserves".into(), json!([]));
-        input.insert("bondEffectOverrides".into(), json!({}));
+        input.insert("commandEffectId".into(), json!(e)); input.insert("commandMarks".into(), Value::Array(marks)); input.insert("commandReserves".into(), Value::Array(reserves));
+        input.insert("bondEffectOverrides".into(), Value::Object(overrides));
     }
     let mut bm = Map::new();
     for (i, b) in bonds.iter().enumerate() { if let Some(s) = b { bm.insert(g.d.bond(i as BId).id.clone(), json!({ "count": jn(s.count), "active": s.active, "tier": s.tier, "layers": jn(s.layers) })); } }
@@ -734,7 +773,8 @@ pub fn normal_opts(g: &mut Game, seat: &SeatTables, wave: &WaveJs, plan: &Plan, 
     g.board = live;
     let mut input = battle_input(g, seat, &board, &bonds);
     input.as_object_mut().unwrap().insert("contentInfo".into(), normal_info(g, seat));
-    let spawns: Vec<Value> = with_bounties(g.d, g.round, wave, &g.bounties, "ai_0").into_iter().map(|s| { let mut o = s.as_object().unwrap().clone(); o.insert("ownerPlayerId".into(), json!("ai_0")); Value::Object(o) }).collect();
+    let mut spawns: Vec<Value> = with_bounties(g.d, g.round, wave, &g.bounties, "ai_0").into_iter().map(|s| { let mut o = s.as_object().unwrap().clone(); o.insert("ownerPlayerId".into(), json!("ai_0")); Value::Object(o) }).collect();
+    duck::apply(g,wave,&mut spawns,"ai_0",None);
     let spawns = sanitize_spawns(g.d, spawns, Some("ai_0"));
     let dp = g.d.config.get("dp").filter(|x| x.is_object());
     let dpn = |k: &str, dflt: f64| jn(jsv::num_or(dp.and_then(|x| x.get(k)), dflt));
@@ -754,7 +794,8 @@ pub fn live_normal_opts(g: &mut Game, seat: &SeatTables, wave: &WaveJs) -> Value
     let board = g.board.clone();
     let bonds = g.bonds.clone();
     let mut input = battle_input(g, seat, &board, &bonds);
-    let spawns: Vec<Value> = with_bounties(g.d, g.round, wave, &g.bounties, "ai_0").into_iter().map(|s| { let mut o = s.as_object().unwrap().clone(); o.insert("ownerPlayerId".into(), json!("ai_0")); Value::Object(o) }).collect();
+    let mut spawns: Vec<Value> = with_bounties(g.d, g.round, wave, &g.bounties, "ai_0").into_iter().map(|s| { let mut o = s.as_object().unwrap().clone(); o.insert("ownerPlayerId".into(), json!("ai_0")); Value::Object(o) }).collect();
+    duck::apply(g,wave,&mut spawns,"ai_0",None);
     let mut ev = crate::ev::Ev { round: Some(g.round), battle_kind: Some("normal"), ..Default::default() };
     g.dispatch(crate::ev::Hook::BattleStart, &mut ev);
     input.as_object_mut().unwrap().insert("contentInfo".into(), normal_info(g, seat));
@@ -1274,7 +1315,8 @@ pub fn realize_plan(g: &mut Game, plan: &Plan) -> Result<Plan, String> {
 pub fn boss_candidate_opts(g: &mut Game, sim: &SimCtx, wave: &WaveJs, plan: &Plan, hidden: bool) -> Value {
     let kind = if hidden { "hidden" } else { "boss" };
     let bid = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
-    let spawns = boss_field_spawns(g.d, g.round, wave, &g.bounties, "ai_0");
+    let mut spawns = boss_field_spawns(g.d,g.round,wave,&g.bounties,"ai_0");
+    duck::apply(g,wave,&mut spawns,"ai_0",None);
     let team_lp = crate::jsmath::max(0.0, g.lp);
     let board = plan_board(g, plan);
     let live = std::mem::replace(&mut g.board, board.clone());
@@ -1429,7 +1471,8 @@ pub fn run_final_observed(g: &mut Game, sim: &SimCtx, hidden: bool, team_lp: &mu
     let max_hp = crate::jsmath::max(1.0, br["poolHp"][&bid].as_f64().unwrap());
     let max_hp = crate::realfix::pool_extra(max_hp, 1).unwrap_or(max_hp);
     let wave = boss_wave(g.d, &g.setup, g.round, &bid);
-    let spawns = boss_field_spawns(g.d, g.round, &wave, &g.bounties, "ai_0");
+    let mut spawns = boss_field_spawns(g.d,g.round,&wave,&g.bounties,"ai_0");
+    duck::apply(g,&wave,&mut spawns,"ai_0",None);
     g.deploy_map_now();
     if g.legality_stale { g.recompute(); }
     let board = g.board.clone();

@@ -196,6 +196,8 @@ pub struct Game<'d> {
     pub stage_id: Option<String>,
     pub boss_id: Option<String>,
     pub disabled_bonds: Vec<BId>,
+    /// Explicit curriculum. Also suppress activation via dual-core cards or added bonds.
+    pub strict_bans: bool,
     pub static_inactive_bonds: Vec<BId>,
     pub banned_chess: Vec<CId>,
     pub bond_choice: Option<([Vec<BId>; 2], Option<usize>)>,

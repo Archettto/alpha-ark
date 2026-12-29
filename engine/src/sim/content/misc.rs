@@ -249,7 +249,7 @@ fn install_map_chars(b: &mut Battle) {
     let variants = amedic_variants(b, AMEDIC_BAND);
     if variants.is_empty() { return; }
     // matchBands already carries the retained team grant; a 规程 command does not cancel it (every seat has one)
-    let holders: Vec<usize> = (0..b.players.len()).filter(|&pi| match_bands(b, pi).iter().any(|x| x == AMEDIC_BAND)).collect();
+    let holders: Vec<usize> = (0..b.players.len()).filter(|&pi| b.players[pi].input.get("touchCommand").and_then(Value::as_bool).unwrap_or_else(||match_bands(b, pi).iter().any(|x| x == AMEDIC_BAND))).collect();
     if holders.is_empty() { return; }
     b.on("battleStart", Rc::new(move |bt: &mut Battle, _c: &mut Ctx| {
         let mut chars: Vec<(usize, String)> = vec![];
@@ -408,6 +408,9 @@ const CHEST_ENEMY: &str = "enemy_9038_achest";
 fn install_command_marks(b: &mut Battle) {
     for pi in 0..b.players.len() {
         let marks = b.players[pi].input.get("commandMarks").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        // PRTS 药枚实验: a repeated grant only procs on the rightmost marked operator.
+        let shield=marks.iter().filter(|m|matches!(m["tag"].as_str(),Some("eff_band17"|"eff_band18")))
+            .filter_map(|m|mark_unit(b,pi,m)).max_by_key(|&u|b.units[u].tile_c);
         for mark in marks {
             if mark.get("enemyId").and_then(|x| x.as_str()) == Some(CHEST_ENEMY) { install_chest(b, pi, &mark); }
             let tag = mark.get("tag").and_then(|x| x.as_str()).map(|s| s.to_string());
@@ -430,7 +433,8 @@ fn install_command_marks(b: &mut Battle) {
                     Some("act1autochess_band17_buff") => {
                         let unit = match mark_unit(b, pi, &mark) { Some(u) => u, None => continue };
                         let prob = num(p.get("prob"), f64::NAN);
-                        let key = format!("command:shield:{}", js_str(mark.get("id")));
+                        if shield!=Some(unit){continue}
+                        let key = format!("command:shield:{unit}");
                         b.on("attack", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
                             if c.attacker == Some(unit) && bt.units[unit].alive && bt.units[unit].deployed && bt.rng.next() < prob { add_shield_layer(bt, unit, &key, 1.0); }
                         }), 0.0, Owner::None, false);
@@ -463,8 +467,9 @@ fn install_command_marks(b: &mut Battle) {
                             if used.get() || c.target != Some(unit) || !(c.amount > 0.0) { return; }
                             used.set(true);
                             if bt.units[unit].alive { bt.kill(unit, None); }
+                            // A successful revive takes priority over Misery's reserve.
+                            if bt.units[unit].alive {used.set(false);return}
                             let reserve = match reserve { Some(r) => r, None => return };
-                            if bt.units[unit].alive { bt.retreat(unit, "retreat", true, false); }
                             bt.units[unit].removed = true;
                             bt.units[unit].respawn_at = f64::INFINITY;
                             bt.units[reserve].defer_deploy = false;

@@ -121,7 +121,8 @@ mod tests {
 
     #[test]
     fn the_strategy_slots() {
-        assert_eq!(TM_BANDS, crate::env::PORTED_BANDS);
+        // Existing teammate encoders have a fixed vocabulary.
+        assert!(TM_BANDS.iter().all(|id| crate::env::PORTED_BANDS.contains(id)));
         assert!(F_BAND + TM_BAND_SLOTS == TM_F && TM_BANDS.len() <= TM_BAND_SLOTS);
         for (i, b) in TM_BANDS.iter().enumerate() {
             assert_eq!(band_slot(b, TM_BANDS.len()), Some(i));

@@ -39,3 +39,5 @@ mod calibration;
 pub mod livefix;
 pub mod stake;
 pub mod theory;
+
+pub mod curriculum;
