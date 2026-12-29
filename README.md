@@ -226,9 +226,10 @@ English summary: [below](#english).
 | `ECON_LAYER_SOLVE=1` | 叠层最多的布置用精确求解（`engine/src/exact.rs`），不用爬山。 |
 | `ECON_PREP_SIM=1` | 整备阶段靠站位加的层数（铃兰、塞雷娅等）直接运行特质得出，不用公式估计。 |
 | `ECON_FACE_GEAR=1` | 铃兰、塞雷娅没有能叠层的对象时，朝向能给装备、免费刷新或资金的干员。 |
-| `ECON_STAKE_TAB`、`ECON_GEN_RS_NORMAL` | 叠层表；普通回合的站位模型（`ECON_GEN_RS` 只用于首领回合）。 |
+| `ECON_NO_LINK=1` | 经济决策里不再有「朝向谁」这种选择，由叠层方案和站位模型决定。 |
+| `ECON_STAKE_TAB`、`ECON_GEN_RS_NORMAL` | 叠层表（单人和联合模拟各一张）；普通回合的站位模型（`ECON_GEN_RS` 只用于首领回合）。两种回合共用一个站位模型时，两处填同一个文件。 |
 
-接入实机或别的前端时，用 `sh_env prepfin` 一次完成换人、选方案和站位，见 [`engine/PREPFIN.md`](engine/PREPFIN.md)。
+接入实机或别的前端时，用 `sh_env prepfin` 一次完成换人、选方案和站位。前端开发者先看 [`engine/FRONTEND.md`](engine/FRONTEND.md)（要改什么、怎么验收），字段说明见 [`engine/PREPFIN.md`](engine/PREPFIN.md)。
 
 **只在训练时用**（评估和正式测试都不用，`ECON_TRAIN_ONLY` 在评估时去掉它们）
 
@@ -342,6 +343,8 @@ SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 
   - `SH_COOP_BEACON`：信标销毁的干员，在下一回合开始时送给相应盟约人数最多的队友，原来直接消失。
   - `SH_COOP_ITEMPOOL`：四个人共用一份装备库存，原来每人各有一份。
 - **首领战的时限**（2026-12-28 起默认打开，两个开关设为 0 可分别关闭）：打满实机 120 秒后，每秒扣全队 1 点生命，和单人一样。`SH_COOP_LEVELCLOCK`：从 120 秒起扣，原来是 150 秒（复刻版给有 AI 队友的队伍多留 30 秒）。`SH_COOP_BOSSCLOCK`：倒计时按每秒 1.5 倍战斗时间走，原来是 2 倍（由实机记录推算，同单人的 `bossclock`）。两项合起来，开始扣生命前的战斗时间从 300 秒变成 180 秒，所以联合模拟的首领战和隐藏核心通过率不能和改动前的直接比。
+- **联防和第 7 回合的时限**（2026-12-29 起默认打开，`SH_COOP_UNITECLOCK=0` 关闭）：联防在第 1–2、3–5、6–13 回合分别是实机 40、60、80 秒，原来和同一回合自己的战场一样长；第 7 回合自己的战场是 70 秒，原来是 85 秒。
+- **射击台**：召唤物不能放在射击台上，只有干员可以，单人和联合模拟都一样；原来引擎允许。`SH_TOKEN_PLATFORM=1` 恢复原来的做法。
 - **站位**：站位生成器 / 打分器按座位各自运行，和单人一样，它的目标里没有联防。
 - **暂不支持**：隐藏核心分支训练（`SH_HC_BRANCH`）、其他难度。
 
@@ -415,7 +418,7 @@ by Hypergryph or Yostar; non-commercial use only.**
   `SH_TEAM_BANDS=1`. The four seats' prep decisions interleave one at a time (order reshuffled every cycle), so a buy leaves the
   shared pool before the next seat's next decision. On by default, =0 turns each off: `SH_COOP_TEAMCARD` (a team card reaches every living
   seat), `SH_COOP_BEACON` (信标 sends the operator it destroys to a teammate), `SH_COOP_ITEMPOOL` (one equipment stock for the four
-  seats), `SH_COOP_LEVELCLOCK` (a leader fight costs the team 1 LP a second after 120 s as in the real game, not 150 s), `SH_COOP_BOSSCLOCK` (its clock runs at 1.5 game seconds per real second as in solo, not 2; both since 2026-12-28). One net per strategy: `ECON_COOP_NETS=band_bonus=<net>,band_fund=<net>,…`. Each seat
+  seats), `SH_COOP_LEVELCLOCK` (a leader fight costs the team 1 LP a second after 120 s as in the real game, not 150 s), `SH_COOP_BOSSCLOCK` (its clock runs at 1.5 game seconds per real second as in solo, not 2; both since 2026-12-28), `SH_COOP_UNITECLOCK` (联防 ends after 40 / 60 / 80 real seconds in rounds 1–2 / 3–5 / 6–13 and round 7's own field after 70, since 2026-12-29). Summons may not stand on a 射击台, solo and co-op (`SH_TOKEN_PLATFORM=1`: as before). One net per strategy: `ECON_COOP_NETS=band_bonus=<net>,band_fund=<net>,…`. Each seat
   sees its three teammates as snapshotted at the match start, every round start and every round end (never mid-prep): operators on the board
   and in hand (id, items, on board), the 26 bonds' layers and active state, LP, alive, shop level, band, deploy count — a pathway into the
   global token whose output projection starts at zero (co-op `SH_TOK=1` runs add `tmu.i16` / `tmf.f16`). Reward per seat: 30 ×
@@ -427,7 +430,7 @@ by Hypergryph or Yostar; non-commercial use only.**
 - Economy nets with the layer-plan and swap inputs (`"lay"` / `"swap"` in the .json): at the end of a prep the net may swap bench operators in (`ECON_SWAP`) and picks one of up to five layouts that
   bring different bonds their layers (`ECON_LAYOUT_CHOICE`), laid out by the placement model (`ECON_LAYOUT_PLACE`). They need two placement models (leader rounds, normal rounds; header `SHGENRS5`, which reads the
   ways the enemies really take) and a layer table: `source scripts/plan_env.sh <leader> <normal> <table>` sets every switch. Nets up to econ-v0.3.2 need none of it. Front ends: `sh_env prepfin <net> <leader>
-  <normal> <table>` takes the seat's state as one JSON line and answers with the swaps and the final layout ([`engine/PREPFIN.md`](engine/PREPFIN.md); fields in `engine/src/prepjson.rs`). With `wflsame` on, a second
+  <normal> <table>` takes the seat's state as one JSON line and answers with the swaps and the final layout ([`engine/FRONTEND.md`](engine/FRONTEND.md): what a front end has to change and how to check it, in Chinese; [`engine/PREPFIN.md`](engine/PREPFIN.md): the fields). One placement model may serve both kinds of rounds: name it twice. With `wflsame` on, a second
   华法琳 of one form is now linked to another operator, so a few matches of older nets differ from before.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its
   rights holders and is not covered by either licence.
