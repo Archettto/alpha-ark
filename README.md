@@ -219,7 +219,9 @@ English summary: [below](#english).
 - `SH_STAGE_W`、`SH_ETYPE_W`：难图和难对付的敌人类型出现得更多（训练用 `m09:5,m12:5,m04:2` 和 `REBORN:3,FLY:2,TIMES:2,INVISIBLE:1.5`）。
 - `SH_ITEM_W`：拟态物质出现得更多（×3），让模型学会用它。
 
-**禁止装备**：`SH_EQUIP_BAN` 禁止把指定的装备装到指定的干员上（`装备编号前缀:干员编号前缀`，逗号分隔），也可以用来检查模型的装备习惯。`env.sh` 默认禁止装备投机骰子：实机上装备它会强制从 3 个指令中选 1 个换掉当前策略，而模型只训练了少数策略，还不会操作其他策略，特别是主动技能；引擎也不处理这个选择，在这里装上它没有效果。买下它仍然可以，只是不会装备。设为空（`SH_EQUIP_BAN=`）可以取消。上面 v0.3.2 和 v0.3.1 在「现在的规则」下的成绩都是带这条禁令测的；v0.3.1 带不带禁令，1 万局里只有 19 局过程不同，结果完全相同。**分析用**：`SH_REAL_TRACE` 记录 `SH_REAL_FIXES` 各项的触发情况。
+**禁止装备**由 `SH_EQUIP_BAN` 控制。变量接受逗号分隔的 `装备编号前缀:干员编号前缀`。为复现发布版结果，`env.sh` 默认允许购买投机骰子、禁止装备。设 `SH_EQUIP_BAN=` 后，装备骰子会消费它并触发指令三选一，保留原开局策略。建议同时启用 `ECON_CMD_CAND=1`，以便使用换到的主动指令。原 v0.3.2 和 v0.3.1 的成绩均在禁装下测得，v0.3.1 的 1 万局对照中有 19 局过程不同，结果相同。`SH_REAL_TRACE` 记录 `SH_REAL_FIXES` 各项的触发情况。
+
+**单人策略训练**支持规程 20 的 60 种策略。用 `ECON_BAND` 指定开局，`SH_ONLY_CORE` 保留单个核心并开放小盟约，`SH_BOND_BANS` 指定禁用清单，`SH_CURRICULUM` 可按种子轮换不同配置。参见[单人 PPO 示例与兼容说明](engine/STRATEGIES.md)。
 
 **站位生成器**：placement-v0.2.0 比 v0.1.0 多了三样输入或能力，引擎内置的生成器（`engine/src/gen.rs`、`lpfeat.rs`）和 `serve_gen.py` 都支持：
 
@@ -305,7 +307,7 @@ SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 
 
 引擎支持 4 人的联合模拟（`ECON_MODE=mode_multi_abyss`，目前只做了终极模拟），代码在 `engine/src/coop.rs`。规则按上游复刻版 0.4.1 的联合模拟移植，上面「引擎里修正的复刻版 bug」和各个规则开关照样对每个座位生效：
 
-- **选策略**：顺序随机，每人可以跳过一次，不能重复。已移植 6 个策略：复奏、小贾斯汀、阿米娅、华法琳、杰西卡（`band_jesica`）、“变形者集群”（`band_damaztic`）。`ECON_COOP_BANDS=<座位0>,<座位1>,<座位2>,<座位3>` 可以指定其中任何一个；没指定的座位（留空）随机分配，默认只从前 4 个里抽，`ECON_COOP_DRAFT=<策略>,…` 或 `all` 改抽哪些（模型还不能选策略）。
+- **选策略**时顺序随机，每人可以跳过一次，不能重复。`ECON_COOP_BANDS=<座位0>,<座位1>,<座位2>,<座位3>` 可按座位指定当前模式开放的策略。留空的座位仍默认从复奏、阿米娅、华法琳、小贾斯汀中抽取。`ECON_COOP_DRAFT=<策略>,…` 可自定范围，`all` 包含该模式全部已移植策略。模型还不能自行选择开局策略。
 - **杰西卡和变形者集群**：杰西卡在第 4、7、10、13 回合的休整期开始时得到一个寻呼模块，变形者集群在第 5、10、15 回合得到一个变形同构体，都在机变选择之后。规则取自网页版（`preparation_start_gain_chess_from_round`）：变形同构体是固定赠品，共用库存用完也照发；寻呼模块用完就不发。两个策略还**没有训练过的模型**，指定它们时用 `ECON_COOP_NETS` 给网络，否则用主网络打。单人用 `ECON_BAND=band_jesica` / `band_damaztic`。
 - **对局**：共享卡池（干员份数 ×2）和机变卡（每次 6 张，轮流选）；每个座位各自作战，之后是**联防**（漏怪的座位由没漏怪的座位最多 2 人援助，按剩下的敌人扣生命）；R14 首领战两两配对，所有战场共享首领血池和全队生命；层数总和超过 1200 才进入隐藏核心（R15 重新配对）。
 - **整备轮流进行**：4 个座位的整备操作一步一步交替——每一轮里每个还没结束整备的座位各做一个决定（买、卖、刷新、上场、选奖励、用指令……或结束），座位顺序每轮重新打乱（单独的随机流 `prep-order:<回合>`，不动对局的随机流），所以别人刚买走的干员马上从共享卡池里消失。选择结束（或到 160 步 / 失败 13 次）的座位退出轮转；全部结束后各座位再依次布置站位。`SH_COOP_PREPSEQ=1` 会把每回合的操作顺序写进 `real.coop.prepSeq`。
@@ -314,7 +316,7 @@ SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 
 - **队友的策略**（`SH_TEAM_BANDS=1`，默认关）：队友信息里每个策略占一格。现有模型只见过前 4 个策略，另外两格的权重还是随机初值，所以默认把用杰西卡、变形者集群的队友的策略格留 0，和没移植的策略一样；从头带着这两个策略训练时再打开，训练、评估和使用要一致。
 - **奖励**：每个座位的奖励是它自己打隐藏核心的伤害占隐藏核心总血量的比例，`R = ECON_COOP_RW_SCALE（默认 30）× hcDmg`（没进隐藏核心或已出局为 0）；`real.coop.faDmg` 是最终突袭的同样比例，只作记录。
 - **训练**：`ppo_attn.py --coop-nets` 同时训练 4 个模型：都从 `econ-v0.3.0.pt` 出发（加上为 0 的队友通路），每轮用 4 个当前模型打一批联合模拟，每个模型只用自己策略那个座位的轨迹做 PPO 更新（优势按策略各自归一化）。每个策略的检查点和导出在 `<运行目录>/<策略>/`（`state.pt`、`cur`、`log.txt`），每轮每个策略打一行日志。`ECON_CMD_CAND=1` 时只给小贾斯汀的模型加指令的类型行（按 `widen_cmd.py` 的规则复制「刷新」那一行），其他策略不会出现这个候选。
-- **小贾斯汀的指令**：`ECON_CMD_CAND=1` 时，指令可用就作为一个候选（类型 13）交给模型决定。
+- **主动指令**在 `ECON_CMD_CAND=1` 时作为类型 13 的候选交给模型决定。小贾斯汀的私募基金保留原版编码。其他策略按指令规则列出无目标、干员、商店或地块候选。
 - **一致性**：首领配对和联防波次与复刻版逐项对拍（`engine/tests/coop_ref.rs`，参考数据由 `engine/tools/coop_ref.mjs` 用复刻版生成）；Rust 前向和 PyTorch 在带队友信息的步上一致（`export.py --check-run` + `sh_env attn-check`）；单人模式的输出和改动前逐字节相同。
 - **队友之间的规则**：下面三项复刻版有、引擎原来没有，现在联合模拟里默认打开，各有一个开关，设为 0 关闭（三项都关就是引擎原来的联合模拟规则）；和复刻版逐步对拍一致（`engine/tests/coop_team_card_*.rs`、`coop_beacon_*.rs`、`coop_item_pool_*.rs`）。
   - `SH_COOP_TEAMCARD`：写着「若存在其他队友则他们也获得」的策略卡发给所有存活的队友，原来只给选卡的人。
@@ -378,18 +380,18 @@ by Hypergryph or Yostar; non-commercial use only.**
   `SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 1000 9700000 8` (needs Node.js 22+ and uv; results and `stats.md` in `runs/upeval/v0.3.1/`).
 - These results were measured on the engine of the v0.3.2 release; the Tombstone fix (PR #19), the ten rules that follow the web remake (r120–r128), the rule fixes of PR #21, `wflsame` and `shieldchain` have not been through the formal test yet.
 - v0.3.0, v0.3.1 and v0.3.2 read map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it. The web-remake result is v0.3.1's; v0.3.2 has not been run there with placement-v0.2.0.
-- `env.sh` never equips 投机骰子 (`SH_EQUIP_BAN=chess_item_5_06:chess_`; empty lifts it): in the official game it forces one of three 指令 to
-  replace the strategy, and the nets have been trained on only a few strategies (they cannot play the others' active skills yet); the
-  engine does not answer that choice, so here the item did nothing. The results above were measured with the ban (on v0.3.1 it changes 19 of 10,000 games and no result).
+- `env.sh` keeps the release ban on equipping 投机骰子. Set `SH_EQUIP_BAN=` to consume the die and choose one of three
+  commands. The opening strategy persists. Use `ECON_CMD_CAND=1` for active commands. For solo training with a fixed
+  strategy, one core or a list of banned bonds, see [the training examples](engine/STRATEGIES.md).
 - Co-op (联合模拟, 终极模拟 only): `ECON_MODE=mode_multi_abyss` runs a 4-seat match (`engine/src/coop.rs`, ported from
   the remake's 0.4.1 co-op: band draft with one skip, shared pools, 6-card SP draft, 联防, paired boss fields on one pool and the team LP,
   the co-op hidden-core gate), writing one games[] entry per seat. Enemy strength follows the official 终极模拟 buffs after the balance patch of
   2026-12-23 (`training/econ/full/enemy_buffs_multi_abyss.json`: HP ×1.20 … ×13.34 and ATK ×1.10 … ×2.15 from R1 to R15, attack speed +5 / +10 / +15
   from R1 / R3 / R11, move speed ×1.15 from R3, leader fights included, the shared leader pool unchanged); the list before the patch is
-  `enemy_buffs_multi_abyss_1212.json`. Solo is unchanged. Ported strategies: 复奏, 小贾斯汀 (`ECON_CMD_CAND=1` makes its command a
-  candidate), 阿米娅, 华法琳, 杰西卡 (`band_jesica`: a 寻呼模块 at the preps of R4 / 7 / 10 / 13) and 变形者集群 (`band_damaztic`: a 变形同构体
-  at R5 / 10 / 15). `ECON_COOP_BANDS` gives a seat any of them; a seat left blank draws from the first four unless `ECON_COOP_DRAFT` lists
-  others (`all`: every ported one). The last two have no trained net yet, and the nets' teammate input shows them only with
+  `enemy_buffs_multi_abyss_1212.json`. Solo is unchanged. The default draft still uses 复奏, 阿米娅, 华法琳 and 小贾斯汀.
+  `ECON_COOP_BANDS` assigns specific seats. Blank seats draw from the default four unless `ECON_COOP_DRAFT` lists
+  others (`all` includes every strategy available in the mode). The teammate input retains its six original slots.
+  It only shows 杰西卡 (`band_jesica`) and 变形者集群 (`band_damaztic`) with
   `SH_TEAM_BANDS=1`. The four seats' prep decisions interleave one at a time (order reshuffled every cycle), so a buy leaves the
   shared pool before the next seat's next decision. On by default, =0 turns each off: `SH_COOP_TEAMCARD` (a team card reaches every living
   seat), `SH_COOP_BEACON` (信标 sends the operator it destroys to a teammate), `SH_COOP_ITEMPOOL` (one equipment stock for the four

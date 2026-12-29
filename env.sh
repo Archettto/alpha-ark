@@ -19,10 +19,8 @@ if [ "$ECON_MODE" = mode_multi_abyss ]; then export SH_BOSSRULES=${SH_BOSSRULES:
 # the official per-round enemy buffs of the mode (SH_ENEMY_BUFFS= empty: the remake's own table); 选择自编 offers tier 5 only
 # (ECON_DIY_TIERS= empty: tiers 5 and 6)
 export SH_ENEMY_BUFFS=${SH_ENEMY_BUFFS-$SH_ROOT/training/econ/full/enemy_buffs_$BUFFS.json} ECON_DIY_TIERS=${ECON_DIY_TIERS-5}
-# 投机骰子 (chess_item_5_06) is never equipped. In the official game equipping it uses it up and one of three 指令 must replace the
-# current strategy; the nets are trained on only a few strategies and cannot play the others yet (above all their active skills), and
-# the engine never answers that choice (here the item does nothing). A comma list of item:operator id prefixes (engine/src/econ/cands.rs);
-# SH_EQUIP_BAN= (empty) lifts it. v0.3.2's results were measured with it (on v0.3.1 it changes 19 of 10,000 games and no result).
+# Keep the release evaluation mask. Set SH_EQUIP_BAN= to allow 投机骰子 (a mandatory command draft).
+# ECON_CMD_CAND=1 enables active commands. See engine/STRATEGIES.md for solo training with custom bans.
 export SH_EQUIP_BAN=${SH_EQUIP_BAN-chess_item_5_06:chess_}
 # econ-v0.3.x reads the map inputs: run it with SH_MAP_FEAT=1 (v0.2.0 and older nets without). The rule switches (SH_ITEM_ROW,
 # SH_DEV_FIXES, SH_REAL_FIXES, …) get their defaults in training/econ/full/formal/formal_test.sh.

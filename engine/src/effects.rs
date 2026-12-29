@@ -432,7 +432,7 @@ impl<'d> Game<'d> {
         0.0
     }
     fn grant_free_refresh(&mut self, n: f64) -> i64 { let v = if n.is_finite() { n.trunc() } else { 0.0 }; if v > 0.0 { self.shop.free_refreshes += v as i64; } self.shop.free_refreshes }
-    fn add_pending_funds(&mut self, n: f64) -> f64 { let v = if n.is_finite() { n.trunc() } else { 0.0 }; if v > 0.0 { self.pending_funds += v; v } else { 0.0 } }
+    pub(crate) fn add_pending_funds(&mut self, n: f64) -> f64 { let v = if n.is_finite() { n.trunc() } else { 0.0 }; if v > 0.0 { self.pending_funds += v; v } else { 0.0 } }
     /// ctx.grantChess(id, opts)
     /// ctx.grantChess (the JS frame it is, for games.json diy.draws: crate::diy::Game::jsf)
     pub fn grant_chess(&mut self, c: CId, golden: bool, require_pool: bool, source: &str) -> Option<u32> { self.jsf_in(1, false); let r = self.grant_chess_js(c, golden, require_pool, source); self.jsf_out(1, false); r }
@@ -612,7 +612,7 @@ impl<'d> Game<'d> {
         true
     }
     /// ctx.setShopSlot(i, slot)
-    fn set_shop_slot(&mut self, i: usize, slot: Option<(Kind, u16, Option<f64>, Option<bool>)>) -> bool {
+    pub(crate) fn set_shop_slot(&mut self, i: usize, slot: Option<(Kind, u16, Option<f64>, Option<bool>)>) -> bool {
         if i >= self.shop.slots.len() { return false; }
         let (kind, id, price, frozen) = match slot { None => { self.shop.slots[i] = None; return true; } Some(s) => s };
         if kind == Kind::Chess && self.chess_excluded(id) { return false; }
@@ -656,9 +656,9 @@ impl<'d> Game<'d> {
                     }
                 }
             }
-            Hook::Price => { if ev.kind == Some("item") { modify_price(ev, -0.0); } }
             _ => {}
         }
+        self.command_hook(hook, ev);
     }
     /// the live command skill's buffs of `key` → (n, count)
     fn command_buffs(&self, key: &str) -> Vec<(f64, f64)> {
@@ -676,7 +676,7 @@ impl<'d> Game<'d> {
         out
     }
     /// ps.round[`command:key`] += 1 (a per-round counter of the command module)
-    fn rc_bump(&mut self, key: &str) -> f64 {
+    pub(crate) fn rc_bump(&mut self, key: &str) -> f64 {
         let v = self.rc.extra.iter().find(|x| x.0 == key).map(|x| x.1).unwrap_or(0.0) + 1.0;
         if let Some(x) = self.rc.extra.iter_mut().find(|x| x.0 == key) { x.1 = v; } else { self.rc.extra.push((key.to_string(), v)); }
         v
@@ -1336,7 +1336,7 @@ impl<'d> Game<'d> {
                     if self.d.ch(tid).is_golden { ev.error = Some("BAD_TARGET"); return; }
                     self.promote(target);
                 }
-                "equip_destory_skill_pool" => { /* 复奏 has a passive command only: skill_change_1 opens a draft of the other ACTIVE rows */
+                "equip_destory_skill_pool" => { // 投机骰子 opens a draft of eligible active or passive commands.
                     let name = params.get("choice_event").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).unwrap_or("skill_change_1").to_string();
                     self.open_skill_change_draft(&name);
                 }
@@ -1390,36 +1390,35 @@ impl<'d> Game<'d> {
             _ => false,
         }
     }
+    /// Visible pool before shuffling. Resolve at most one effective level per chain.
+    /// PRTS notes that Followers can draw an unlocked version even before its threshold.
+    /// For dice, keep the remake's current-level eligibility, excluding locked chains.
+    pub fn command_pool(&self,followers:bool)->Vec<String>{
+        let Some(cur)=self.command.as_ref().and_then(|c|c.current_effect_id.as_deref()) else{return vec![]};
+        let Some(bands)=self.d.file("bands").and_then(Value::as_object) else{return vec![]};
+        let mut out=vec![];
+        for (id,band) in crate::jsv::js_entries(bands){
+            if !self.d.band_allowed(id){continue}
+            let Some(rows)=band["skills"].as_array() else{continue};
+            let Some(mut live)=rows.first() else{continue};
+            if rows.iter().any(|r|r["effectId"]==cur){continue}
+            for _ in 0..rows.len(){
+                if !(self.command_unlocked(live)||(followers&&live["type"]=="NONE")){break}
+                let Some(next)=live["next"].as_str().and_then(|n|rows.iter().find(|r|r["effectId"]==n)) else{break};
+                live=next;
+            }
+            if !matches!(live["type"].as_str(),Some("ACTIVE"|"PASSIVE")){continue}
+            if live["buffs"].as_array().into_iter().flatten().any(|bf|matches!(bf["key"].as_str(),Some("auto_chess_effect_replace"|"gain_band_skill_from_pool_in_prep"))){continue}
+            if let Some(e)=live["effectId"].as_str(){out.push(e.to_owned());}
+        }
+        out
+    }
     /// bandCommands.js openSkillChangeDraft (0.4.1 poolRow): one row per other band — its first row followed up the
     /// unlocked `next` chain — when ACTIVE or PASSIVE and not a replace / pool-gain row
-    fn open_skill_change_draft(&mut self, choice_id: &str) -> bool {
+    pub(crate) fn open_skill_change_draft(&mut self, choice_id: &str) -> bool {
         if choice_id != "skill_change_1" && choice_id != "skill_change_2" { return false; }
         self.sync_command();
-        let cur = match self.command.as_ref() { Some(c) => c.current_effect_id.clone(), None => return false };
-        let bands: Vec<Value> = self.d.file("bands").and_then(|x| x.as_object()).map(|o| crate::jsv::js_entries(o).into_iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()).unwrap_or_default();
-        let all_rows: Vec<Value> = bands.iter().flat_map(|b| b.get("skills").and_then(|x| x.as_array()).cloned().unwrap_or_default()).collect();
-        let eid = |r: &Value| r.get("effectId").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        let mut pool: Vec<String> = vec![];
-        for b in &bands {
-            let rows: Vec<Value> = b.get("skills").and_then(|x| x.as_array()).cloned().unwrap_or_default();
-            if rows.is_empty() || rows.iter().any(|r| Some(eid(r)) == cur) { continue; }
-            let mut c = rows[0].clone();
-            let mut seen: Vec<String> = vec![];
-            let mut n = 0;
-            while n < 74 {
-                let next = match c.get("next").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) { Some(x) => x.to_string(), None => break };
-                if seen.contains(&eid(&c)) { break; }
-                seen.push(eid(&c));
-                if !self.command_unlocked(&c) { break; }
-                let nx = rows.iter().find(|r| eid(r) == next).or_else(|| all_rows.iter().find(|r| eid(r) == next)).cloned();
-                match nx { Some(x) if !seen.contains(&eid(&x)) => c = x, _ => break }
-                n += 1;
-            }
-            let ty = c.get("type").and_then(|x| x.as_str());
-            if ty != Some("ACTIVE") && ty != Some("PASSIVE") { continue; }
-            if c.get("buffs").and_then(|x| x.as_array()).map(|a| a.iter().any(|bf| matches!(bf.get("key").and_then(|x| x.as_str()), Some("auto_chess_effect_replace") | Some("gain_band_skill_from_pool_in_prep")))).unwrap_or(false) { continue; }
-            pool.push(eid(&c));
-        }
+        let mut pool=self.command_pool(choice_id=="skill_change_2");
         self.rng_meta.shuffle(&mut pool);
         pool.truncate(if choice_id == "skill_change_1" { 3 } else { 2 });
         if pool.is_empty() { return false; }

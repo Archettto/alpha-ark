@@ -58,19 +58,77 @@ pub struct Cfg { pub greedy: bool, pub phi: f64, pub no_hunt: bool, pub hard_ban
     /// ECON_BAND (env_full.mjs: the strategy the seat takes at BAND_DRAFT, default band_bonus 复奏); only PORTED_BANDS run
     pub band: String }
 
-/// the strategies (bands) whose effects are ported (command, opening strategy, the band's own rules): 复奏, 阿米娅 (battle
-/// side: sim/content/misc.rs act1autochess_band2_buff), 华法琳 (effects.rs prep_finish_char_bond_add_layer + the shop-level
-/// command upgrades of sync_command), 小贾斯汀 (crate::command use_command; a policy candidate with ECON_CMD_CAND=1), 杰西卡
-/// (寻呼模块 at the preps of R4 / R7 / R10 / R13) and 变形者集群 (变形同构体 at R5 / R10 / R15), both crate::command band_prep_start.
-/// A seat can ask for any of them (ECON_BAND, ECON_COOP_BANDS); which ones a seat that asks for none may draw: crate::coop::draft_bands
-pub const PORTED_BANDS: [&str; 6] = ["band_bonus", "band_amiya", "band_takecare", "band_fund", "band_jesica", "band_damaztic"];
+/// Opening strategies. Data::band_allowed also checks the selected mode.
+pub const PORTED_BANDS: [&str; 61] = [
+    "band_bonus", // 复奏
+    "band_amiya", // 阿米娅
+    "band_takecare", // 华法琳
+    "band_fund", // 小贾斯汀
+    "band_jesica", // 杰西卡
+    "band_damaztic", // “变形者集群”
+    "band_sarkazb", // 歌利亚
+    "band_emperor", // 大帝
+    "band_qalaisa", // 卡莱莎
+    "band_ioleta", // 伊奥莱塔·罗素
+    "band_survive", // 百炼嘉维尔
+    "band_price", // 天空盒
+    "band_transfer", // 风丸
+    "band_dance", // 妮芙
+    "band_copy", // 夕
+    "band_jenga", // 但书
+    "band_evolve", // 大嘴莫布
+    "band_shield", // 桑葚
+    "band_smith", // 奥达
+    "band_weakness", // 陈
+    "band_lmlee", // 老鲤
+    "band_fang", // 芬
+    "band_amedic", // Touch
+    "band_mech", // 森蚺
+    "band_treasure", // 寻宝人
+    "band_upgrade", // 缪尔赛思
+    "band_breakaway", // Misery
+    "band_gain", // 铃兰
+    "band_prepfin", // 苏苏洛
+    "band_mess", // 昆图斯
+    "band_protect", // 信仰搅拌机
+    "band_random", // “追随者们”
+    "band_cannot", // 坎诺特
+    "band_ducklord", // 鸭爵
+    "band_rich", // 琳琅诗怀雅
+    "band_substitute", // 巫恋
+    "band_sell", // 三船光平
+    "band_support", // 雅拉
+    "band_high", // 渡桥
+    "band_equipment", // Mechanist
+    "band_pudd", // 布丁
+    "band_closeout", // 拜松
+    "band_pith", // Pith
+    "band_limit", // 坚雷
+    "band_yan2", // 望
+    "band_yan", // 杜遥夜
+    "band_sargon", // 娜仁图亚
+    "band_pepe", // 佩佩
+    "band_victoria", // 洛洛
+    "band_harold", // 哈洛德
+    "band_egir", // 歌蕾蒂娅
+    "band_clementia", // 克莱门莎
+    "band_kazimier", // 焰尾
+    "band_mlynar", // 玛恩纳
+    "band_kjerag2", // 耶拉
+    "band_kjerag", // 休露丝
+    "band_siracusa", // 裁度
+    "band_bond", // 贾维
+    "band_lethania", // 车尔尼
+    "band_ursus", // 怒潮凛冬
+    "band_iberia", // 引星棘刺
+];
 /// the four strategies co-op seats draw from unless ECON_COOP_DRAFT names others (the ones with trained nets; before 2026-12-26
 /// they were all the ported ones, so a seed's draft stays the same)
 pub const DRAFT_BANDS: [&str; 4] = ["band_bonus", "band_amiya", "band_takecare", "band_fund"];
 /// env_full.mjs ECON_BAND default
 pub const DEFAULT_BAND: &str = "band_bonus";
 
-pub struct Step { pub obs: Vec<f32>, pub cands: Vec<Cand>, pub a: i16, pub logp: f32, pub value: f32, pub round: i16, pub phi: f32,
+pub struct Step { pub strategy:Option<Box<Value>>, pub obs: Vec<f32>, pub cands: Vec<Cand>, pub a: i16, pub logp: f32, pub value: f32, pub round: i16, pub phi: f32,
     /// SH_TOK=1: the decision's tokens (crate::econ::tokens) and the policy's candidate logits (0 for a single candidate)
     pub tok: Option<Box<crate::econ::tokens::Toks>>, pub lg: Vec<f32> }
 pub struct GameOut {
@@ -141,7 +199,7 @@ impl<'d> Game<'d> {
         let mut g = Game {
             d, seed, round: 0, phase: Phase::Lobby, rng_setup, rng_shop: mk("shop"), rng_waves: mk("waves"), rng_draft: mk("draft"), rng_bots: mk("bots"), rng_meta: mk("meta"),
             stage_id: setup.stage_id.clone(), boss_id: setup.boss_id.clone(), setup,
-            disabled_bonds: bans.drawn, static_inactive_bonds: bans.static_off, banned_chess: bans.banned, bond_choice: bans.choice.map(|c| (c, None)),
+            strict_bans:false, disabled_bonds: bans.drawn, static_inactive_bonds: bans.static_off, banned_chess: bans.banned, bond_choice: bans.choice.map(|c| (c, None)),
             pool, item_debt: Default::default(), uid_seq: 0, wave: None, boss_wave: None, hidden_layer_sum: 0.0, dispatch_depth: 0,
             band_id: None, lp: 0.0, alive: true, ready: false, funds: 0.0, pending_funds: 0.0,
             shop: Shop { level: 1, upgrade_price: d.upgrade_base(1).unwrap_or(0.0), slots: vec![], frozen: false, free_refreshes: 0, layout: None, bond_refresh: vec![] },
@@ -173,10 +231,8 @@ impl<'d> Game<'d> {
             let next = match s.get("next").and_then(|x| x.as_str()).filter(|x| !x.is_empty()) { Some(x) => x, None => break };
             if !self.command_unlocked(s) { break; }
             let nx = match self.skill_row(next) { Some(x) => x, None => break };
-            let cur = s.get("effectId").and_then(|x| x.as_str()).unwrap_or("");
             let round = self.round;
             let c = self.command.as_mut().unwrap();
-            let old = c.records.iter().find(|r| r.effect_id == cur).cloned();
             // activate(ps, next): the upgrade keeps an earlier record of that row (||=)
             c.current_effect_id = Some(next.to_string());
             if !c.records.iter().any(|r| r.effect_id == next) {
@@ -184,8 +240,7 @@ impl<'d> Game<'d> {
             }
             let st = c.records.iter_mut().find(|r| r.effect_id == next).unwrap();
             if st.round != round { st.round = round; st.used = 0; }
-            // [ASSUMED] (remake) the upgrade keeps the uses already spent this round
-            if let Some(o) = old { if o.round == round { st.used = o.used; } }
+            // PRTS: usage belongs to this level. Upgrading can unlock a second use this turn.
         }
     }
     /// bandCommands.js beginCommandPrep: syncCommand, the per-round use counts reset, this round's marks kept
@@ -198,6 +253,7 @@ impl<'d> Game<'d> {
     }
     /// PlayerState.startRound(r)
     pub(crate) fn ps_start_round(&mut self, r: i64) {
+        self.sync_command(); // Round-one income can depend on the opening strategy.
         self.rc = Default::default();
         if r > 1 { self.shop.upgrade_price = crate::jsmath::max(0.0, self.shop.upgrade_price - 1.0); }
         let mut ev = Ev { round: Some(r), income: self.d.income(r), pending: self.pending_funds, ..Default::default() };
@@ -230,7 +286,7 @@ impl<'d> Game<'d> {
         let live: Vec<u32> = self.temp.iter().flatten().map(|p| p.uid).collect();
         self.temp_due.retain(|x| live.contains(&x.0));
         self.clear_unfrozen_shop();
-        if !self.keeps_funds() { self.funds = 0.0; } // none of the ported bands keeps funds
+        if !self.keeps_funds() { self.funds = 0.0; }
         self.ready = true;
     }
     /// bot.js resolveTemp (the hunt is off: ps._botFaHunt = round)
@@ -444,6 +500,8 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             }
         }
     }
+    let (band,explicit)=crate::curriculum::episode(&mut g,seed,&cfg.band);
+    if explicit { hard_ban = false; }
     // ---- m.start(): INFO_CHECK — the bot takes core group 0 (rules.forceBondGroup)
     g.phase = Phase::InfoCheck;
     let mut core_rec: Option<Value> = None;
@@ -455,7 +513,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         // group is a random half, so every game teaches the value what a core set is worth); model = the group the net values more
         let mode = core_choice_cfg();
         if mode != CoreChoice::Off {
-            let v = core_group_values(&g, sh, cfg, &groups).unwrap_or_else(|| panic!("SH_CORE_CHOICE needs the attention net and ECON_DIY=1 (the value is read at the 选择自编 step)"));
+            let v = core_group_values(&g, sh, cfg, &groups, &band).unwrap_or_else(|| panic!("SH_CORE_CHOICE needs the attention net and ECON_DIY=1 (the value is read at the 选择自编 step)"));
             if mode == CoreChoice::Model { pick = if v[1] > v[0] { 1 } else { 0 }; }
             core_rec = Some(json!({ "pick": pick, "v": [crate::teach::jn(v[0] as f64), crate::teach::jn(v[1] as f64)],
                 "groups": [groups[0].iter().map(|b| d.bond(*b).id.clone()).collect::<Vec<_>>(), groups[1].iter().map(|b| d.bond(*b).id.clone()).collect::<Vec<_>>()] }));
@@ -469,10 +527,10 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     }
     // BAND_DRAFT: the env's strategy (env_full pickBand: ECON_BAND when the data offers it; the solo seat takes it)
     g.phase = Phase::BandDraft;
-    if !PORTED_BANDS.contains(&cfg.band.as_str()) { panic!("ECON_BAND={}: this strategy's effects are not ported (ported: {})", cfg.band, PORTED_BANDS.join(", ")); }
-    if !d.band_ids().contains(&cfg.band) { panic!("ECON_BAND={}: not a strategy of this mode (bot.js botPickBand is not ported)", cfg.band); }
-    g.band_id = Some(cfg.band.clone());
-    g.lp = d.start_lp(&cfg.band) as f64;
+    if !PORTED_BANDS.contains(&band.as_str()) { panic!("ECON_BAND={}: this strategy's effects are not ported (ported: {})", band, PORTED_BANDS.join(", ")); }
+    if !d.band_ids().contains(&band) { panic!("ECON_BAND={}: not a strategy of this mode (bot.js botPickBand is not ported)", band); }
+    g.band_id = Some(band.clone());
+    g.lp = d.start_lp(&band) as f64;
     g.phase = Phase::CustomCheck;
     g.phase = Phase::BattleCheck;
     let pol = sh.policy.as_ref();
@@ -482,8 +540,8 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     // the match's bans when the net's input has room for them; a widened net (rl/widen_diy.py) has the 选择自编 block after
     // them (zeros without ECON_DIY)
     // the attention net reads tokens; the flat observation is still written, with bans and the 选择自编 block under ECON_DIY
-    let diy_obs = pol.map(|p| p.in_dim == base + ext + ban + crate::diy::DIY_OBS).unwrap_or(sh.attn.is_some() && cfg.diy);
-    let bans_on = pol.map(|p| p.in_dim == base + ext + ban || diy_obs).unwrap_or(sh.attn.is_some());
+    let diy_obs = pol.map(|p| p.in_dim == base + ext + ban + crate::diy::DIY_OBS).unwrap_or((sh.attn.is_some()||crate::curriculum::enabled()) && cfg.diy);
+    let bans_on = pol.map(|p| p.in_dim == base + ext + ban || diy_obs).unwrap_or(sh.attn.is_some()||crate::curriculum::enabled());
     if cfg.diy && pol.is_some() && !diy_obs { panic!("ECON_DIY=1: the net's input is {} wide, not {} (bans + 选择自编 block): widen it with rl/widen_diy.py", pol.unwrap().in_dim, base + ext + ban + crate::diy::DIY_OBS); }
     let obs_dim = base + ext + if bans_on { ban } else { 0 } + if diy_obs { crate::diy::DIY_OBS } else { 0 };
     let mut steps: Vec<Step> = vec![];
@@ -545,7 +603,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     let mut br_prim: Option<(Game<'d>, Vec<(i64, f64, f64, f64, f64)>, Option<String>, Option<f64>, usize, Vec<Value>)> = None;
     let (mut br_hc0, mut br_trunk_n) = (None::<(String, f64)>, 0usize);
     let mut r0 = 1;
-    loop {
+    'game: loop {
     for r in r0..=last_round {
         if let (Some((listed, w_other)), true) = (br_cfg, snap.is_none() && br_cur.is_none() && Some(r) == d.hidden_round()) {
             if let Some(h0) = g.setup.hidden_boss_id.clone() {
@@ -631,16 +689,21 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         if cfg.trace { tr.push(json!({"ev": "prep", "r": r, "st": g.state_json(&sh.tabs)}).to_string()); }
         let mut steps_n = 0; let mut fails = 0; let mut froze = false;
         let mut fielded: Vec<u32> = vec![]; let mut benched: Vec<u32> = vec![]; let mut linked: Vec<u32> = vec![];
-        while steps_n < 160 {
+        // A draft opened on the final shop step must still be resolved.
+        while steps_n < 160 || !g.command_drafts.is_empty() {
             // SH_DETAIL (2026-12-18): every operator the shop showed in this prep (each shop state the seat decided on)
             if detail_on() && real {
                 for s in g.shop.slots.iter().flatten() { if s.kind == Kind::Chess { det_seen.insert(s.id); } }
                 for o in g.offers.iter() { for s in o.slots.iter() { if s.kind == Kind::Chess { det_oseen.insert(s.id); } } }
             }
             // ECON_OFFER_WAIT: an offer with no room for any slot waits while the seat makes room (econ decisions)
-            let phase = if !g.offers.is_empty() && !(crate::econ::cands::offer_wait() && g.offer_blocked()) { "offer" } else { "econ" };
+            let phase = g.prep_phase();
             let ctx = g.cctx(&sh.tabs);
             let cands = if phase == "offer" { g.enumerate_offer(&sh.tabs, &ctx) } else { g.enumerate_econ(&sh.tabs, &sh.gains, &ctx, &EnumExtra { froze, fielded: &fielded, benched: &benched, linked: &linked }) };
+            if cands.is_empty() {
+                err = Some(format!("prep {r}: no legal {phase} action"));
+                break 'game;
+            }
             let k = decide(&mut g, sh, cfg, &ctx, phase, &cands, &mut ec, &st, last_score.as_ref(), bans_on, diy_obs, None, obs_dim, &mut fwd, &mut rs, &mut steps, phi, &mut tr, &mut dec_n, replay);
             let act = cands[k].act.clone();
             steps_n += 1; st.steps += 1;
@@ -788,7 +851,10 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         }
         if cfg.trace { tr.push(json!({"ev": "score", "r": r, "sc": {"total": sc.total, "dmg": sc.dmg, "surv": sc.surv, "pen": sc.pen}, "per": sc.per.iter().map(|p| json!([p.0, p.1, p.2, p.3])).collect::<Vec<_>>(), "st": g.state_json(&sh.tabs)}).to_string()); }
         if cfg.teach.is_none() && !real && r >= d.boss_round() { break; }
-        let _ = g.set_ready(true);
+        if let Err(e) = g.set_ready(true) {
+            err = Some(format!("prep {r}: set_ready: {e}"));
+            break 'game;
+        }
         // ---- endPrep (0.4.1 match/prep.js: every live player's due temp pieces resolve before onPrepEnd)
         g.resolve_stash();
         // layercap's live collection: the bond layers before / after the prep end (traits that trigger there)
@@ -995,6 +1061,19 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     g = pg; scores = ps; real_json = pr; r_real = prr; det = pdet;
     break;
     }
+    // Never export a failed prefix as a rollout or score it as a loss.
+    if err.is_some() {
+        steps.clear();
+        scores.clear();
+        pdata.clear();
+        lp_track.clear();
+        teacher = None;
+        fin_json = None;
+        score_cut = None;
+        real_json = None;
+        r_real = None;
+        snap = None;
+    }
     let branches = match (snap.is_some(), br_hc0) {
         (true, Some((hc0, w0))) => {
             let prim_n = br_out.first().map(|b| b.start).unwrap_or(steps.len());
@@ -1040,6 +1119,7 @@ pub(crate) fn decide(g: &mut Game, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::ca
                 Some(r) => r.forward(tok.as_ref().unwrap(), cands),
                 None => crate::econ::attn::forward_toks(an, &mut fwd.attn, tok.as_ref().unwrap(), cands),
             },
+            None if sh.policy.is_none() && crate::curriculum::enabled() => (vec![0.;cands.len()],0.),
             None => policy::forward(sh.policy.as_ref().expect("policy"), fwd, &obs, cands),
         };
         let mut logits = logits;
@@ -1073,7 +1153,7 @@ pub(crate) fn decide(g: &mut Game, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::ca
     }
     *dec_n += 1;
     let (tok, lg) = if crate::econ::tokens::on() { (tok.map(Box::new), logits.unwrap_or_else(|| vec![0.0; cands.len()])) } else { (None, vec![]) };
-    steps.push(Step { obs, cands: cands.to_vec(), a: a as i16, logp: logp as f32, value, round: g.round as i16, phi: phi as f32, tok, lg });
+    steps.push(Step { strategy:crate::curriculum::observation(g,phase,cands),obs, cands: cands.to_vec(), a: a as i16, logp: logp as f32, value, round: g.round as i16, phi: phi as f32, tok, lg });
     a
 }
 
@@ -1129,6 +1209,10 @@ fn act_detail(g: &Game, act: &Act) -> Option<Value> {
     let pn = |u: u32| g.piece(u).map(|p| piece_name(d, p.kind, p.id));
     Some(match act {
         Act::End => return None,
+        Act::Command => json!(["command",crate::command::FUND,{}]),
+        Act::CommandAt(e,t) => json!(["command",e,t.json()]),
+        Act::CommandDraft(id, index) => json!(["commandDraft", id, index,
+            g.command_drafts.first().and_then(|v| v["cards"].get(*index))]),
         Act::Buy(i) => json!(["buy", g.shop.slots.get(*i).and_then(|s| s.as_ref()).map(|s| piece_name(d, s.kind, s.id))]),
         Act::Offer(i) => json!(["offer", g.offers.first().and_then(|o| o.slots.get(*i)).map(|s| piece_name(d, s.kind, s.id))]),
         Act::Sell(u) => json!(["sell", pn(*u)]),
@@ -1200,7 +1284,7 @@ fn core_choice_cfg() -> CoreChoice {
 }
 /// The net's value of the match with each core group kept, read where the match's first decision is read: the 选择自编 step
 /// (round 0, its first tier; the value does not depend on the candidates). On copies; the game itself is untouched.
-fn core_group_values<'d>(g: &Game<'d>, sh: &'d Shared, cfg: &Cfg, groups: &[Vec<crate::data::BId>; 2]) -> Option<[f32; 2]> {
+fn core_group_values<'d>(g: &Game<'d>, sh: &'d Shared, cfg: &Cfg, groups: &[Vec<crate::data::BId>; 2], band: &str) -> Option<[f32; 2]> {
     let an = sh.attn.as_ref()?;
     let tab = if cfg.diy { sh.diy? } else { return None };
     let d = g.d;
@@ -1213,8 +1297,8 @@ fn core_group_values<'d>(g: &Game<'d>, sh: &'d Shared, cfg: &Cfg, groups: &[Vec<
         gc.pool = crate::pool::SharedPool::new(d, &gc.banned_chess);
         gc.disabled_bonds = drawn;
         gc.bond_choice = Some((groups.clone(), Some(pick)));
-        gc.band_id = Some(cfg.band.clone());
-        gc.lp = d.start_lp(&cfg.band) as f64;
+        gc.band_id = Some(band.to_owned());
+        gc.lp = d.start_lp(band) as f64;
         gc.phase = Phase::BattleCheck;
         let bst = crate::diy::BringSt { tier: crate::diy::DIY_TIERS[0], picks: vec![], used_owned: vec![], off: gc.diy_off(), tab };
         let cands = gc.diy_candidates(&sh.tabs, &bst);
