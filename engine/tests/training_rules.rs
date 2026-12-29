@@ -58,7 +58,7 @@ fn leader_only_step_and_integer_damage_in_all_pool_modes() {
     let Some(d) = data() else { return };
     let rules = json!({"timeScale":2.0});
     assert_eq!(stronghold_rs::teach::boss_time_scale(&rules, true), 1.5);
-    assert_eq!(stronghold_rs::teach::boss_time_scale(&rules, false), 2.0);
+    assert_eq!(stronghold_rs::teach::boss_time_scale(&rules, false), 1.5); // co-op too (SH_COOP_BOSSCLOCK, on by default)
     let calibrated = std::env::var("SH_CALIBRATION").as_deref() == Ok("full");
     let normal_dt = if calibrated { stronghold_rs::sim::TICK } else { NORMAL_DT };
     assert_eq!(field(d.clone(), "normal", None).dt, normal_dt);

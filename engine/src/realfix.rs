@@ -42,7 +42,8 @@ pub fn pool_extra(single: f64, n: usize) -> Option<f64> { if on(POOLEXTRA) && si
 /// Live captures (leader rounds: 10 steps per wall second, the overtime drain 1 LP per 10 steps from step
 /// ~1205) show ≈ 1.5 game s per real s: 艾雅法拉 S3 (15 s) ≈ 95–100 steps where the remake runs it 435–470 ticks, and
 /// 243 normal rounds' Rust battle length ÷ live wall length has median 1.57 (IQR 1.48–1.64).
-/// Empirical solo calibration. Use all,-bossclock to keep the configured countdown.
+/// Co-op leader fights too since 2026-12-28 (coop.rs boss_speed_on, SH_COOP_BOSSCLOCK=0: solo only).
+/// Empirical calibration. Use all,-bossclock to keep the configured countdown.
 pub const BOSSCLOCK: u64 = 1 << 8;
 /// game seconds per real second of the leader fight under `bossclock`
 pub const BOSS_CLOCK_SCALE: f64 = 1.5;

@@ -667,7 +667,7 @@ struct BossOut { victory: bool, share: f64,
     lay: [[f64; 2]; SEATS] }
 
 /// startFinalAssault(hidden) → the round's boss fields (one per pair, the pairs drawn at the round's start) on one shared leader
-/// pool and the team LP (enemyLeak / lpLoss, the overtime drain from bossOvertimeAfterReal — a team with AI seats), stepped
+/// pool and the team LP (enemyLeak / lpLoss, the overtime drain once overtime_start is over), stepped
 /// in lockstep (FieldRunner) → _finishFinal for every seat → _syncTeamLp
 fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool, team_lp: &mut f64, lp_at_final: &[f64; SEATS]) -> BossOut {
     let d = c.seats[0].d;
@@ -722,8 +722,8 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
     let set_hp = |b: &mut crate::sim::Battle, v: f64| { if let Some(crate::sim::boss::BossPool::Shared { hp, .. }) = b.shared_boss.as_mut() { *hp = v; } };
     let get_hp = |b: &crate::sim::Battle| b.shared_boss.as_ref().map(|p| p.hp()).unwrap_or(0.0);
     let mut pool = max_hp;
-    let start_real = br["overtimeAfterReal"].as_f64().unwrap();
-    let (scale, drain) = (br["timeScale"].as_f64().unwrap(), br["overtimeDrainReal"].as_f64().unwrap());
+    let start_real = overtime_start(&br, round, level_clock_on());
+    let (scale, drain) = (crate::teach::boss_time_scale(&br, false), br["overtimeDrainReal"].as_f64().unwrap());
     let dt = fields.first().map(|(b, _)| b.dt).unwrap_or(crate::sim::TICK);
     debug_assert!(fields.iter().all(|(b, _)| b.dt == dt));
     let (cap, mut ticks, mut applied) = (cap_ticks(dt), 0usize, 0.0f64);
@@ -754,7 +754,7 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
         }
     }
     sync_team_lp(c, *team_lp, lp_at_final);
-    let lt = br["levelTime"].get(round.to_string()).and_then(|x| x.as_f64()).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(start_real);
+    let lt = overtime_start(&br, round, true);
     let kill = kill_tick.filter(|_| victory).map(|t| { let sec = t as f64 * dt / scale; (crate::jsmath::fixed_num(sec, 2), crate::jsmath::fixed_num(crate::jsmath::max(0.0, 1.0 - sec / lt), 4)) });
     BossOut { victory, share: crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - pool / max_hp)), dmg, pool: max_hp, kill, lay }
 }
@@ -787,6 +787,19 @@ struct PrepSt { steps_n: usize, fails: usize, froze: bool, fielded: Vec<u32>, be
 fn boss4_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_COOP_BOSS4").map(|v| v == "1").unwrap_or(false)) }
 /// a rule between teammates (co-op only): on unless its variable is 0 or empty (the default since 2026-12-21; off before)
 fn team_rule(k: &str) -> bool { std::env::var(k).map(|v| !v.is_empty() && v != "0").unwrap_or(true) }
+/// SH_COOP_LEVELCLOCK (2026-12-28): a co-op leader fight costs the team 1 LP a second once the level's own time (levelTime[round],
+/// 120 s) is over, as in the real game and in the solo fights here. =0: after overtimeAfterReal (150 s), the grace the remake
+/// gives a team with an AI teammate, the engine as it was before the switch
+pub fn level_clock_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_LEVELCLOCK")) }
+/// SH_COOP_BOSSCLOCK (2026-12-28): the co-op leader fight's clock runs at BOSS_CLOCK_SCALE (1.5) game seconds per real second too,
+/// as SH_REAL_FIXES=bossclock (needed with it) does in solo. Real co-op leader fights, 10 steps per real second: periodic damage repeats on
+/// multiples of 0.05 game s at 1.5, once-a-second effects every 6.67 steps. =0: bossRules.timeScale (2), as before the switch
+pub fn boss_speed_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_BOSSCLOCK")) }
+/// the second of the in-game countdown after which a leader fight costs team LP (bossRules)
+fn overtime_start(br: &Value, round: i64, level: bool) -> f64 {
+    let lt = br["levelTime"].get(round.to_string()).and_then(|x| x.as_f64()).filter(|x| level && *x != 0.0 && !x.is_nan());
+    lt.unwrap_or_else(|| br["overtimeAfterReal"].as_f64().unwrap())
+}
 /// SH_COOP_TEAMCARD (2026-12-19): a picked team tactic card reaches every living seat, as in the remake (Coop::apply_card).
 /// =0: the picker only, the engine as it was before the switch
 pub fn team_card_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_TEAMCARD")) }
@@ -1362,6 +1375,16 @@ pub fn replay_seat<'d>(mut g: Game<'d>, mut combat_sh: SharedSt, mut post: Vec<G
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a leader fight costs team LP from the level's own time on (SH_COOP_LEVELCLOCK, the default), 0 / no entry → the overtime start
+    #[test]
+    fn the_overtime_start() {
+        let f = concat!(env!("CARGO_MANIFEST_DIR"), "/../data/bossrules_mode_multi_abyss.json");
+        let br: Value = serde_json::from_str(&std::fs::read_to_string(f).unwrap()).unwrap();
+        for r in [14, 15] { assert_eq!((overtime_start(&br, r, true), overtime_start(&br, r, false)), (120.0, 150.0), "round {}", r); }
+        let br = json!({ "overtimeAfterReal": 150, "levelTime": { "14": 0 } });
+        for r in [14, 15] { assert_eq!((overtime_start(&br, r, true), overtime_start(&br, r, false)), (150.0, 150.0), "round {}", r); }
+    }
 
     #[test]
     fn the_draft_list() {

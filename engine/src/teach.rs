@@ -147,10 +147,10 @@ pub(crate) fn step_leader_candidate(b: &mut crate::sim::Battle, remaining: impl 
     ticks
 }
 
-/// the solo leader fight's clock: game seconds per real second (bossRules.timeScale, the remake's 2×; SH_REAL_FIXES=bossclock:
-/// realfix::BOSS_CLOCK_SCALE, measured on live captures — see realfix.rs). run_final and eval_boss read it.
+/// the leader fight's clock: game seconds per real second (bossRules.timeScale, the remake's 2×; SH_REAL_FIXES=bossclock:
+/// realfix::BOSS_CLOCK_SCALE, measured on live captures — see realfix.rs; co-op unless SH_COOP_BOSSCLOCK=0). Every leader fight reads it.
 pub fn boss_time_scale(br: &Value, solo: bool) -> f64 {
-    boss_time_scale_for(br, solo && crate::realfix::on(crate::realfix::BOSSCLOCK))
+    boss_time_scale_for(br, crate::realfix::on(crate::realfix::BOSSCLOCK) && (solo || crate::coop::boss_speed_on()))
 }
 fn boss_time_scale_for(br: &Value, fix: bool) -> f64 { if fix { crate::realfix::BOSS_CLOCK_SCALE } else { br["timeScale"].as_f64().filter(|x| *x > 0.0).unwrap_or(2.0) } }
 #[cfg(test)]

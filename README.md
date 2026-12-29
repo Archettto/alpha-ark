@@ -68,7 +68,7 @@ English summary: [below](#english).
 - **敌人增益**：敌人召唤或分裂出的单位按自己的排除名单计算增益，不再沿用母体的血量和攻击倍数（`childexcl`）；每个增益相乘后血量和攻击取整（`buffround`）。
 - **悬赏「墓碑」**出场时，己方攻击力、防御力、再部署时间和部署费用自然回复速度保持原值。这四项惩罚属于[险路勿近](https://prts.wiki/w/险路勿近)的关卡效果（`tombstone`）。
 - **首领血池**：开场血池比复刻版多单份的 1%，向下取整（`poolextra`，35 场实机首领战全部一致）。
-- **首领战的时间和结算**：单人首领战倒计时按每秒 1.5 倍战斗时间走，复刻版是 2 倍（`bossclock`，由实机记录推算）；首领战每秒 20 步（`bossstep`）；每次命中转成单精度再向上取整后扣血池（`hitround`），同一步的命中一起结算（`bossack`）。
+- **首领战的时间和结算**：首领战倒计时按每秒 1.5 倍战斗时间走，复刻版是 2 倍（`bossclock`，由实机记录推算）；首领战每秒 20 步（`bossstep`）；每次命中转成单精度再向上取整后扣血池（`hitround`），同一步的命中一起结算（`bossack`）。
 - **补上的敌人技能**：残党 / 巫王乐团的圆号手和鼓手（`orchestra`），卢西恩、聆风猎手、破城者、暴走食人花等悬赏敌人（`encounters`）；遮天面包机没被阻挡时每 2.5 秒投一颗炸弹，复刻版里它整场没有伤害（`nsbomb`）。
 - **源石虫**：灼热源石虫和炽焰源石虫的攻击动画时长和出手时刻改用游戏数据（`mhslimclip`）；弹速是 5，贴身时也走弹道（`mhslim`）。
 - **干员和盟约**：镜匠 2 技能把受到的伤害转成狂躁损伤，记在受击的单位上，不是攻击者（`mirrortarget`）；奥术只降低法术抗性，降到 0 以下不再额外放大法术伤害（`arcaneres`），灼燃等损伤的积累不再触发奥术的追加伤害（`arcanehp`）；鸿雪按仇恨顺序选目标，不优先打自己阻挡的敌人（`snowtarget`）。
@@ -339,6 +339,7 @@ SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 
   - `SH_COOP_TEAMCARD`：写着「若存在其他队友则他们也获得」的策略卡发给所有存活的队友，原来只给选卡的人。
   - `SH_COOP_BEACON`：信标销毁的干员，在下一回合开始时送给相应盟约人数最多的队友，原来直接消失。
   - `SH_COOP_ITEMPOOL`：四个人共用一份装备库存，原来每人各有一份。
+- **首领战的时限**（2026-12-28 起默认打开，两个开关设为 0 可分别关闭）：打满实机 120 秒后，每秒扣全队 1 点生命，和单人一样。`SH_COOP_LEVELCLOCK`：从 120 秒起扣，原来是 150 秒（复刻版给有 AI 队友的队伍多留 30 秒）。`SH_COOP_BOSSCLOCK`：倒计时按每秒 1.5 倍战斗时间走，原来是 2 倍（由实机记录推算，同单人的 `bossclock`）。两项合起来，开始扣生命前的战斗时间从 300 秒变成 180 秒，所以联合模拟的首领战和隐藏核心通过率不能和改动前的直接比。
 - **站位**：站位生成器 / 打分器按座位各自运行，和单人一样，它的目标里没有联防。
 - **暂不支持**：隐藏核心分支训练（`SH_HC_BRANCH`）、其他难度。
 
@@ -412,7 +413,7 @@ by Hypergryph or Yostar; non-commercial use only.**
   `SH_TEAM_BANDS=1`. The four seats' prep decisions interleave one at a time (order reshuffled every cycle), so a buy leaves the
   shared pool before the next seat's next decision. On by default, =0 turns each off: `SH_COOP_TEAMCARD` (a team card reaches every living
   seat), `SH_COOP_BEACON` (信标 sends the operator it destroys to a teammate), `SH_COOP_ITEMPOOL` (one equipment stock for the four
-  seats). One net per strategy: `ECON_COOP_NETS=band_bonus=<net>,band_fund=<net>,…`. Each seat
+  seats), `SH_COOP_LEVELCLOCK` (a leader fight costs the team 1 LP a second after 120 s as in the real game, not 150 s), `SH_COOP_BOSSCLOCK` (its clock runs at 1.5 game seconds per real second as in solo, not 2; both since 2026-12-28). One net per strategy: `ECON_COOP_NETS=band_bonus=<net>,band_fund=<net>,…`. Each seat
   sees its three teammates as snapshotted at the match start, every round start and every round end (never mid-prep): operators on the board
   and in hand (id, items, on board), the 26 bonds' layers and active state, LP, alive, shop level, band, deploy count — a pathway into the
   global token whose output projection starts at zero (co-op `SH_TOK=1` runs add `tmu.i16` / `tmf.f16`). Reward per seat: 30 ×
