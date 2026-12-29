@@ -600,6 +600,10 @@ fn run_unite_s(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<V
         g.deploy_map_now();
         if g.legality_stale { g.recompute(); }
         let mut input = seat_input(g, sim, i, "L", col, Some(&carry));
+        // PRTS: a treasure persists across normal battles but never enters 联防.
+        if let Some(marks)=input["commandMarks"].as_array_mut(){
+            marks.retain(|m|m["enemyId"]!="enemy_9038_achest");
+        }
         if let Some(tl) = r.get("tempLayerGains").filter(|x| x.as_object().map(|o| !o.is_empty()).unwrap_or(false)) { input.as_object_mut().unwrap().insert("tempLayers".into(), tl.clone()); }
         let mut ev = Ev { round: Some(round), battle_kind: Some("unite"), ..Default::default() };
         g.dispatch(Hook::BattleStart, &mut ev);
@@ -691,6 +695,9 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
         let wave = crate::teach::boss_wave_solo(d, &c.seats[g[0]].setup, round, &bid, solo);
         let mut spawns: Vec<Value> = if solo { crate::teach::boss_field_spawns(d, round, &wave, &c.seats[g[0]].bounties, &pid(g[0])) } else { wave.spawns.clone() };
         if !solo { for (j, &i) in g.iter().enumerate() { spawns.extend(crate::teach::bounty_spawns(d, round, &wave, &c.seats[i].bounties, &pid(i), Some(if j == 0 { "L" } else { "R" }))); } }
+        for (j,&i) in g.iter().enumerate(){
+            crate::teach::duck::apply(&c.seats[i],&wave,&mut spawns,&pid(i),if solo{None}else if j==0{Some("L")}else{Some("R")});
+        }
         let mut inputs = vec![];
         for (j, &i) in g.iter().enumerate() {
             c.take(i);
@@ -837,8 +844,8 @@ fn prep_begin(g: &mut Game, sh: &Shared, sr: &mut SeatRun, r: i64) {
 
 /// one decision of a seat's prep (one candidate chosen and applied); sets ps.done at End, at 160 decisions or after 13 failures
 fn prep_step(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, ps: &mut PrepSt, bans_on: bool, diy_obs: bool, obs_dim: usize) {
-    if ps.done || ps.steps_n >= 160 { ps.done = true; return; }
-    let phase = if !g.offers.is_empty() && !(crate::econ::cands::offer_wait() && g.offer_blocked()) { "offer" } else { "econ" };
+    if ps.done || (ps.steps_n >= 160 && g.command_drafts.is_empty()) { ps.done = true; return; }
+    let phase = g.prep_phase();
     let ctx = g.cctx(&sh.tabs);
     let cands: Vec<Cand> = if phase == "offer" { g.enumerate_offer(&sh.tabs, &ctx) } else { g.enumerate_econ(&sh.tabs, &sh.gains, &ctx, &EnumExtra { froze: ps.froze, fielded: &ps.fielded, benched: &ps.benched, linked: &ps.linked }) };
     let k = decide(g, sh, cfg, &ctx, phase, &cands, &mut sr.ec, &sr.st, sr.last.as_ref(), bans_on, diy_obs, None, obs_dim, &mut sr.fwd, &mut sr.rs, &mut sr.steps, sr.phi, &mut sr.tr, &mut sr.dec_n, None);
@@ -852,7 +859,7 @@ fn prep_step(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, ps: &mut Pr
             Act::Refresh => sr.st.refreshes += 1, Act::Buy(_) => sr.st.buys += 1, Act::Sell(_) => sr.st.sells += 1, _ => {} }
         if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_)) { sr.last = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(g))); }
     } else { ps.fails += 1; if ps.fails > 12 { ps.done = true; return; } }
-    if ps.steps_n >= 160 { ps.done = true; }
+    if ps.steps_n >= 160 && g.command_drafts.is_empty() { ps.done = true; }
 }
 
 /// the end of a seat's prep after its decisions: layoutOnly (the built-in layout), the layout tools, the temp row, autosell, the
@@ -1089,6 +1096,13 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
         let mut pst: Vec<PrepSt> = (0..SEATS).map(|_| PrepSt::default()).collect();
         let seq = interleave_prep(&alive, seed, r, |i| {
             c.take(i);
+            // Other seats can pay HP between decisions. Refresh before the acting seat sees the mask.
+            let lowest=alive.iter().copied().filter(|&j|j!=i && c.seats[j].lp>0.)
+                .min_by(|&a,&b|c.seats[a].lp.total_cmp(&c.seats[b].lp).then(a.cmp(&b)));
+            if let Some(j)=lowest{
+                let lp=c.seats[j].lp;
+                c.seats[i].counters.insert("command:ally".to_owned(), json!({"seat":j,"lp":lp}));
+            }else{c.seats[i].counters.remove("command:ally");}
             let _act = Acting::new(i, &nets, &snaps, &eps);
             prep_step(&mut c.seats[i], sh, cfg, &mut runs[i], &mut pst[i], bans_on, diy_obs, obs_dim);
             pst[i].done
@@ -1122,6 +1136,24 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             if !boss_round && crate::calibration::full() {
                 rosters[i] = crate::teach::roster_pieces(g, &sim.seat, &pid(i));
             }
+        }
+        for &i in &alive {
+            for mark in c.seats[i].command_marks.clone() {
+                if mark["round"]!=r {continue}
+                let Some(j)=mark["healPlayerId"].as_u64().map(|v|v as usize) else{continue};
+                if !alive.contains(&j){continue}
+                let ally=&mut c.seats[j];
+                let cap=ally.d.start_lp(ally.band_id.as_deref().unwrap_or_default()) as f64;
+                ally.lp=(ally.lp+mark["heal"].as_f64().unwrap_or_default()).min(cap);
+            }
+        }
+        let duck=alive.iter().find_map(|&i|c.seats[i].band_meta_params("round_start_all_player_change_enemy_2").into_iter().next());
+        let touch=alive.iter().any(|&i|!c.seats[i].band_meta_params("auto_chess_change_map").is_empty());
+        for &i in &alive{
+            let g=&mut c.seats[i];
+            g.counters.remove("team:duck");
+            if let Some(v)=duck.as_ref(){g.counters.insert("team:duck".into(),Value::Object(v.clone()));}
+            g.counters.insert("team:touch".into(),json!(touch));
         }
         for &i in &alive { if let Some(last) = runs[i].lp_real.last_mut() { if last[0] == json!(r) && last.len() == 5 { last.push(jn(active_layers(&c.seats[i]))); } } }
         if boss_round {
@@ -1392,7 +1424,8 @@ mod tests {
         assert_eq!(parse_draft("").unwrap(), v(&DRAFT_BANDS));
         assert_eq!(parse_draft(" all ").unwrap(), v(&PORTED_BANDS));
         assert_eq!(parse_draft("band_jesica, band_bonus,band_jesica,").unwrap(), v(&["band_jesica", "band_bonus"]));
-        assert!(parse_draft("band_bonus,band_yan").unwrap_err().contains("band_yan"));
+        assert_eq!(parse_draft("band_bonus,band_yan").unwrap(),v(&["band_bonus","band_yan"]));
+        assert!(parse_draft("band_bonus,band_unknown").unwrap_err().contains("band_unknown"));
     }
 
     /// a seat gets the ported strategy it asks for, drawn by default or not; the others draw from the four trained ones only

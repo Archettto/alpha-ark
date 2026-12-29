@@ -116,6 +116,9 @@ impl<'d> Game<'d> {
     /// sellPriceOf
     pub fn sell_price_of(&self, p: &Piece) -> f64 {
         if let Some(n) = p.meta.get("sellPrice").and_then(|x| x.as_f64()) { if n.is_finite() { return n.trunc().max(0.0); } }
+        // PRTS reports 0 base resale until the first exchange. Explicit
+        // sellPrice overrides above (e.g. a fixed resale trait) take precedence.
+        if p.kind==Kind::Chess && self.swap_pending(){return 0.;}
         self.d.sell_price(p.id)
     }
     /// find(uid)
@@ -678,7 +681,7 @@ impl<'d> Game<'d> {
     /// economy.js addLayers (the JS frame it is, for games.json diy.draws: crate::diy::Game::jsf)
     pub fn add_layers(&mut self, b: BId, n: f64, require_active: bool, reason: &str) -> f64 { self.jsf_in(1, true); let r = self.add_layers_js(b, n, require_active, reason); self.jsf_out(1, true); r }
     fn add_layers_js(&mut self, b: BId, n: f64, require_active: bool, reason: &str) -> f64 {
-        if self.d.no_layers(b) || !n.is_finite() || n <= 0.0 { return 0.0; }
+        if (self.strict_bans && self.disabled_bonds.contains(&b)) || self.d.no_layers(b) || !n.is_finite() || n <= 0.0 { return 0.0; }
         if require_active && !self.bond_active(b) { return 0.0; }
         let before = self.layers_of(b);
         let add = layer_gain_room(before, n.floor());
@@ -742,7 +745,8 @@ impl<'d> Game<'d> {
         list.last().copied()
     }
     /// rollShop({ keepFrozen })
-    pub fn roll_shop(&mut self, keep_frozen: bool) {
+    pub fn roll_shop(&mut self, keep_frozen: bool) { self.roll_shop_inner(keep_frozen,true); }
+    pub(crate) fn roll_shop_inner(&mut self,keep_frozen:bool,consume_refresh:bool) {
         let (n_chess, n_item) = self.d.shop_slots(self.shop.level);
         let (n_chess, n_item) = (n_chess as usize, n_item as usize);
         let old = self.shop.slots.clone();
@@ -764,7 +768,7 @@ impl<'d> Game<'d> {
         }
         self.shop.slots = slots;
         self.shop.layout = Some((n_chess, n_item));
-        self.apply_bond_refresh(&fresh, n_chess);
+        if consume_refresh { self.apply_bond_refresh(&fresh, n_chess); }
         let fz = self.shop.frozen;
         for s in self.shop.slots.iter_mut().flatten() { s.frozen = fz; }
     }
@@ -1319,7 +1323,7 @@ impl<'d> Game<'d> {
     }
     /// computeBonds
     pub fn compute_bonds(&self) -> Vec<Option<BondState>> {
-        crate::bonds::compute_bonds(self.d, &self.board, &self.hand, &self.layers, &self.bond_count_bonus)
+        crate::bonds::compute_available(self.d, &self.board, &self.hand, &self.layers, &self.bond_count_bonus, if self.strict_bans { &self.disabled_bonds } else { &[] })
     }
 }
 

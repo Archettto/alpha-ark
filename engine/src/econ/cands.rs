@@ -55,10 +55,8 @@ pub fn merge_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::O
 /// for room (ECON_OFFER_WAIT, an econ decision with the first offer blocked) holds: its best open slot's tier / 6, and 1 when an
 /// open operator slot would complete a merge. 0 otherwise.
 pub fn offer_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_OFFER_FEAT").ok().as_deref() == Some("1")) }
-/// ECON_CMD_CAND == "1" (2026-12-16): an econ candidate (T_CMD) uses the strategy's command when the live row is a usable
-/// ACTIVE NO_TARGET command whose use is ported (Game::command_usable_no_target). Off (default): never offered — the nets
-/// trained so far have 12 / 13 candidate types.
-pub fn cmd_cand() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_CMD_CAND").ok().as_deref() == Some("1")) }
+/// T_CMD requires the command action embedding in the policy.
+pub fn cmd_cand() -> bool { if crate::curriculum::enabled() { return true; } static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_CMD_CAND").ok().as_deref() == Some("1")) }
 /// SH_EQUIP_BAN (2026-12-15; env.sh bans 投机骰子 for every operator since 2026-12-23, before that analysis only): a comma list
 /// of `item:chess` id prefixes (e.g. `chess_item_3_14:chess_char_5_11`); no equip candidate puts a matching item on a matching
 /// operator. Unset (the default): no change.
@@ -77,18 +75,31 @@ const LEADER_PAIRS: [&str; 10] = ["1000/25", "1100/60", "700/50", "500/50", "103
 pub enum Act { End, SkipOffer, Refresh, Level, Freeze, Buy(usize), Sell(u32), Offer(usize), Equip(u32, u32), Link(u32, u32), Bench(u32), Field(u32), Card(usize), Destroy(u32),
     /// 选择自编 (crate::diy): bring candidate (tier index, candidate index) of the table / stop bringing this tier
     Diy(usize, usize), DiyStop,
-    /// ECON_CMD_CAND: use the live NO_TARGET command (crate::command use_command; 小贾斯汀 私募基金)
+    /// Released action for 小贾斯汀. It cannot fire a different command after a draft.
     Command,
+    /// Bind decisions to an effect id. A dice draft can invalidate an action.
+    CommandAt(String, crate::command::Target),
+    /// Draft id prevents a stale policy action from consuming a later choice.
+    CommandDraft(String, usize),
     /// ECON_LAYOUT_CHOICE: layout k of crate::laychoice's list (0: the placement model's); laychoice applies it, apply_cand does not
     Layout(usize),
     /// ECON_SWAP: the 整备区 operator .0 in the place of the fielded operator .1, or the lineup as it is; swapchoice applies them, apply_cand does not
     Swap(u32, u32), Stay }
 impl Act {
+    pub(crate) fn command(effect: &str, target: crate::command::Target) -> Self {
+        if effect == crate::command::FUND && target == crate::command::Target::None {
+            Self::Command
+        } else {
+            Self::CommandAt(effect.to_owned(), target)
+        }
+    }
     pub fn kind(&self) -> &'static str {
-        match self { Act::End => "end", Act::SkipOffer => "skipOffer", Act::Refresh => "refresh", Act::Level => "level", Act::Freeze => "freeze", Act::Buy(_) => "buy", Act::Sell(_) => "sell", Act::Offer(_) => "offer", Act::Equip(..) => "equip", Act::Link(..) => "link", Act::Bench(_) => "bench", Act::Field(_) => "field", Act::Card(_) => "card", Act::Destroy(_) => "destroy", Act::Diy(..) => "diy", Act::DiyStop => "diyStop", Act::Command => "command", Act::Layout(_) => "layout", Act::Swap(..) => "swap", Act::Stay => "stay" }
+        match self { Act::End => "end", Act::SkipOffer => "skipOffer", Act::Refresh => "refresh", Act::Level => "level", Act::Freeze => "freeze", Act::Buy(_) => "buy", Act::Sell(_) => "sell", Act::Offer(_) => "offer", Act::Equip(..) => "equip", Act::Link(..) => "link", Act::Bench(_) => "bench", Act::Field(_) => "field", Act::Card(_) => "card", Act::Destroy(_) => "destroy", Act::Diy(..) => "diy", Act::DiyStop => "diyStop", Act::Command | Act::CommandAt(..) => "command", Act::CommandDraft(..) => "commandDraft", Act::Layout(_) => "layout", Act::Swap(..) => "swap", Act::Stay => "stay" }
     }
     pub fn json(&self) -> String {
         match self {
+            Act::CommandAt(e,t) => json!({"kind":"command","effectId":e,"target":t.json()}).to_string(),
+            Act::CommandDraft(id, i) => json!({"kind": self.kind(), "id": id, "idx": i}).to_string(),
             Act::Buy(i) | Act::Offer(i) | Act::Card(i) | Act::Layout(i) => json!({"kind": self.kind(), "idx": i}).to_string(),
             Act::Swap(h, b) => json!({"kind": "swap", "in": h, "out": b}).to_string(),
             Act::Sell(u) | Act::Bench(u) | Act::Field(u) | Act::Destroy(u) => json!({"kind": self.kind(), "uid": u}).to_string(),
@@ -114,6 +125,8 @@ pub struct Ctx { pub normal: Vec<i64>, pub elite: Vec<bool>, pub owned: Vec<bool
 /// lg(x) = Math.log1p(Math.max(0, x) / 100) / 3
 pub fn lg(x: f64) -> f64 { crate::jsmath::log1p(crate::jsmath::max(0.0, x) / 100.0) / 3.0 }
 /// hashY: FNV-1a over UTF-16 code units → 1 + h % 63
+// Dense hash is retained for old checkpoints. Numeric ids distinguish collisions.
+fn effect_number(effect:&str)->f32 {effect.rsplit('_').next().and_then(|v|v.parse::<f32>().ok()).unwrap_or_default()/256.}
 pub fn hash_y(s: &str) -> u8 { let mut h: u32 = 2166136261; for ch in s.encode_utf16() { h ^= ch as u32; h = h.wrapping_mul(16777619); } (1 + (h % 63)) as u8 }
 
 pub struct EnumExtra<'a> { pub froze: bool, pub fielded: &'a [u32], pub benched: &'a [u32], pub linked: &'a [u32] }
@@ -211,7 +224,7 @@ impl<'d> Game<'d> {
         for x in board.v.iter_mut() { if x.1.uid == p.uid { x.1.items.push(it.clone()); } }
         let mut hand = self.hand.clone();
         for q in hand.iter_mut().flatten() { if q.uid == p.uid { q.items.push(it.clone()); } }
-        let after = crate::bonds::compute_bonds(d, &board, &hand, &self.layers, &self.bond_count_bonus);
+        let after = crate::bonds::compute_available(d, &board, &hand, &self.layers, &self.bond_count_bonus,if self.strict_bans { &self.disabled_bonds } else { &[] });
         for &b in &fresh {
             let (x, y) = match (now[b as usize], after[b as usize]) { (Some(x), Some(y)) => (x, y), _ => continue };
             if y.count > x.count { out[o + 4] = 1.0; if x.active { out[o + 7] = 1.0; } }
@@ -255,6 +268,45 @@ impl<'d> Game<'d> {
         }
         out
     }
+    /// Drafts preempt shop and offer decisions. T_CARD and the existing
+    /// card identity feature keep old checkpoints and token shapes usable.
+    fn pending_choices(&self) -> Option<Vec<Cand>> {
+        if self.gate().is_err() { return Some(Vec::new()); }
+        let draft = self.command_drafts.first()?;
+        let mut out = Vec::new();
+        if let (Some(id), Some(cards), Some(cmd)) = (
+            draft["id"].as_str(), draft["cards"].as_array(), self.command.as_ref()
+        ) {
+            if Some(&cmd.band_id) == self.band_id.as_ref() {
+                for (index, card) in cards.iter().enumerate() {
+                    let Some(effect) = card.as_str() else { continue };
+                    let Some(row) = self.skill_row(effect) else { continue };
+                    if !matches!(row["type"].as_str(),Some("ACTIVE"|"PASSIVE")) {continue;}
+                    let mut c = cand(T_CARD, Act::CommandDraft(id.to_owned(), index));
+                    c.y = hash_y(effect);
+                    c.dy[0] = effect_number(effect);
+                    c.dy[1] = row["availCount"].as_f64().unwrap_or_default() as f32 / 10.;
+                    if let Some(r)=cmd.records.iter().find(|r|r.effect_id==effect){
+                        c.dy[2]=(r.ready_round-self.round).max(0) as f32/10.;
+                        c.dy[3]=r.total_used as f32/10.;
+                        c.dy[4]=r.current_cost as f32/10.;
+                    }
+                    c.dy[MISC] = (self.funds / 20.0) as f32;
+                    c.dy[MISC + 1] = (row["cost"].as_f64().unwrap_or(0.) / 10.) as f32;
+                    c.dy[MISC + 2] = (row["type"] == "PASSIVE") as u8 as f32;
+                    out.push(c);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    pub(crate) fn prep_phase(&self) -> &'static str {
+        if !self.command_drafts.is_empty() { "commandDraft" }
+        else if !self.offers.is_empty() && !(offer_wait() && self.offer_blocked()) { "offer" }
+        else { "econ" }
+    }
+
     /// the first offer has open slots and none of them has room to land (ECON_OFFER_WAIT keeps such an offer waiting)
     pub fn offer_blocked(&self) -> bool {
         let o = match self.offers.first() { Some(o) => o, None => return false };
@@ -264,7 +316,8 @@ impl<'d> Game<'d> {
     /// enumerate(m, ps, ctx, 'offer')
     pub fn enumerate_offer(&mut self, tabs: &Tabs, ctx: &Ctx) -> Vec<Cand> {
         let mut out = vec![];
-        let offer = self.offers[0].clone();
+        if let Some(choices) = self.pending_choices() { return choices; }
+        let Some(offer) = self.offers.first().cloned() else { return out };
         let hand_free = self.hand.iter().filter(|x| x.is_none()).count() as f64;
         for (i, s) in offer.slots.iter().enumerate() {
             if s.sold || self.hand_slot(s.kind).is_none() { continue; }
@@ -295,6 +348,7 @@ impl<'d> Game<'d> {
     }
     /// enumerate(m, ps, ctx, 'econ', extra)
     pub fn enumerate_econ(&mut self, tabs: &Tabs, gn: &Gains, ctx: &Ctx, ex: &EnumExtra) -> Vec<Cand> {
+        if let Some(choices) = self.pending_choices() { return choices; }
         let d = self.d;
         let morph = morph_on();
         let mut out = vec![];
@@ -304,8 +358,47 @@ impl<'d> Game<'d> {
         if shop_open && (self.shop.free_refreshes > 0 || self.funds >= 1.0) { let mut c = cand(T_REFRESH, Act::Refresh); self.misc(&mut c, 0.0, if self.shop.free_refreshes > 0 { 0.0 } else { 1.0 }, hand_free); out.push(c); }
         if shop_open && self.shop.level < d.max_shop_level() && self.funds >= crate::jsmath::max(0.0, self.shop.upgrade_price) { let mut c = cand(T_LEVEL, Act::Level); self.misc(&mut c, 0.0, crate::jsmath::max(0.0, self.shop.upgrade_price), hand_free); out.push(c); }
         if shop_open && !self.shop.frozen && !ex.froze { let mut c = cand(T_FREEZE, Act::Freeze); self.misc(&mut c, 0.0, 0.0, hand_free); out.push(c); }
-        // ECON_CMD_CAND: the command (refresh-style misc: its cost, 0 for 小贾斯汀); not held by a waiting offer's shop lock
-        if cmd_cand() { if let Some(e) = self.command_usable_no_target() { let cost = self.command.as_ref().and_then(|c| c.records.iter().find(|r| r.effect_id == e)).map(|r| r.current_cost).unwrap_or(0.0); let mut c = cand(T_CMD, Act::Command); self.misc(&mut c, 0.0, cost, hand_free); out.push(c); } }
+        if cmd_cand() {
+            use crate::command::Target;
+            if let Some(row)=self.command_skill(){
+                let e=row["effectId"].as_str().unwrap();
+                if let Some(rec)=self.command.as_ref().and_then(|cmd|cmd.records.iter().find(|x|x.effect_id==e)) {
+                    for target in self.command_targets(){
+                        let mut c=cand(T_CMD,Act::command(e,target));
+                        let mut slot=0.;
+                        // Released policies saw 私募基金 as a plain T_CMD with only misc fields.
+                        // Match the live effect so replacement commands get their own features.
+                        if c.act != Act::Command {
+                            c.y=hash_y(e);
+                            c.dy[0]=effect_number(e);
+                            c.dy[1]=rec.used as f32/10.;
+                            c.dy[2]=rec.total_used as f32/10.;
+                            c.dy[3]=row["availCount"].as_f64().unwrap_or_default() as f32/10.;
+                        }
+                        match target {
+                            Target::Unit(uid)=>{
+                                let p=self.piece(uid).unwrap();
+                                c.a=tabs.vocab.chess_idx[p.id as usize];
+                                c.dy[4]=1.;
+                                c.dy[5]=p.items.len() as f32/3.;
+                                if let Some((k,_))=self.board.v.iter().find(|x|x.1.uid==uid) {
+                                    c.dy[6]=k.0 as f32/12.;c.dy[7]=k.1 as f32/10.;
+                                } else {slot=self.hand.iter().position(|p|p.as_ref().is_some_and(|p|p.uid==uid)).unwrap() as f64;}
+                            }
+                            Target::Slot(i)=>{
+                                let x=self.shop.slots[i].as_ref().unwrap();
+                                if x.kind==Kind::Chess{c.a=tabs.vocab.chess_idx[x.id as usize]}else{c.i=tabs.vocab.item_idx[x.id as usize]}
+                                slot=i as f64;c.dy[4]=2.;
+                            }
+                            Target::Tile(r,col)=>{c.dy[4]=3.;c.dy[6]=r as f32/12.;c.dy[7]=col as f32/10.;}
+                            Target::None=>{}
+                        }
+                        self.misc(&mut c,slot,rec.current_cost,hand_free);
+                        out.push(c);
+                    }
+                }
+            }
+        }
         for i in 0..if shop_open { self.shop.slots.len() } else { 0 } {
             let s = match &self.shop.slots[i] { Some(s) if !s.sold => s.clone(), _ => continue };
             let price = self.price_of(&s);
@@ -445,12 +538,16 @@ impl<'d> Game<'d> {
     }
     /// apply(m, ps, c) → ok
     pub fn apply_cand(&mut self, act: &Act) -> bool {
+        if self.gate().is_err() { return false; }
         match act {
+            Act::CommandDraft(id, index) => self.pick_command_draft(id, *index).is_ok(),
+            _ if !self.command_drafts.is_empty() => false,
             Act::End | Act::SkipOffer => true,
             Act::Refresh => self.refresh().is_ok(),
             Act::Level => self.level_up().is_ok(),
             Act::Freeze => self.freeze().is_ok(),
-            Act::Command => match self.command_usable_no_target() { Some(e) => self.use_command(e).is_ok(), None => false },
+            Act::Command => self.use_command(crate::command::FUND).is_ok(),
+            Act::CommandAt(e,t) => self.use_command_at(e,*t).is_ok(),
             Act::Buy(i) => self.buy(*i).is_ok(),
             Act::Sell(u) => self.sell(*u).is_ok(),
             Act::Destroy(u) => self.destroy_item(*u),
@@ -584,6 +681,87 @@ mod invalid_cands_tests {
     /// shop operators: visible, not elite, not 自选, with a price, not banned
     fn normals(d: &Data, g: &Game) -> Vec<CId> {
         (0..d.chess.len() as CId).filter(|&c| { let r = d.ch(c); r.visible && !r.is_golden && !r.is_diy && !r.is_hidden && r.tier.is_some() && r.price.is_some() && !g.banned_chess.contains(&c) && !g.chess_excluded(c) }).collect()
+    }
+
+    #[test]
+    fn dice_offers_only_resolvable_choices_and_blocks_prep_end() {
+        let Some((d, tabs, gains)) = load() else { return };
+        let mut g = prep(d);
+        g.round = 9;
+        g.band_id = Some("band_bonus".into());
+        g.sync_command();
+        let op = g.acquire_chess(d.cid("chess_char_1_01_a").unwrap(), "test", false, true).unwrap();
+        let die = g.acquire_item(d.iid("chess_item_5_06_e_a").unwrap(), "test", false, false, false, false).unwrap();
+        let choices = econ(&mut g, tabs, gains);
+        // env.sh bans equipping dice by default. A draft that already exists
+        // must still be resolved, even when the ban is enabled.
+        let banned = equip_ban().iter().any(|(a, b)| {
+            "chess_item_5_06_e_a".starts_with(a) && "chess_char_1_01_a".starts_with(b)
+        });
+        assert_eq!(choices.iter().any(|c| c.act == Act::Equip(die, op)), !banned);
+        assert_eq!(choices.iter().any(|c| c.act == Act::Sell(die)), !no_item_sell());
+        assert!(g.apply_cand(&Act::Equip(die, op)));
+        assert_eq!(g.prep_phase(), "commandDraft");
+        let pending = g.command_drafts.clone();
+        assert_eq!(pending.len(), 1);
+        let id = pending[0]["id"].as_str().unwrap();
+        assert!(!g.apply_cand(&Act::End));
+        assert!(!g.apply_cand(&Act::Refresh));
+        assert!(g.set_ready(true).is_err());
+        assert!(!g.ready);
+        assert!(g.pick_command_draft("stale", 0).is_err());
+        assert!(g.pick_command_draft(id, 3).is_err());
+        assert_eq!(g.command_drafts, pending);
+        let options = econ(&mut g, tabs, gains);
+        assert_eq!(options.len(), 3);
+        for (i, c) in options.iter().enumerate() {
+            assert_eq!(c.t, T_CARD);
+            assert_eq!(c.act, Act::CommandDraft(id.to_owned(), i));
+            let mut h = g.clone();
+            assert!(h.apply_cand(&c.act));
+            assert!(!h.apply_cand(&c.act));
+            assert!(h.command_drafts.is_empty());
+            assert_eq!(h.band_id.as_deref(), Some("band_bonus"));
+            let cmd = h.command.as_ref().unwrap();
+            assert!(cmd.swapped);
+            assert_eq!(cmd.current_effect_id.as_deref(), pending[0]["cards"][i].as_str());
+            assert!(h.set_ready(true).is_ok());
+            assert!(econ(&mut h, tabs, gains).is_empty());
+        }
+    }
+
+    #[test]
+    fn drafts_are_fifo_and_restore_cost_and_cooldown() {
+        let Some((d, tabs, gains)) = load() else { return };
+        let mut g = prep(d);
+        g.band_id = Some("band_bonus".into());
+        g.sync_command();
+        let effect = g.command.as_ref().unwrap().current_effect_id.clone().unwrap();
+        let rec = &mut g.command.as_mut().unwrap().records[0];
+        rec.used = 1;
+        rec.total_used = 4;
+        rec.ready_round = 8;
+        rec.current_cost = 7.;
+        g.command_drafts = vec![
+            json!({"id":"a","cards":["aceffect_band_80","aceffect_band_22"]}),
+            json!({"id":"b","cards":[effect]}),
+        ];
+        let choices = econ(&mut g, tabs, gains);
+        assert_eq!(choices.len(), 2);
+        assert!(g.pick_command_draft("b", 0).is_err());
+        assert!(g.apply_cand(&choices[0].act));
+        assert!(!g.apply_cand(&choices[0].act));
+        assert!(g.set_ready(true).is_err());
+        g.pick_command_draft("b", 0).unwrap();
+        let cmd = g.command.as_ref().unwrap();
+        let rec = &cmd.records[0];
+        assert_eq!((rec.used, rec.total_used, rec.ready_round, rec.current_cost), (1, 4, 8, 7.));
+        assert_eq!(cmd.records.len(), 2);
+        g.command_drafts.push(json!({"id":"bad","cards":["missing"]}));
+        assert!(econ(&mut g, tabs, gains).is_empty());
+        assert!(g.pick_command_draft("bad", 0).is_err());
+        assert!(!g.command_drafts.is_empty());
+        assert!(g.set_ready(true).is_err());
     }
 
     #[test]

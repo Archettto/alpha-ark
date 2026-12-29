@@ -1,5 +1,5 @@
 // ECON_CMD_CAND=1: a 小贾斯汀 seat off cooldown gets the command candidate (T_CMD, no ids, refresh-style misc); applying it
-// gains 1–6 funds and sets the cooldown, during which the candidate is gone; the other bands never get it
+// gains 1–6 funds and sets the cooldown, during which the candidate is gone; passive commands are not offered
 mod cmd_cand_common;
 use cmd_cand_common::*;
 use stronghold_rs::econ::cands::{Act, MISC, T_CMD};
@@ -33,4 +33,21 @@ fn command_candidate_with_switch_on() {
         g.round = ready; g.begin_command_prep();
         assert_eq!(cmd_cands(&e, &mut g).len(), 1, "ready again at round {}", ready);
     }
+    // A replacement must bind to its own effect, including an old action kept across a draft.
+    let mut g = prep(&e, "band_amiya", 31);
+    g.command_drafts.push(serde_json::json!({"id":"first","cards":["aceffect_band_80"]}));
+    g.pick_command_draft("first", 0).unwrap();
+    let cs = cmd_cands(&e, &mut g);
+    assert_eq!(cs.len(), 1);
+    assert_eq!(cs[0].act, Act::Command);
+    assert_eq!(cs[0].y, 0);
+    assert!(cs[0].dy[..MISC].iter().all(|&x| x == 0.));
+    g.command_drafts.push(serde_json::json!({"id":"second","cards":["aceffect_band_73"]}));
+    g.pick_command_draft("second", 0).unwrap();
+    assert!(!g.apply_cand(&cs[0].act));
+    let next = cmd_cands(&e, &mut g);
+    assert_eq!(next.len(), 1);
+    assert_ne!(next[0].act, Act::Command);
+    assert_eq!(next[0].dy[0] * 256., 73.);
+    assert_eq!(g.band_id.as_deref(), Some("band_amiya"));
 }

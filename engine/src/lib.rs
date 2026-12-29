@@ -46,3 +46,4 @@ pub mod prepsim;
 pub mod swapchoice;
 pub mod prepfin;
 pub mod prepjson;
+pub mod curriculum;

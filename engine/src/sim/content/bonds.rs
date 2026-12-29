@@ -116,6 +116,7 @@ pub fn buff_params(rec: Option<&Value>, key: &str) -> Option<serde_json::Map<Str
 }
 pub fn bond_record<'a>(b: &'a Battle, id: &str) -> Option<&'a Value> { b.data.raw.get("game").and_then(|g| g.get("bonds")).and_then(|x| x.get(id)) }
 
+#[path="strategy_bonds.rs"] mod strategy;
 const CORE: [&str; 8] = ["yanShip", "sargonShip", "victoriaShip", "kjeragShip", "lateranoShip", "egirShip", "siracusaShip", "kazimierzShip"];
 const ADDON: [&str; 11] = ["preciShip", "swiftShip", "skillfulShip", "arcaneShip", "steadShip", "deputShip", "raidShip", "indomShip", "emptyShip", "soloShip", "suntShip"];
 
@@ -131,19 +132,20 @@ pub fn install(b: &mut Battle) {
             // playerBondRecord: a 规程 指令 may swap the effect (input.bondEffectOverrides[effectId])
             let selected = b.players.iter().find(|p| &p.player_id == pid)
                 .and_then(|p| p.input.get("bondEffectOverrides")?.get(&eff)).cloned();
-            let eff = if crate::realfix::on(crate::realfix::RELIEF) && id == "egirShip"
-                && selected.as_ref().and_then(|x| x.as_str().or_else(|| x.get("effectId")?.as_str())) == Some("bondeffect_egir_2") {
-                "bondeffect_egir_2".to_string()
-            } else {
-                if crate::jsv::truthy(selected.as_ref()) { todo!("bondEffectOverrides (playerBondRecord)"); }
-                eff
-            };
+            let eff=selected.as_ref().and_then(|v|v.as_str().or_else(||v.get("effectId")?.as_str())).map(str::to_owned).unwrap_or(eff);
             match eff.as_str() {
                 "bondeffect_sargon_2" => install_sargon2(b, pid, &eff, members),
                 "bondeffect_kjerag_2" => install_kjerag2(b, pid, &eff, members),
                 "bondeffect_yan_2" => install_yan2(b, pid, &eff, members),
                 "bondeffect_siracusa_2" => install_siracusa2(b, pid, &eff, members),
-                "bondeffect_egir_2" if crate::realfix::on(crate::realfix::RELIEF) => {
+                "bondeffect_yan"=>strategy::yan(b,pid,&eff,members),
+                "bondeffect_sargon"=>install_sargon2(b,pid,&eff,members),
+                "bondeffect_kazimierz"=>{
+                    let bb=bb_of(b,id,&eff,"act2autochess_bond_eff_kazimierz");
+                    install_kazimierz_core(b,pid,&bb,&Rc::new(members));
+                }
+                "bondeffect_victoria_2"=>strategy::victoria(b,pid,&eff,members),
+                "bondeffect_egir_2" => {
                     let bb = bb_of(b, id, &eff, "act3autochess_bond_eff_egir");
                     install_egir_switch(b,pid,bb,members);
                 }
@@ -288,7 +290,9 @@ fn on_field(b: &Battle, u: usize) -> bool { b.units[u].alive && b.units[u].deplo
 /// regulation.js installSargon2: member skill start → ASPD stacks for every member on the field; 6: the tile listener
 /// (slow on the enemies in a member's range, periodic arts damage + bind, and a second pulse while a member's skill runs)
 fn install_sargon2(b: &mut Battle, pid: &str, eff: &str, members: Vec<usize>) {
-    let bb = bb_of(b, "sargonShip", eff, "act3autochess_bond_eff_sargon");
+    let original=eff=="bondeffect_sargon";
+    let bb = bb_of(b, "sargonShip", eff, if original {"act1autochess_bond_eff_sargon"} else {"act3autochess_bond_eff_sargon"});
+    let atk=if original && reached(b,pid,"sargonShip",nb(&bb,"power_bond_char_cnt")){nb(&bb,"base_atk")}else{0.};
     let tile = bb_of(b, "sargonShip", eff, "act3autochess_bond_eff_sargon_power[tile_listener]");
     let pw = bb_of(b, "sargonShip", eff, "act3autochess_bond_eff_sargon_power");
     let power = reached(b, pid, "sargonShip", nb(&pw, "power_bond_char_cnt"));
@@ -304,11 +308,11 @@ fn install_sargon2(b: &mut Battle, pid: &str, eff: &str, members: Vec<usize>) {
         for &m in m1.iter() {
             if !on_field(bt, m) { continue; }
             let mut bs = BuffSpec::new("bond:sargon"); bs.duration = Some(dur); bs.refresh = Some(Refresh::Independent); bs.max_stacks = Some(max_stacks);
-            bs.mods = Some(vec![("aspd".into(), nb(&bb1, "base_attack_speed"))]);
+            bs.mods = Some(vec![("aspd".into(), nb(&bb1, "base_attack_speed")),("atkPct".into(),atk)]);
             bt.add_buff(m, bs);
         }
     }), 0.0, Owner::None, false);
-    if !power { return; }
+    if original || !power { return; }
     // One persistent sand tile per member skill cast (ON_SKILL_START → FindNearestTileInRangeToBB, WALK_ONLY); the tile
     // stays for the battle. Per enemy on sand: the slow (doubled inside a casting member's range), mag_damage (bind, then
     // the pulse) after first_trigger_interval then every interval, mag_damage_2 every 1 s while a casting member covers it.
@@ -938,9 +942,7 @@ fn install_kazimierz_core(b: &mut Battle, pid: &str, bb: &serde_json::Map<String
       }), 0.0, Owner::None, false); }
     on_layers(b, pid, "kazimierzShip", apply);
     if !reached(b, pid, "kazimierzShip", nb(bb, "power_bond_char_cnt")) { return; }
-    // the 盟约 6-member parts (no V3_1 blackboard carries them)
-    if nb(bb, "damage_interval") > 0.0 && nb(bb, "damage_atk_scale") > 0.0 { todo!("盟约 卡西米尔 6: the blocking members' pulse"); }
-    if nb(bb, "pure_atk_scale") > 0.0 { todo!("盟约 卡西米尔 6: the non-blocking members' true ADDITION damage"); }
+    strategy::kazimierz(b,members,bb);
 }
 /// regulation.js installKazimierz2: the 盟约 ATK stacking; 6: a member's [ex_damage] window (ex_damage_duration, default 20 s,
 /// restarted — not extended — by every new deployment and every skill cast) makes its hits carry ATK × |scale| true

@@ -200,22 +200,22 @@ pub fn install(b: &mut Battle) {
         if b.units[u].kind != Kind::Op { continue; }
         let ids = b.units[u].items.clone();
         let mut own: Vec<String> = vec![];
-        for id in ids { install_item(b, u, &id, &mut own, &mut copy_seq); }
+        for id in ids { install_item(b, u, &id, &mut own, &mut copy_seq,None); }
     }
 }
 
 pub(super) fn install_arrival(b: &mut Battle, u: UId) {
     let mut own = Vec::new();
     let mut seq = 0;
-    for id in b.units[u].items.clone() { install_item(b,u,&id,&mut own,&mut seq); }
+    for id in b.units[u].items.clone() { install_item(b,u,&id,&mut own,&mut seq,None); }
 }
 
-fn install_item(b: &mut Battle, u: UId, id: &str, own: &mut Vec<String>, copy_seq: &mut u64) {
+fn install_item(b: &mut Battle, u: UId, id: &str, own: &mut Vec<String>, copy_seq: &mut u64, loan:Option<&str>) {
     let rec = match item_record(b, id) { Some(r) => r, None => return };
     if !has_battle_effect(b, &rec, id) { return; }
     let copies = own.iter().filter(|x| x.as_str() == id).count();
     own.push(id.to_string());
-    let tag = if copies > 0 { *copy_seq += 1; format!("item:{}#{}", id, copy_seq) } else { format!("item:{}", id) };
+    let tag = if let Some(key)=loan {key.to_owned()} else if copies > 0 { *copy_seq += 1; format!("item:{}#{}", id, copy_seq) } else { format!("item:{}", id) };
     for (bk, p) in buffs_of(&rec) {
         let bk = match bk { Some(k) => k, None => continue };
         if STAT_BUFFS.contains(&bk.as_str()) { if let Some(m) = stat_mods(&p) { scope_stat(b, u, &tag, &format!("stat:{}", bk), Some(m), |_| {}); } continue; }
@@ -953,4 +953,26 @@ fn hammer_acquire(b: &mut Battle, u: UId) -> Rc<std::cell::RefCell<HammerSt>> {
           if rp != 0.0 { dm.res_ignore_pct = crate::jsmath::min(1.0, dm.res_ignore_pct + rp); }
       }), 0.0, Owner::Unit(u), false); }
     hs
+}
+
+/// 洛洛. Lend item effects for the duration of the skill proc, without taking a slot.
+/// Distinct grant ids prevent expiration from removing an equipped copy's hooks.
+pub(super) fn lend(b:&mut Battle, source:UId, target:UId, duration:f64){
+    let key=format!("shadow:{source}");
+    if b.units[target].mem.get(&key).and_then(Value::as_f64).is_some_and(|until|until>b.time){return}
+    b.units[target].mem.insert(key,(b.time+duration).into());
+    let (start,timer)=(b.hook_seq,b.sched_seq);
+    let prefix=format!("loan:{source}:{target}:{timer}:");
+    for (i,id) in b.units[source].items.clone().iter().enumerate(){
+        let tag=format!("{prefix}{i}");
+        install_item(b,target,id,&mut vec![],&mut 0,Some(&tag));
+    }
+    let hooks:Vec<_>=b.hooks.map.values().flat_map(|v|v.iter()).filter(|h|h.seq>start).cloned().collect();
+    let timers:Vec<_>=b.sched.iter().filter(|v|v.seq>timer).map(|s|s.st.clone()).collect();
+    b.after(duration,Rc::new(move|bt,_|{
+        for h in &hooks{bt.off_handle(h);}
+        for t in &timers{t.borrow_mut().cancelled=true;}
+        let expired:Vec<_>=bt.units[target].buffs.iter().filter(|v|v.borrow().key.starts_with(&prefix)).cloned().collect();
+        for buff in expired{bt.remove_buff(target,&buff);}
+    }),Owner::None,false);
 }

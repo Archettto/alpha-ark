@@ -251,7 +251,7 @@ impl<'d> Game<'d> {
             tk.i[oi + 1] = self.boss_id.as_deref().and_then(|b| BOSSES.iter().position(|x| *x == fam(b))).map(|i| i as i16 + 1).unwrap_or(0);
             tk.i[oi + 2] = LEADER_PAIRS.iter().position(|x| *x == ctx.pair).map(|i| i as i16 + 1).unwrap_or(11);
             tk.i[oi + 3] = r.clamp(0, 16) as i16;
-            tk.i[oi + 4] = match phase { "econ" => 1, "offer" => 2, "card" => 3, "diy" => 4, _ => 0 };
+            tk.i[oi + 4] = match phase { "econ" => 1, "offer" => 2, "card" | "commandDraft" => 3, "diy" => 4, _ => 0 };
             // the hidden core (HIDDEN order + 1) from the Hidden Core round on: the game shows it at that round's prep (since
             // 2026-12-06); 0 before. A net without the 'hcboss' section (stronghold-rl attn/model.py) does not read the column.
             tk.i[oi + 5] = if d.hidden_round().map(|h| r >= h).unwrap_or(false) { self.setup.hidden_boss_id.as_deref().and_then(|b| HIDDEN.iter().position(|x| *x == b)).map(|i| i as i16 + 1).unwrap_or(0) } else { 0 };
@@ -398,7 +398,8 @@ impl<'d> Game<'d> {
         let it = |u: u32| item_tok.iter().find(|x| x.0 == u).map(|x| x.1).unwrap_or(-1);
         for c in cands {
             tk.ptr.push(match c.act {
-                Act::Buy(i) => [shop_tok.get(i).copied().unwrap_or(-1), -1],
+                Act::CommandAt(_,crate::command::Target::Unit(uid)) => [ut(uid),-1],
+                Act::CommandAt(_,crate::command::Target::Slot(i)) | Act::Buy(i) => [shop_tok.get(i).copied().unwrap_or(-1), -1],
                 Act::Sell(u) => { let t = ut(u); if t >= 0 { [t, -1] } else { [it(u), -1] } }
                 Act::Field(u) | Act::Bench(u) => [ut(u), -1],
                 Act::Link(s, t) => [ut(s), ut(t)],
