@@ -213,7 +213,7 @@ English summary: [below](#english).
 | `SH_MAP_FEAT` | **地图输入**：当前地图；下一场战斗场地的可部署格上各种特殊地块（泥沼、活性源石、草丛、加速地板、鼓风机气流等）的数量；每个上场干员脚下的地块，以及气流对它当前朝向的攻击力影响。**v0.3.0 起的模型必须打开**（`SH_MAP_FEAT=1`），v0.2.0 及更早的模型必须关掉。`formal_test.sh` 默认不开。 |
 | `ECON_OFFER_FEAT`、`ECON_MERGE_FEAT` | 等待领取的奖励里有什么；拟态物质能让哪个干员合成。`formal_test.sh` 默认打开；v0.2.0 训练时还没有这些输入，用它时要关掉（`=0`），或者先用 `training/econ/full/attn/zero_inputs.py` 把这几列的权重清零。 |
 
-**带叠层方案和换人输入的经济模型**（模型的 `.json` 里有 `"lay"`、`"swap"`）还要打开下面几项，并配两个站位模型和一张叠层表。`source scripts/plan_env.sh <首领站位> <普通站位> <叠层表>` 会全部设好。econ-v0.3.2 及更早的模型不需要，也不要打开；除 `wflsame` 的配套改动外（见下），不设这些开关时，对局和以前逐位相同。
+**带叠层方案和换人输入的经济模型**（模型的 `.json` 里有 `"lay"`、`"swap"`）还要打开下面几项，并配站位模型和一张叠层表。`source scripts/plan_env.sh <站位模型> <叠层表>` 会全部设好。econ-v0.3.2 及更早的模型不需要，也不要打开；除 `wflsame` 的配套改动外（见下），不设这些开关时，对局和以前逐位相同。
 
 | 开关 | 内容 |
 |---|---|
@@ -227,7 +227,7 @@ English summary: [below](#english).
 | `ECON_PREP_SIM=1` | 整备阶段靠站位加的层数（铃兰、塞雷娅等）直接运行特质得出，不用公式估计。 |
 | `ECON_FACE_GEAR=1` | 铃兰、塞雷娅没有能叠层的对象时，朝向能给装备、免费刷新或资金的干员。 |
 | `ECON_NO_LINK=1` | 经济决策里不再有「朝向谁」这种选择，由叠层方案和站位模型决定。 |
-| `ECON_STAKE_TAB`、`ECON_GEN_RS_NORMAL` | 叠层表（单人和联合模拟各一张）；普通回合的站位模型（`ECON_GEN_RS` 只用于首领回合）。两种回合共用一个站位模型时，两处填同一个文件。 |
+| `ECON_STAKE_TAB`、`ECON_GEN_RS_NORMAL` | 叠层表（单人和联合模拟各一张）；普通回合的站位模型（`ECON_GEN_RS` 只用于首领回合）。用 placement-v0.3.0 时两处填同一个文件。 |
 
 接入实机或别的前端时，用 `sh_env prepfin` 一次完成换人、选方案和站位。前端开发者先看 [`engine/FRONTEND.md`](engine/FRONTEND.md)（要改什么、怎么验收），字段说明见 [`engine/PREPFIN.md`](engine/PREPFIN.md)。
 
@@ -248,6 +248,8 @@ English summary: [below](#english).
 - **召唤物**：干员摆完后，逐个决定整备区里的召唤物上不上场、摆在哪里。目前测下来，召唤物上场对平均成绩没有明显影响。
 
 文件头是 `SHGENRS5` 的站位模型读的是敌人真实会走的路线（`engine/src/ways.rs`：只算本回合真的出现的敌人，飞行敌人按检查点走，地面敌人绕开箱子，首领战用首领场地的行），并且知道两个同形态的华法琳朝向同一个干员只算一份。召唤物先决定上不上场，再选位置；旧模型仍按原来的方式一起比较（`SH_SUMMON_GREEDY=gate` / `joint` 可以强制指定）。
+
+placement-v0.3.0 就是 `SHGENRS5`，首领回合和普通回合共用一个文件。
 
 `SHGENRS4` 和 `SHGENRS5` 的 `.genrs` 都要用支持它们的引擎，旧的 `sh_env` 会拒绝加载；placement-v0.1.0 和 placement-v0.2.0 在新引擎里照常可用。
 
@@ -428,9 +430,9 @@ by Hypergryph or Yostar; non-commercial use only.**
 - Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.3.2 release assets in `models/`, then
   `SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.2 v0.3.2 10000`. placement-v0.2.0.genrs (`SHGENRS4`) needs this engine version; with older economy nets set `GENRS=$PWD/models/placement-v0.1.0.genrs`.
 - Economy nets with the layer-plan and swap inputs (`"lay"` / `"swap"` in the .json): at the end of a prep the net may swap bench operators in (`ECON_SWAP`) and picks one of up to five layouts that
-  bring different bonds their layers (`ECON_LAYOUT_CHOICE`), laid out by the placement model (`ECON_LAYOUT_PLACE`). They need two placement models (leader rounds, normal rounds; header `SHGENRS5`, which reads the
-  ways the enemies really take) and a layer table: `source scripts/plan_env.sh <leader> <normal> <table>` sets every switch. Nets up to econ-v0.3.2 need none of it. Front ends: `sh_env prepfin <net> <leader>
-  <normal> <table>` takes the seat's state as one JSON line and answers with the swaps and the final layout ([`engine/FRONTEND.md`](engine/FRONTEND.md): what a front end has to change and how to check it, in Chinese; [`engine/PREPFIN.md`](engine/PREPFIN.md): the fields). One placement model may serve both kinds of rounds: name it twice. With `wflsame` on, a second
+  bring different bonds their layers (`ECON_LAYOUT_CHOICE`), laid out by the placement model (`ECON_LAYOUT_PLACE`). They need a placement model with the header `SHGENRS5`, which reads the
+  ways the enemies really take (placement-v0.3.0, for leader and normal rounds alike), and a layer table: `source scripts/plan_env.sh <placement> <table>` sets every switch. Nets up to econ-v0.3.2 need none of it. Front ends: `sh_env prepfin <net> <placement>
+  <table>` takes the seat's state as one JSON line and answers with the swaps and the final layout ([`engine/FRONTEND.md`](engine/FRONTEND.md): what a front end has to change and how to check it, in Chinese; [`engine/PREPFIN.md`](engine/PREPFIN.md): the fields). With `wflsame` on, a second
   华法琳 of one form is now linked to another operator, so a few matches of older nets differ from before.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its
   rights holders and is not covered by either licence.

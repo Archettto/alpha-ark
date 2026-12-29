@@ -7,7 +7,7 @@
 ## 最少要做的事
 
 1. 把引擎更新到和模型一起发布的版本。自己维护引擎分支的，要合并这一版：旧引擎没有这些输入，也不能加载 `SHGENRS5` 的站位模型。
-2. 换上新文件：经济模型和它的 `.json`、站位模型、叠层表（单人和联合模拟各一张）。
+2. 换上新文件：经济模型和它的 `.json`、站位模型 `placement-v0.3.0.genrs`、叠层表（单人和联合模拟各一张）。
 3. 经济决策照旧逐步问模型，但输入有五处变化（见「经济决策」）。用引擎生成输入和推理的，设好开关就行；自己做推理的，要改模型结构。
 4. 模型选择「结束」以后，不再自己调用站位，改成把整个状态交给 `sh_env prepfin`，拿回换人和最终布置。
 5. 按「怎么确认接对了」走一遍。
@@ -19,7 +19,7 @@
 | 文件 | 用在哪里 | 注意 |
 |---|---|---|
 | 经济模型 + 同名 `.json` | 所有经济决策，以及整备收尾里的换人和选方案 | 两个文件放在一起，名字只差 `.json` |
-| 站位模型（`.genrs`） | 摆放干员和召唤物 | 文件头是 `SHGENRS5`。首领回合和普通回合可以各用一个；只发布了一个时，两处填同一个文件 |
+| `placement-v0.3.0.genrs` | 摆放干员和召唤物 | 首领回合和普通回合共用这一个文件。旧的 placement-v0.2.0 不能配新的经济模型 |
 | 叠层表（`.json`） | 预测每种布置能叠多少层 | **单人和联合模拟不是同一张**，拿错了不会报错，只会选错方案 |
 
 `env.sh` 里的其他数据和以前一样。联合模拟要在 `source env.sh` 之前设 `ECON_MODE=mode_multi_abyss`。
@@ -28,8 +28,8 @@
 
 新模型要的开关不用手抄：
 
-- 在 Rust 里：加载任何模型之前调用 `prepfin::setup(经济模型, 首领站位, 普通站位, 叠层表)`。它读 `.json`，把需要的开关和文件设好，环境里已经设过的不改；`prepfin::missing` 会列出还缺什么。
-- 在命令行里：`sh_env prepfin` 自己会设；跑对局用 `source scripts/plan_env.sh <首领站位> <普通站位> <叠层表>`。
+- 在 Rust 里：加载任何模型之前调用 `prepfin::setup(经济模型, 站位, 站位, 叠层表)`，中间两个是首领回合和普通回合的站位模型，填同一个。它读 `.json`，把需要的开关和文件设好，环境里已经设过的不改；`prepfin::missing` 会列出还缺什么。
+- 在命令行里：`sh_env prepfin` 自己会设；跑对局用 `source scripts/plan_env.sh <站位模型> <叠层表>`。
 
 开关只在第一次用到时读一次，所以必须在加载模型和生成候选之前设好。各个开关的含义见 [README](../README.md) 的表。
 
@@ -65,7 +65,7 @@ export SH_ITEM_ROW=1 SH_NO_AUTOSELL=1 SH_OFFER_LOCK=1 ECON_OFFER_WAIT=1 ECON_NO_
 use stronghold_rs::{diy::ViewGuard, econ::{attn, cands::{Act, EnumExtra}, encode::St, policy, team}, env::Shared, prepfin, prepjson};
 
 // 启动时做一次
-prepfin::setup(net, leader, normal, table);              // 必须在加载模型之前
+prepfin::setup(net, placement, placement, table);        // 必须在加载模型之前
 let sh = Shared::load_mode(Some(net), mode);             // "mode_single_20" 或 "mode_multi_abyss"
 let model = sh.attn.as_ref().unwrap();
 let missing = prepfin::missing(model.has_swap(), model.has_lay());   // 不为空就停下来
@@ -135,7 +135,7 @@ def load(path):
 
 ```bash
 source env.sh
-engine/target/release/sh_env prepfin <经济模型> <首领站位> <普通站位> <叠层表>
+engine/target/release/sh_env prepfin <经济模型> models/placement-v0.3.0.genrs <叠层表>
 ```
 
 进程保持打开，一行请求，一行回答。第一行输出里 `ready` 为 `true` 才能用；为 `false` 时 `missing` 写明缺什么。请求和回答的全部字段见 [PREPFIN.md](PREPFIN.md)。
@@ -240,7 +240,7 @@ engine/target/release/sh_env prepfin <经济模型> <首领站位> <普通站位
 ```bash
 export ECON_MODE=mode_multi_abyss        # 单人去掉这一行，下面换成单人的叠层表
 source env.sh
-source scripts/plan_env.sh <首领站位> <普通站位> <叠层表>
+source scripts/plan_env.sh models/placement-v0.3.0.genrs <叠层表>
 export SH_ITEM_ROW=1 SH_NO_AUTOSELL=1 SH_OFFER_LOCK=1 ECON_OFFER_WAIT=1 ECON_NO_ITEM_SELL=1
 mkdir -p runs/samples
 SH_PREP_DUMP=$PWD/runs/samples/prep.jsonl engine/target/release/sh_env runs/samples policy 4 1 <经济模型> 1 4
@@ -251,9 +251,9 @@ SH_PREP_DUMP=$PWD/runs/samples/prep.jsonl engine/target/release/sh_env runs/samp
 **2. 接口**。用你的程序把每个 `q` 发给 `prepfin`，回答的 `board`、`links` 应当和 `a` 完全相同，`check` 应当是空的。不带程序也能先试：
 
 ```python
-import json, subprocess, sys                        # python check.py <样例> <经济模型> <首领站位> <普通站位> <叠层表>
+import json, subprocess, sys                        # python check.py <样例> <经济模型> <站位模型> <叠层表>
 rows = [json.loads(l) for l in open(sys.argv[1])]
-out = subprocess.run(["engine/target/release/sh_env", "prepfin", *sys.argv[2:6]], input="\n".join(json.dumps(r["q"]) for r in rows) + "\n",
+out = subprocess.run(["engine/target/release/sh_env", "prepfin", *sys.argv[2:5]], input="\n".join(json.dumps(r["q"]) for r in rows) + "\n",
                      capture_output=True, text=True).stdout.splitlines()
 print(out[0])
 ans = [json.loads(l) for l in out[1:]]
