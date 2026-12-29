@@ -28,6 +28,7 @@
 //!                    23–29 the kind one-hot (column 22 + kind 1–7 above), 30 on a blower's airflow, 31 the airflow's ATK change
 //!                    for the operator's facing (blower_s_character[equal|vertical|opposite].atk: +0.3 / 0 / −0.3 in V3_1);
 //!                    fproj columns 55–63.
+//! Bond 3, the layers ÷ 100, stops at 300 layers, or with ECON_LAYER_FULL=1 at the game's 999 (layer_in below).
 //! SH_MAP_FEAT=1's int columns (global 6 the stage, 7–11 the tile counts) are the 'stage' and 'tilecnt' embedding sections of
 //! attn/model.py, read through the exported net's `off` table: a net exported without them ignores the columns. Every cell comes
 //! from the stage data (rows + tiles legend + blower devices; sh_env map-tiles dumps them). Unset: byte-identical tokens.
@@ -83,6 +84,12 @@ pub fn map_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::Onc
 /// pool=True, zero at the start), so a net without pool_emb — or with it at zero — plays exactly as before. Unset: Toks.p is empty
 /// and every output is byte-identical.
 pub fn pool_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_POOL_FEAT").ok().as_deref() == Some("1")) }
+
+/// ECON_LAYER_FULL == "1": the layers of a bond as the net's input (the bond token's column 3, and the teammates' in crate::econ::team) go up to
+/// the game's cap (BOND_LAYER_CAP, 999) instead of 300. A net has to be played with the cap it was trained with. Unset: byte-identical tokens.
+pub fn layer_full() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_LAYER_FULL").ok().as_deref() == Some("1")) }
+/// a bond's layers as an input: ÷ 100, at most 3, or 9.99 with `full`
+pub fn layer_in(layers: f64, full: bool) -> f64 { crate::jsmath::min(if full { crate::player::BOND_LAYER_CAP / 100.0 } else { 3.0 }, z(layers) / 100.0) }
 
 /// the stage column's value: STAGES index + 1, 0 for none / another stage (an unlisted act3autochess_m* stage is reported once)
 pub fn stage_code(stage: Option<&str>) -> i16 {
@@ -195,7 +202,10 @@ pub struct Toks { pub i: Vec<i16>, pub f: Vec<f32>, pub ptr: Vec<[i16; 2]>,
     /// 联合模拟: the acting seat's teammates as of the last snapshot (crate::econ::team); None in solo games
     pub tm: Option<std::sync::Arc<super::team::Team>>,
     /// SH_POOL_FEAT=1: per token the pool-copies input (pool_feat); empty without the switch
-    pub p: Vec<f32> }
+    pub p: Vec<f32>,
+    /// ECON_LAYOUT_CHOICE (crate::laychoice): crate::laychoice::LAYF floats per T_LAYOUT candidate, in candidate order; empty at
+    /// every other decision (sh_env's ly.f16). ECON_SWAP (crate::swapchoice): the same for its T_SWAP candidates
+    pub ly: Vec<f32> }
 impl Toks {
     pub fn n(&self) -> usize { self.i.len() / TI }
     fn push(&mut self) -> (usize, usize) { let t = self.n(); self.i.extend_from_slice(&[0; TI]); self.f.extend_from_slice(&[0.0; TF]); (t * TI, t * TF) }
@@ -363,7 +373,7 @@ impl<'d> Game<'d> {
             let (count, active, tier, layers) = s.map(|s| (s.count, s.active, s.tier as f64, s.layers)).unwrap_or((0.0, false, 0.0, 0.0));
             let th: Vec<f64> = bid.map(|b| d.bond(b).thresholds.clone()).unwrap_or_default();
             let next = th.iter().copied().find(|&x| count < x);
-            let fv = [count / 6.0, if active { 1.0 } else { 0.0 }, tier / 2.0, crate::jsmath::min(3.0, z(layers) / 100.0),
+            let fv = [count / 6.0, if active { 1.0 } else { 0.0 }, tier / 2.0, layer_in(layers, layer_full()),
                 if bid.map(|b| off.contains(&b)).unwrap_or(false) { 1.0 } else { 0.0 }, if tot[i] != 0.0 { live[i] / tot[i] } else { 0.0 },
                 th.first().copied().unwrap_or(0.0) / 6.0, next.map(|x| (x - count) / 6.0).unwrap_or(0.0), if next.is_none() && !th.is_empty() { 1.0 } else { 0.0 },
                 if s.is_none() { 1.0 } else { 0.0 }, 1.0];
@@ -394,6 +404,7 @@ impl<'d> Game<'d> {
                 Act::Field(u) | Act::Bench(u) => [ut(u), -1],
                 Act::Link(s, t) => [ut(s), ut(t)],
                 Act::Equip(i, t) => [ut(t), it(i)],
+                Act::Swap(h, b) => [ut(h), ut(b)],
                 _ => [-1, -1],
             });
         }
@@ -418,5 +429,17 @@ impl<'d> Game<'d> {
             tk.p = p;
         }
         tk
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_layer_input_stops_at_300_or_at_the_games_cap() {
+        for (l, old, full) in [(0.0, 0.0, 0.0), (299.0, 2.99, 2.99), (300.0, 3.0, 3.0), (301.0, 3.0, 3.01), (450.0, 3.0, 4.5), (999.0, 3.0, 9.99), (5000.0, 3.0, 9.99), (f64::NAN, 0.0, 0.0)] {
+            assert!((layer_in(l, false) - old).abs() < 1e-9 && (layer_in(l, true) - full).abs() < 1e-9, "{} layers: {} {}", l, layer_in(l, false), layer_in(l, true));
+        }
     }
 }

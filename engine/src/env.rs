@@ -592,6 +592,10 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     // ECON_STAKE=1 (crate::stake, with ECON_REAL=1): no battle in rounds 1–14 (the theoretical-optimum layout and its predicted
     // layers, estimated bounty coins), round 15 a fight against a training dummy
     let stake = real && crate::stake::on() && cfg.teach.is_none() && replay.is_none();
+    // ECON_LAYOUT_CHOICE: one record per prep it looked at (real.lc), the real prep end's layers of the round decided on
+    let mut lc_rec: Vec<Value> = vec![];
+    let mut sw_rec: Vec<Value> = vec![];   // ECON_SWAP's decisions (real.sw)
+    let mut lc_fin: Option<[f64; crate::laychoice::NB]> = None;
     let mut stake_tally = crate::stake::Tally::default();
     let mut stake_out: Option<crate::stake::StakeOut> = None;
     let mut stake_gain: crate::stake::Gains = None;
@@ -719,27 +723,25 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             } else { fails += 1; if fails > 12 { break; } }
             if cfg.trace { tr.push(json!({"ev": "act", "r": r, "ok": ok, "kind": act.kind()}).to_string()); }
         }
+        // SH_PREP_DUMP (crate::prepjson): the prep end's request as a front end would send it
+        let dump = if real && crate::prepjson::dump_on() { Some(crate::prepjson::request(&g, &st, last_score.as_ref().map(|s| (s.total, s.dmg, s.surv, s.pen)))) } else { None };
+        // ECON_SWAP (crate::swapchoice): the net may put operators of the 整备区 in the place of fielded ones, before anything lays the board out
+        // (ECON_STAKE too: its skipped normal rounds)
+        if real && cfg.teach.is_none() && capture.is_none() && replay.is_none() && net_has_swap(sh) {
+            let score = |g: &Game| g.score_lineup(&sh.tabs, &sh.score, enemies_now(g));
+            let (recs, changed) = crate::prepfin::swaps(&mut g, &score, |gg, sc, cands, f| {
+                let ctx = gg.cctx(&sh.tabs);
+                decide_ex(gg, sh, cfg, &ctx, "econ", cands, &mut ec, &st, Some(sc), bans_on, diy_obs, None, obs_dim, &mut fwd, &mut rs, &mut steps, phi, &mut tr, &mut dec_n, replay, f)
+            });
+            sw_rec.extend(recs);
+            if changed { last_score = Some(score(&g)); }
+        }
         // layoutOnly
         let chosen: Vec<Piece> = g.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.clone()).collect();
         if !chosen.is_empty() {
             let plan = match replay { Some(rp) if rp.use_layouts => rp.layouts.get(layout_n).cloned().unwrap_or_default(), _ => g.plan_layout(&chosen) };
             layout_n += 1;
-            let tokens: Vec<u32> = g.board.v.iter().filter(|x| x.1.kind == Kind::Token).map(|x| x.1.uid).collect();
-            for t in tokens { if let Some(i) = g.hand.iter().position(|x| x.is_none()) { let _ = g.move_to_hand(t, i); } }
-            for _pass in 0..3 {
-                let mut moved = false;
-                for p in &chosen {
-                    let (k, dir) = match plan.iter().find(|x| x.0 == p.uid) { Some(x) => (x.1, x.2), None => continue };
-                    let loc = match g.find(p.uid) { Some(l) => l, None => continue };
-                    let cur_dir = g.piece(p.uid).unwrap().dir.unwrap_or(Dir::Right);
-                    if loc == Loc::Board(k) && cur_dir == dir { continue; }
-                    if g.move_to_board(p.uid, k.0, k.1, dir).is_ok() && loc != Loc::Board(k) { moved = true; }
-                }
-                if !moved { break; }
-            }
-            for p in &chosen { if let Some(l) = g.find(p.uid) { if !matches!(l, Loc::Board(_)) && g.deploy_count() < g.deploy_cap() { g.apply_cand(&Act::Field(p.uid)); } } }
-            g.auto_links(&sh.gains);
-            g.place_links(&sh.gains);
+            crate::prepfin::lay_out(&mut g, &sh.gains, &chosen, &plan);
             if cfg.trace { tr.push(json!({"ev": "layout", "r": r, "plan": plan.iter().map(|x| json!([x.0, key_str(x.1)])).collect::<Vec<_>>(), "dirs": plan.iter().map(|x| json!([x.0, x.2.as_str()])).collect::<Vec<_>>(), "st": g.state_json(&sh.tabs)}).to_string()); }
         }
         // prepEnd
@@ -790,6 +792,17 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         if let (true, Some(gc)) = (real, cfg.gen.as_ref()) { if crate::teach::gen_label_on() { crate::teach::gen_label(&mut g, gc); } }
         // SH_SUMMON_PLACE: the placeable summons onto the board after the layout (bot::place_summons)
         if crate::bot::summon_place_on() { g.place_summons(); }
+        // ECON_LAYOUT_CHOICE (crate::laychoice): the net (one with the layout input) picks among layouts whose layers per bond differ; candidate 0 is the
+        // board as it stands. Its record goes to real.lc (ECON_STAKE: at the skipped normal rounds, candidate 0 the theoretical optimum; the chosen
+        // layout's predicted layers are added)
+        if real && (stake_skip || !stake) && cfg.teach.is_none() && capture.is_none() && replay.is_none() && net_has_lay(sh) {
+            let rec = crate::prepfin::plans(&mut g, !stake, |gg, cands, f| {
+                let ctx = gg.cctx(&sh.tabs);
+                decide_ex(gg, sh, cfg, &ctx, "econ", cands, &mut ec, &st, last_score.as_ref(), bans_on, diy_obs, None, obs_dim, &mut fwd, &mut rs, &mut steps, phi, &mut tr, &mut dec_n, replay, f)
+            });
+            if let Some((x, perm)) = rec { lc_rec.push(x); if let (true, Some(p)) = (stake_skip, perm) { stake_gain = Some(p); } }
+        }
+        if let Some(q) = dump { crate::prepjson::dump(q, &g, &sw_rec, lc_rec.last()); }
         if let (Some(cb), Some(t)) = (capture.as_mut(), teacher.as_ref()) {
             // the teacher's trnd draws in label_boss / label_normal order, without its hill-climb
             if g.wave.is_none() {
@@ -823,6 +836,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             if let Some(rec) = rec { pdata.push(rec); }
             }
         }
+        crate::swapchoice::check_end(&mut sw_rec, &g);
         let sc = g.score_lineup(&sh.tabs, &sh.score, enemies_now(&g));
         scores.push((r, sc.total, sc.dmg, sc.surv, sc.pen));
         phi = cfg.phi * sc.total;
@@ -859,8 +873,11 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         g.resolve_stash();
         // layercap's live collection: the bond layers before / after the prep end (traits that trigger there)
         let lc_pre = if crate::layercap::live_on() { Some(crate::layercap::layers_of(&g)) } else { None };
+        // ECON_LAYOUT_CHOICE: the layers the real prep end adds, per bond, for this round's record (only read)
+        let lch_pre = if lc_rec.last().map(|x| x["r"] == json!(r) && x.get("a").is_some()).unwrap_or(false) { Some(crate::laychoice::layers_now(&g)) } else { None };
         let mut ev = Ev { round: Some(r), ..Default::default() };
         g.dispatch(Hook::PrepEnd, &mut ev);
+        if let Some(pre) = lch_pre { lc_fin = Some(crate::laychoice::added(&pre, &g)); }
         let offers_pre = if detail_on() && real { Some(offers_detail(&g)) } else { None };
         g.ps_end_prep();
         if detail_on() && real {
@@ -890,6 +907,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         if stake_skip {
             // ---- ECON_STAKE: the skipped battle (normal round or Final Assault)
             if r == d.boss_round() { fa_lp = Some(g.lp); team_lp = crate::jsmath::max(0.0, g.lp); }
+            if crate::laychoice::check_on() { if let Some(x) = lc_rec.last_mut().filter(|x| x["r"] == json!(r)) { crate::laychoice::add_stake(x, stake_gain.as_ref(), lc_fin.take().as_ref(), &crate::laychoice::board_sig(&g)); } }
             crate::stake::skip_battle(&mut g, &sh.gains, stake_gain.take(), &mut stake_tally);
             if r == d.boss_round() { g.hidden_layer_sum = g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum(); share_fa = Some((1.0, team_lp)); }
             continue;
@@ -913,7 +931,9 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             g.phase = if hidden { Phase::HiddenCore } else { Phase::FinalAssault };
             let tp = crate::tprof::start();
             crate::layercap::live_arm();
+            let lc_sig = if crate::laychoice::check_on() { Some(crate::laychoice::board_sig(&g)) } else { None };
             let out = crate::teach::run_final(&mut g, sim, hidden, &mut team_lp);
+            if let Some(x) = lc_rec.last_mut().filter(|x| x["r"] == json!(r)) { let rr = crate::coop::res_row(d, &out.pp); crate::laychoice::add_boss(x, lc_fin.take().as_ref(), [rr[2], rr[4]], lc_sig.as_deref()); }
             crate::tprof::stop(tp, crate::tprof::FINAL); crate::tprof::battle(crate::tprof::FINAL, out.ticks);
             if cfg.teach_battles { if let Some(t) = teacher.as_mut() { t.battles.push(crate::teach::TeachBattle { r, kind: if hidden { "liveHidden" } else { "liveBoss" }, seed: out.spec["seed"].as_u64().unwrap() as u32, spec: out.spec.clone(), ticks: out.ticks, reason: out.reason.clone(), per_player: out.pp.clone() }); } }
             if real {
@@ -952,7 +972,9 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             let sim = sim.as_ref().unwrap();
             let tp = crate::tprof::start();
             crate::layercap::live_arm();
+            let lc_sig = if crate::laychoice::check_on() { Some(crate::laychoice::board_sig(&g)) } else { None };
             let pp = crate::teach::run_normal_live(&mut g, sim);
+            if let Some(x) = lc_rec.last_mut().filter(|x| x["r"] == json!(r)) { crate::laychoice::add_real(x, &pp, lc_fin.take().as_ref(), lc_sig.as_deref()); }
             crate::tprof::stop(tp, crate::tprof::FINAL);
             g.phase = Phase::Settle;
             // layercap's live collection: the layers before / after the settle (the battle gains committed under
@@ -1025,6 +1047,8 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             o.insert("bans".into(), json!(g.disabled_bonds.iter().map(|b| g.d.bond(*b).id.clone()).collect::<Vec<_>>()));
         }
         if let Some(c) = core_rec.as_ref() { o.insert("core".into(), c.clone()); }
+        if !lc_rec.is_empty() { o.insert("lc".into(), Value::Array(lc_rec.clone())); }
+        if !sw_rec.is_empty() { o.insert("sw".into(), Value::Array(sw_rec.clone())); }
         if let Some(so) = stake_out.as_ref() { o.insert("stake".into(), crate::stake::json_of(so, &stake_tally)); }
         if !probes.is_empty() { o.insert("probe".into(), Value::Array(probes)); o.insert("probeMs".into(), json!(probe_ms.round() as i64)); }
         if cfg.real_tb {
@@ -1100,6 +1124,20 @@ pub(crate) fn enemies_now(g: &Game) -> f64 { match (&g.wave, &g.boss_wave) { (So
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decide(g: &mut Game, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::cands::Ctx, phase: &str, cands: &[Cand], ec: &mut EncCache, st: &St, last: Option<&ScoreOut>, bans_on: bool, diy_obs: bool, bring: Option<&crate::diy::BringSt>, obs_dim: usize,
           fwd: &mut Fwd, rs: &mut DoubleLcg, steps: &mut Vec<Step>, phi: f64, tr: &mut Vec<String>, dec_n: &mut usize, replay: Option<&Replay>) -> usize {
+    decide_ex(g, sh, cfg, ctx, phase, cands, ec, st, last, bans_on, diy_obs, bring, obs_dim, fwd, rs, steps, phi, tr, dec_n, replay, vec![])
+}
+
+/// the net that decides for the acting seat on this thread (ECON_COOP_NETS' override, else Shared's) has ECON_LAYOUT_CHOICE's input: only such a net makes
+/// the layout decision
+pub(crate) fn net_has_lay(sh: &Shared) -> bool { net_override().as_deref().or(sh.attn.as_ref()).map(|n| n.has_lay()).unwrap_or(false) }
+/// the same for ECON_SWAP's input
+pub(crate) fn net_has_swap(sh: &Shared) -> bool { net_override().as_deref().or(sh.attn.as_ref()).map(|n| n.has_swap()).unwrap_or(false) }
+
+/// decide with the features of ECON_LAYOUT_CHOICE's / ECON_SWAP's candidates (`lay`: laychoice::LAYF floats each, empty at every other decision) in the
+/// step's tokens; such a step's forward stays on the CPU (the GPU batcher's server has no such input)
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decide_ex(g: &mut Game, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::cands::Ctx, phase: &str, cands: &[Cand], ec: &mut EncCache, st: &St, last: Option<&ScoreOut>, bans_on: bool, diy_obs: bool, bring: Option<&crate::diy::BringSt>, obs_dim: usize,
+          fwd: &mut Fwd, rs: &mut DoubleLcg, steps: &mut Vec<Step>, phi: f64, tr: &mut Vec<String>, dec_n: &mut usize, replay: Option<&Replay>, lay: Vec<f32>) -> usize {
     let base = g.obs_base_size(); let ext = Game::extra_size(&sh.tabs);
     let mut obs = vec![0f32; obs_dim];
     g.encode_gf(ec, st, &mut obs[..base]);
@@ -1110,12 +1148,12 @@ pub(crate) fn decide(g: &mut Game, sh: &Shared, cfg: &Cfg, ctx: &crate::econ::ca
     // tokens: for the attention net's forward and SH_TOK's output
     let ov = net_override();
     let attn = ov.as_deref().or(sh.attn.as_ref());
-    let tok = if attn.is_some() || crate::econ::tokens::on() { Some(g.tokens(&sh.tabs, ctx, st, phase, last.map(|s| (s.total, s.dmg, s.surv, s.pen)), cands)) } else { None };
+    let tok = if attn.is_some() || crate::econ::tokens::on() { Some(crate::econ::tokens::Toks { ly: lay, ..g.tokens(&sh.tabs, ctx, st, phase, last.map(|s| (s.total, s.dmg, s.surv, s.pen)), cands) }) } else { None };
     let (a, logp, value, logits) = if cands.len() == 1 { (0usize, 0.0f64, 0.0f32, None) } else {
         let tp = crate::tprof::start();
         let (logits, value) = match attn {
             // the GPU batcher serves the main net, and only without the teammate input (its server has no team pathway)
-            Some(an) => match crate::econ::remote::get().filter(|_| ov.is_none() && !(an.has_team() && tok.as_ref().map(|t| t.tm.is_some()).unwrap_or(false))) {
+            Some(an) => match crate::econ::remote::get().filter(|_| ov.is_none() && tok.as_ref().map(|t| t.ly.is_empty() && !(an.has_team() && t.tm.is_some())).unwrap_or(true)) {
                 Some(r) => r.forward(tok.as_ref().unwrap(), cands),
                 None => crate::econ::attn::forward_toks(an, &mut fwd.attn, tok.as_ref().unwrap(), cands),
             },

@@ -11,6 +11,12 @@ pub const T_FIELD: u8 = 6; pub const T_BENCH: u8 = 7; pub const T_EQUIP: u8 = 8;
 /// ECON_CMD_CAND=1: use the strategy's command (cands.mjs T.CMD = TYPES.length + 1, after 选择自编's T_DIY = 12); a net needs
 /// 14 type rows (rl/widen_cmd.py)
 pub const T_CMD: u8 = 13;
+/// ECON_LAYOUT_CHOICE (crate::laychoice): one of the layouts after the placement model's (candidate 0: its own); the
+/// layout's features go in Toks.ly, not in the dyn columns. The attention nets carry 16 type rows (model.py NCT)
+pub const T_LAYOUT: u8 = 14;
+/// ECON_SWAP (crate::swapchoice): the lineup as it is (candidate 0, Act::Stay) or one 整备区 operator in the place of a fielded one, its features in
+/// Toks.ly likewise. The last of the 16 type rows
+pub const T_SWAP: u8 = 15;
 pub const BONDS: [&str; 26] = ["yanShip", "sargonShip", "victoriaShip", "kjeragShip", "egirShip", "siracusaShip", "kazimierzShip", "ursusShip", "iberiaShip", "lethaniaShip", "preciShip", "swiftShip", "skillfulShip", "steadShip", "deputShip", "visiShip", "miraShip", "investShip", "raidShip", "indomShip", "maniShip", "emptyShip", "soloShip", "suntShip", "docShip", "arcaneShip"];
 pub const PIECE_DYN: usize = 8;
 /// the dyn width the vocab files, the 选择自编 table and every unwidened net have (cands.mjs DYN_BASE)
@@ -75,7 +81,10 @@ pub enum Act { End, SkipOffer, Refresh, Level, Freeze, Buy(usize), Sell(u32), Of
     CommandAt(String, crate::command::Target),
     /// Draft id prevents a stale policy action from consuming a later choice.
     CommandDraft(String, usize),
-}
+    /// ECON_LAYOUT_CHOICE: layout k of crate::laychoice's list (0: the placement model's); laychoice applies it, apply_cand does not
+    Layout(usize),
+    /// ECON_SWAP: the 整备区 operator .0 in the place of the fielded operator .1, or the lineup as it is; swapchoice applies them, apply_cand does not
+    Swap(u32, u32), Stay }
 impl Act {
     pub(crate) fn command(effect: &str, target: crate::command::Target) -> Self {
         if effect == crate::command::FUND && target == crate::command::Target::None {
@@ -85,13 +94,14 @@ impl Act {
         }
     }
     pub fn kind(&self) -> &'static str {
-        match self { Act::End => "end", Act::SkipOffer => "skipOffer", Act::Refresh => "refresh", Act::Level => "level", Act::Freeze => "freeze", Act::Buy(_) => "buy", Act::Sell(_) => "sell", Act::Offer(_) => "offer", Act::Equip(..) => "equip", Act::Link(..) => "link", Act::Bench(_) => "bench", Act::Field(_) => "field", Act::Card(_) => "card", Act::Destroy(_) => "destroy", Act::Diy(..) => "diy", Act::DiyStop => "diyStop", Act::Command | Act::CommandAt(..) => "command", Act::CommandDraft(..) => "commandDraft" }
+        match self { Act::End => "end", Act::SkipOffer => "skipOffer", Act::Refresh => "refresh", Act::Level => "level", Act::Freeze => "freeze", Act::Buy(_) => "buy", Act::Sell(_) => "sell", Act::Offer(_) => "offer", Act::Equip(..) => "equip", Act::Link(..) => "link", Act::Bench(_) => "bench", Act::Field(_) => "field", Act::Card(_) => "card", Act::Destroy(_) => "destroy", Act::Diy(..) => "diy", Act::DiyStop => "diyStop", Act::Command | Act::CommandAt(..) => "command", Act::CommandDraft(..) => "commandDraft", Act::Layout(_) => "layout", Act::Swap(..) => "swap", Act::Stay => "stay" }
     }
     pub fn json(&self) -> String {
         match self {
             Act::CommandAt(e,t) => json!({"kind":"command","effectId":e,"target":t.json()}).to_string(),
             Act::CommandDraft(id, i) => json!({"kind": self.kind(), "id": id, "idx": i}).to_string(),
-            Act::Buy(i) | Act::Offer(i) | Act::Card(i) => json!({"kind": self.kind(), "idx": i}).to_string(),
+            Act::Buy(i) | Act::Offer(i) | Act::Card(i) | Act::Layout(i) => json!({"kind": self.kind(), "idx": i}).to_string(),
+            Act::Swap(h, b) => json!({"kind": "swap", "in": h, "out": b}).to_string(),
             Act::Sell(u) | Act::Bench(u) | Act::Field(u) | Act::Destroy(u) => json!({"kind": self.kind(), "uid": u}).to_string(),
             Act::Equip(i, t) => json!({"kind": "equip", "item": i, "target": t}).to_string(),
             Act::Link(s, t) => json!({"kind": "link", "source": s, "target": t}).to_string(),
@@ -550,7 +560,7 @@ impl<'d> Game<'d> {
                 for r in 9..=12 { for col in 2..=10 { if self.board.has((r, col)) { continue; } if self.move_to_board(*u, r, col, Dir::Right).is_ok() { return true; } } }
                 false
             }
-            Act::Card(_) | Act::Diy(..) | Act::DiyStop => false,
+            Act::Card(_) | Act::Diy(..) | Act::DiyStop | Act::Layout(_) | Act::Swap(..) | Act::Stay => false,
         }
     }
     /// autoLinks(m, ps)
@@ -564,6 +574,11 @@ impl<'d> Game<'d> {
             if let Some(c) = cur { if uids.contains(&c) && c != src.uid { continue; } }
             let mut pool: Vec<Piece> = fielded.iter().filter(|p| p.uid != src.uid).cloned().collect();
             if let Link::Cap { bonds: Some(bs), .. } = &lk { pool.retain(|p| d.ch(p.id).bond_names.iter().any(|b| bs.contains(b))); }
+            // a second 华法琳 of one form gives nothing to the operator the first one faces (realfix WFLSAME): another target, if there is one
+            if matches!(lk, Link::Grant { .. }) && crate::realfix::on(crate::realfix::WFLSAME) {
+                let taken: Vec<u32> = fielded.iter().filter(|p| p.uid != src.uid && p.id == src.id).filter_map(|p| self.econ_links.iter().find(|x| x.0 == p.uid).map(|x| x.1)).collect();
+                if pool.iter().any(|p| !taken.contains(&p.uid)) { pool.retain(|p| !taken.contains(&p.uid)); }
+            }
             if pool.is_empty() { continue; }
             let active_bonds = |g: &Game, p: &Piece| d.ch(p.id).bonds.iter().filter(|&&b| g.bond_active(b)).count() as f64;
             let late = |p: &Piece| { let mut t = 0.0; for (_, v) in gn.base_rates(d, p.id) { let x = v.get(2).copied().unwrap_or(f64::NAN); t += if x != 0.0 && !x.is_nan() { x } else { 0.0 }; } t };
@@ -785,5 +800,28 @@ mod invalid_cands_tests {
             assert!(eq.iter().any(|&(_, t)| t == nu), "{}: no equip candidate onto the normal operator", d.it(proj).id);
             assert!(g.equip(iu, eu).is_err(), "{}: the engine equips it onto an elite", d.it(proj).id);
         }
+    }
+
+    /// two 华法琳 of one form (realfix WFLSAME): the second one's link goes to another operator, and on one target both count once
+    #[test]
+    fn twins_link_to_two_targets() {
+        let Some((d, _, gains)) = load() else { return };
+        if !crate::realfix::on(crate::realfix::WFLSAME) { return; }
+        let w = (0..d.chess.len() as CId).find(|&c| d.ch(c).id == "chess_char_4_26_a").expect("华法琳");
+        let mut g = prep(d);
+        let casters: Vec<CId> = normals(d, &g).into_iter().filter(|&c| gains.skill_acts(d, c) > 0.0 && d.ch(c).base != d.ch(w).base).take(3).collect();
+        for c in [w, w].into_iter().chain(casters) { assert!(g.acquire_chess(c, "test", false, true).is_some()); }
+        let us: Vec<u32> = g.hand.iter().flatten().map(|p| p.uid).collect();
+        for u in us { assert!(g.apply_cand(&Act::Field(u))); }
+        g.auto_links(gains);
+        let ws: Vec<u32> = g.board.v.iter().filter(|x| x.1.id == w).map(|x| x.1.uid).collect();
+        let t: Vec<u32> = ws.iter().map(|u| g.econ_links.iter().find(|x| x.0 == *u).unwrap().1).collect();
+        assert_eq!(ws.len(), 2); assert_ne!(t[0], t[1], "both 华法琳 linked to one operator");
+        let op = |uid: u32, id: CId, b: &str| super::super::gains::OpSnap { uid, id, key: (9, uid as i32), elite: false, bonds: vec![b.to_string()] };
+        let c = d.chess.iter().position(|x| x.id == d.ch(g.board.v.iter().find(|x| x.1.uid == t[0]).unwrap().1.id).id).unwrap() as CId;
+        let ops = [op(1, w, "w"), op(2, w, "w"), op(3, c, "y")];
+        let sum = |l: &[(u32, Vec<u32>)]| -> f64 { super::super::gains::battle_gains(gains, d, 8, &ops, &["y".to_string()], l, false, 0.0).iter().map(|x| x.1).sum() };
+        let (none, a, both) = (sum(&[]), sum(&[(1, vec![3])]), sum(&[(1, vec![3]), (2, vec![3])]));
+        assert!(a > none && both == a, "{} {} {}", none, a, both);
     }
 }

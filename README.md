@@ -68,11 +68,11 @@ English summary: [below](#english).
 - **敌人增益**：敌人召唤或分裂出的单位按自己的排除名单计算增益，不再沿用母体的血量和攻击倍数（`childexcl`）；每个增益相乘后血量和攻击取整（`buffround`）。
 - **悬赏「墓碑」**出场时，己方攻击力、防御力、再部署时间和部署费用自然回复速度保持原值。这四项惩罚属于[险路勿近](https://prts.wiki/w/险路勿近)的关卡效果（`tombstone`）。
 - **首领血池**：开场血池比复刻版多单份的 1%，向下取整（`poolextra`，35 场实机首领战全部一致）。
-- **首领战的时间和结算**：单人首领战倒计时按每秒 1.5 倍战斗时间走，复刻版是 2 倍（`bossclock`，由实机记录推算）；首领战每秒 20 步（`bossstep`）；每次命中转成单精度再向上取整后扣血池（`hitround`），同一步的命中一起结算（`bossack`）。
+- **首领战的时间和结算**：首领战倒计时按每秒 1.5 倍战斗时间走，复刻版是 2 倍（`bossclock`，由实机记录推算）；首领战每秒 20 步（`bossstep`）；每次命中转成单精度再向上取整后扣血池（`hitround`），同一步的命中一起结算（`bossack`）。
 - **补上的敌人技能**：残党 / 巫王乐团的圆号手和鼓手（`orchestra`），卢西恩、聆风猎手、破城者、暴走食人花等悬赏敌人（`encounters`）；遮天面包机没被阻挡时每 2.5 秒投一颗炸弹，复刻版里它整场没有伤害（`nsbomb`）。
 - **源石虫**：灼热源石虫和炽焰源石虫的攻击动画时长和出手时刻改用游戏数据（`mhslimclip`）；弹速是 5，贴身时也走弹道（`mhslim`）。
 - **干员和盟约**：镜匠 2 技能把受到的伤害转成狂躁损伤，记在受击的单位上，不是攻击者（`mirrortarget`）；奥术只降低法术抗性，降到 0 以下不再额外放大法术伤害（`arcaneres`），灼燃等损伤的积累不再触发奥术的追加伤害（`arcanehp`）；鸿雪按仇恨顺序选目标，不优先打自己阻挡的敌人（`snowtarget`）。
-- **华法琳的特质**：两个同形态的华法琳朝向同一个干员，只给一份「每场上限 7 层（精锐 14 层）」；一个普通加一个精锐给两份。阿米娅等其他授予的特质仍按人叠加（`wflsame`，依据实机；复刻版按人各给一份）。叠层预测（`lpfeat`）也按这条算。
+- **华法琳的特质**：两个同形态的华法琳朝向同一个干员，只给一份「每场上限 7 层（精锐 14 层）」；一个普通加一个精锐给两份。阿米娅等其他授予的特质仍按人叠加（`wflsame`，依据实机；复刻版按人各给一份）。叠层预测（`lpfeat`）也按这条算；经济环境里给华法琳选对象时，第二个同形态的华法琳会改选另一个干员，旧模型的少数对局因此和以前不同。
 - **移动速度**：实机每回合下发的增益里没有急行军（敌人移速 +30%），`solomove` 去掉单人战斗第 3 回合起的 ×1.3，普通波次、首领和首领战中途召唤的单位都一样；回合增益里有急行军时保留。**训练和正式测试不用这一项**（`all,-solomove`），敌人保留 ×1.3，比实机难。这是标准构建里唯一还能切换的规则：`SH_SOLO_MOVE=0` 或 `SH_REAL_FIXES=all,-solomove` 保留 ×1.3，不设时去掉。
 - **敌人属性**：数据里写明为 0 的数值不再被换成默认值（`zerostats`）；斩胄之剑、破胄之锤去掉没有定义的常驻免疫（`statusimmune`）；移动速度下限（`speedfloor`）；潜伏者的嘲讽等级不再重复扣减（`stalkertaunt`）。
 - **数值精度**：时间步长、敌人技能冷却、伤害减免、攻击间隔和移动改用定点数（`fixedstep`、`skillclock`、`fpdamage`、`fpinterval`、`fpmove`）。
@@ -213,6 +213,23 @@ English summary: [below](#english).
 | `SH_MAP_FEAT` | **地图输入**：当前地图；下一场战斗场地的可部署格上各种特殊地块（泥沼、活性源石、草丛、加速地板、鼓风机气流等）的数量；每个上场干员脚下的地块，以及气流对它当前朝向的攻击力影响。**v0.3.0 起的模型必须打开**（`SH_MAP_FEAT=1`），v0.2.0 及更早的模型必须关掉。`formal_test.sh` 默认不开。 |
 | `ECON_OFFER_FEAT`、`ECON_MERGE_FEAT` | 等待领取的奖励里有什么；拟态物质能让哪个干员合成。`formal_test.sh` 默认打开；v0.2.0 训练时还没有这些输入，用它时要关掉（`=0`），或者先用 `training/econ/full/attn/zero_inputs.py` 把这几列的权重清零。 |
 
+**带叠层方案和换人输入的经济模型**（模型的 `.json` 里有 `"lay"`、`"swap"`）还要打开下面几项，并配两个站位模型和一张叠层表。`source scripts/plan_env.sh <首领站位> <普通站位> <叠层表>` 会全部设好。econ-v0.3.2 及更早的模型不需要，也不要打开；除 `wflsame` 的配套改动外（见下），不设这些开关时，对局和以前逐位相同。
+
+| 开关 | 内容 |
+|---|---|
+| `SH_POOL_FEAT=1` | 输入每个干员在共享牌库里还剩多少份。 |
+| `ECON_LAYER_FULL=1` | 盟约层数的输入上限从 300 提高到 999。 |
+| `ECON_SWAP=8:8:3` | 整备结束时，模型可以用整备区的干员替换场上的干员，并看到换完以后各盟约的人数和预计层数。一次整备最多换 3 次。 |
+| `ECON_LAYOUT_CHOICE=5:0` | 模型在最多 5 种布置里挑一种，它们让不同的盟约多叠层。`:0` 表示只看预测，不试打战斗。 |
+| `ECON_LAYOUT_PLACE=1` | 挑中的方案由站位模型按方案要求的相邻关系重新摆放。 |
+| `ECON_LAYOUT_BOSS=1` | 首领回合的整备也挑方案。 |
+| `ECON_LAYER_SOLVE=1` | 叠层最多的布置用精确求解（`engine/src/exact.rs`），不用爬山。 |
+| `ECON_PREP_SIM=1` | 整备阶段靠站位加的层数（铃兰、塞雷娅等）直接运行特质得出，不用公式估计。 |
+| `ECON_FACE_GEAR=1` | 铃兰、塞雷娅没有能叠层的对象时，朝向能给装备、免费刷新或资金的干员。 |
+| `ECON_STAKE_TAB`、`ECON_GEN_RS_NORMAL` | 叠层表；普通回合的站位模型（`ECON_GEN_RS` 只用于首领回合）。 |
+
+接入实机或别的前端时，用 `sh_env prepfin` 一次完成换人、选方案和站位，见 [`engine/PREPFIN.md`](engine/PREPFIN.md)。
+
 **只在训练时用**（评估和正式测试都不用，`ECON_TRAIN_ONLY` 在评估时去掉它们）
 
 - `SH_HC_BRANCH=random:2`：打到隐藏核心回合时，除了本局的隐藏核心再随机打一个，奖励取两者的平均（正式测试 6 个都打）。
@@ -229,7 +246,9 @@ English summary: [below](#english).
 - **叠层潜力**（`lpfeat`）：每个靠站位加层的干员（华法琳、阿米娅、凛御银灰、佩佩、Mon3tr）和其他干员相邻时，预计能多加多少盟约层数；
 - **召唤物**：干员摆完后，逐个决定整备区里的召唤物上不上场、摆在哪里。目前测下来，召唤物上场对平均成绩没有明显影响。
 
-新格式的 `.genrs`（文件头 `SHGENRS4`）需要这一版引擎，旧的 `sh_env` 会拒绝加载；旧的 placement-v0.1.0 在新引擎里照常可用。
+文件头是 `SHGENRS5` 的站位模型读的是敌人真实会走的路线（`engine/src/ways.rs`：只算本回合真的出现的敌人，飞行敌人按检查点走，地面敌人绕开箱子，首领战用首领场地的行），并且知道两个同形态的华法琳朝向同一个干员只算一份。召唤物先决定上不上场，再选位置；旧模型仍按原来的方式一起比较（`SH_SUMMON_GREEDY=gate` / `joint` 可以强制指定）。
+
+`SHGENRS4` 和 `SHGENRS5` 的 `.genrs` 都要用支持它们的引擎，旧的 `sh_env` 会拒绝加载；placement-v0.1.0 和 placement-v0.2.0 在新引擎里照常可用。
 
 ## 结果
 
@@ -322,6 +341,7 @@ SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 
   - `SH_COOP_TEAMCARD`：写着「若存在其他队友则他们也获得」的策略卡发给所有存活的队友，原来只给选卡的人。
   - `SH_COOP_BEACON`：信标销毁的干员，在下一回合开始时送给相应盟约人数最多的队友，原来直接消失。
   - `SH_COOP_ITEMPOOL`：四个人共用一份装备库存，原来每人各有一份。
+- **首领战的时限**（2026-12-28 起默认打开，两个开关设为 0 可分别关闭）：打满实机 120 秒后，每秒扣全队 1 点生命，和单人一样。`SH_COOP_LEVELCLOCK`：从 120 秒起扣，原来是 150 秒（复刻版给有 AI 队友的队伍多留 30 秒）。`SH_COOP_BOSSCLOCK`：倒计时按每秒 1.5 倍战斗时间走，原来是 2 倍（由实机记录推算，同单人的 `bossclock`）。两项合起来，开始扣生命前的战斗时间从 300 秒变成 180 秒，所以联合模拟的首领战和隐藏核心通过率不能和改动前的直接比。
 - **站位**：站位生成器 / 打分器按座位各自运行，和单人一样，它的目标里没有联防。
 - **暂不支持**：隐藏核心分支训练（`SH_HC_BRANCH`）、其他难度。
 
@@ -395,7 +415,7 @@ by Hypergryph or Yostar; non-commercial use only.**
   `SH_TEAM_BANDS=1`. The four seats' prep decisions interleave one at a time (order reshuffled every cycle), so a buy leaves the
   shared pool before the next seat's next decision. On by default, =0 turns each off: `SH_COOP_TEAMCARD` (a team card reaches every living
   seat), `SH_COOP_BEACON` (信标 sends the operator it destroys to a teammate), `SH_COOP_ITEMPOOL` (one equipment stock for the four
-  seats). One net per strategy: `ECON_COOP_NETS=band_bonus=<net>,band_fund=<net>,…`. Each seat
+  seats), `SH_COOP_LEVELCLOCK` (a leader fight costs the team 1 LP a second after 120 s as in the real game, not 150 s), `SH_COOP_BOSSCLOCK` (its clock runs at 1.5 game seconds per real second as in solo, not 2; both since 2026-12-28). One net per strategy: `ECON_COOP_NETS=band_bonus=<net>,band_fund=<net>,…`. Each seat
   sees its three teammates as snapshotted at the match start, every round start and every round end (never mid-prep): operators on the board
   and in hand (id, items, on board), the 26 bonds' layers and active state, LP, alive, shop level, band, deploy count — a pathway into the
   global token whose output projection starts at zero (co-op `SH_TOK=1` runs add `tmu.i16` / `tmf.f16`). Reward per seat: 30 ×
@@ -404,5 +424,10 @@ by Hypergryph or Yostar; non-commercial use only.**
   `<run>/<band>/`).
 - Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.3.2 release assets in `models/`, then
   `SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.2 v0.3.2 10000`. placement-v0.2.0.genrs (`SHGENRS4`) needs this engine version; with older economy nets set `GENRS=$PWD/models/placement-v0.1.0.genrs`.
+- Economy nets with the layer-plan and swap inputs (`"lay"` / `"swap"` in the .json): at the end of a prep the net may swap bench operators in (`ECON_SWAP`) and picks one of up to five layouts that
+  bring different bonds their layers (`ECON_LAYOUT_CHOICE`), laid out by the placement model (`ECON_LAYOUT_PLACE`). They need two placement models (leader rounds, normal rounds; header `SHGENRS5`, which reads the
+  ways the enemies really take) and a layer table: `source scripts/plan_env.sh <leader> <normal> <table>` sets every switch. Nets up to econ-v0.3.2 need none of it. Front ends: `sh_env prepfin <net> <leader>
+  <normal> <table>` takes the seat's state as one JSON line and answers with the swaps and the final layout ([`engine/PREPFIN.md`](engine/PREPFIN.md); fields in `engine/src/prepjson.rs`). With `wflsame` on, a second
+  华法琳 of one form is now linked to another operator, so a few matches of older nets differ from before.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its
   rights holders and is not covered by either licence.

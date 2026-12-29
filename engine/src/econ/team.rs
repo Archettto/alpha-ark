@@ -7,7 +7,7 @@
 //!   units  ≤ TM_UNITS operators, board first (board order) then the 整备区 (hand order), each TM_UI ints: the chess vocab id
 //!          (tabs.vocab.chess_idx, as the net's chess ids), up to three equipped items (item vocab ids, 0 none), on the board
 //!          (1 / 0); unused rows all 0 (chess 0 = no unit)
-//!   floats TM_F: per bond of cands::BONDS its layers (min(3, layers / 100), as the bond token) and active (1 / 0) → 52, then
+//!   floats TM_F: per bond of cands::BONDS its layers (÷ 100, at most 3 or 9.99, as the bond token: tokens::layer_in) and active (1 / 0) → 52, then
 //!          LP / 40, alive, shop level / 6, deploy count / 10 (52–55), then the band one-hot over TM_BANDS (56–63; the slots
 //!          past the ported bands stay 0, and the two of 杰西卡 / 变形者集群 without SH_TEAM_BANDS=1). An eliminated teammate:
 //!          alive 0, no units.
@@ -69,8 +69,7 @@ pub fn snap(g: &Game, tabs: &Tabs) -> SeatSnap {
     }
     for (i, bn) in BONDS.iter().enumerate() {
         if let Some(s) = d.bid(bn).and_then(|b| g.bonds[b as usize]) {
-            let l = if s.layers.is_finite() { s.layers } else { 0.0 };
-            f[2 * i] = crate::jsmath::min(3.0, l / 100.0) as f32;
+            f[2 * i] = super::tokens::layer_in(if s.layers.is_finite() { s.layers } else { 0.0 }, super::tokens::layer_full()) as f32;
             f[2 * i + 1] = if s.active { 1.0 } else { 0.0 };
         }
     }

@@ -166,10 +166,11 @@ class TX:
 
 
 class Generator(nn.Module):
-    def __init__(s, NB, FS, FG, FE, d=192, L=4, heads=6, dh=96, drop=0.05, beta=1.0, cond_start=0, terrain=0, lp=0, summon=0):
+    def __init__(s, NB, FS, FG, FE, d=192, L=4, heads=6, dh=96, drop=0.05, beta=1.0, cond_start=0, terrain=0, lp=0, summon=0, routes=1):
         super().__init__()
         s.cfg = dict(NB=NB, FS=FS, FG=FG, FE=FE, d=d, L=L, heads=heads, dh=dh, drop=drop, beta=beta, cond_start=cond_start)
         if terrain: s.cfg['terrain'] = int(terrain)   # only then: a checkpoint without terrain keeps its cfg
+        if int(routes) != 1: s.cfg['routes'] = int(routes)   # 2: bt['route'] holds common.route_map2 (the ways the enemies really take); no parameter changes
         s.cs = int(cond_start)   # variant: the built-in layout as an input (each piece's built-in tile / facing, built-in occupancy of each tile)
         s.idemb = nn.Embedding(NB, 32); s.kemb = nn.Embedding(4, 8)
         s.remb = nn.Embedding(NR + 1, 16); s.cemb = nn.Embedding(NC + 1, 16)     # +1: not on the board

@@ -148,10 +148,10 @@ pub(crate) fn step_leader_candidate(b: &mut crate::sim::Battle, remaining: impl 
     ticks
 }
 
-/// the solo leader fight's clock: game seconds per real second (bossRules.timeScale, the remake's 2×; SH_REAL_FIXES=bossclock:
-/// realfix::BOSS_CLOCK_SCALE, measured on live captures — see realfix.rs). run_final and eval_boss read it.
+/// the leader fight's clock: game seconds per real second (bossRules.timeScale, the remake's 2×; SH_REAL_FIXES=bossclock:
+/// realfix::BOSS_CLOCK_SCALE, measured on live captures — see realfix.rs; co-op unless SH_COOP_BOSSCLOCK=0). Every leader fight reads it.
 pub fn boss_time_scale(br: &Value, solo: bool) -> f64 {
-    boss_time_scale_for(br, solo && crate::realfix::on(crate::realfix::BOSSCLOCK))
+    boss_time_scale_for(br, crate::realfix::on(crate::realfix::BOSSCLOCK) && (solo || crate::coop::boss_speed_on()))
 }
 fn boss_time_scale_for(br: &Value, fix: bool) -> f64 { if fix { crate::realfix::BOSS_CLOCK_SCALE } else { br["timeScale"].as_f64().filter(|x| *x > 0.0).unwrap_or(2.0) } }
 #[cfg(test)]
@@ -351,6 +351,15 @@ pub fn normal_wave(d: &Data, setup: &crate::waves::Setup, round: i64) -> WaveJs 
     let overrides = dev_overrides(template_id.as_deref(), tpl.get("overrides").filter(|x| x.is_object()).cloned().unwrap_or(json!({})));
     WaveJs { template_id, spawns, routes: tpl.get("routes").filter(|x| x.is_array()).cloned().unwrap_or(json!([])), time_limit,
         overrides, actions, leader: matches!(tpl.get("kind").and_then(|x| x.as_str()), Some("boss") | Some("hidden")) }
+}
+
+/// the enemies of the prep the match stands in (a normal round's, the Final Assault's, the Hidden Core's), and whether they are a leader's
+pub fn prep_wave(g: &Game) -> (WaveJs, bool) {
+    let boss = g.wave.is_none() && g.boss_wave.is_some();
+    if !boss { return (normal_wave(g.d, &g.setup, g.round), false); }
+    let hidden = Some(g.round) == g.d.hidden_round() && g.round != g.d.boss_round();
+    let bid = if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }.unwrap_or_default();
+    (boss_wave(g.d, &g.setup, g.round, &bid), true)
 }
 
 /// buildBossWave(gd, rng, setup, round, { bossId, solo: true })
@@ -1262,6 +1271,42 @@ pub fn summon_change(g: &Game, plan: &Plan) -> bool {
     plan.iter().any(|x| !g.board.v.iter().any(|b| b.1.uid == x.0)) || g.board.v.iter().any(|b| b.1.kind == Kind::Token && !plan.iter().any(|x| x.0 == b.1.uid))
 }
 
+/// put a layout on the board: a plain board plan where that works, else (it fields, takes back or shifts summons) with the game's own moves on a copy that
+/// replaces the game when every row stands. false: the game is as it was
+pub fn put_plan(g: &mut Game, plan: &Plan) -> bool {
+    let change = summon_change(g, plan);
+    let mut c = g.clone();
+    if !change {
+        let out = plan_out(plan);
+        if gen_check(&mut c, out.as_array().unwrap()).is_some() { return false; }
+        if apply_plan(&mut c, &out, 8) { *g = c; return true; }
+        if !g.board.v.iter().any(|b| b.1.kind == Kind::Token) { return false; }
+        c = g.clone();
+    }
+    if realize_plan(&mut c, plan).is_err() { return false; }
+    *g = c;
+    true
+}
+/// the same layout with its summons named so that those already on the board stay the pieces they are: copies of one summoner's summon are alike, so a row goes to
+/// the board piece that stands there already, then to any board piece of the kind, and only then to the stack
+pub fn canon_plan(g: &Game, plan: &Plan) -> Plan {
+    let kind = |u: u32| -> Option<(Option<u32>, u16)> { match g.find(u) { Some(l) if !matches!(l, crate::game::Loc::Equipped { .. }) => { let p = g.at(l); if p.kind == Kind::Token { Some((p.owner_uid, p.id)) } else { None } } _ => None } };
+    let mut out = plan.clone();
+    let mut kinds: Vec<(Option<u32>, u16)> = vec![];
+    for x in plan { if let Some(k) = kind(x.0) { if !kinds.contains(&k) { kinds.push(k); } } }
+    for k in kinds {
+        let mut free: Vec<(u32, Key, Dir)> = g.board.v.iter().filter(|b| b.1.kind == Kind::Token && (b.1.owner_uid, b.1.id) == k).map(|b| (b.1.uid, b.0, b.1.dir.unwrap_or(Dir::Right))).collect();
+        let stack = k.0.and_then(|o| g.summon_stack(o, k.1));
+        let mut rest: Vec<usize> = vec![];
+        for i in 0..out.len() {
+            if kind(plan[i].0) != Some(k) { continue; }
+            match free.iter().position(|f| f.1 == out[i].1 && f.2 == out[i].2) { Some(j) => out[i].0 = free.remove(j).0, None => rest.push(i) }
+        }
+        for i in rest { if !free.is_empty() { out[i].0 = free.remove(0).0; } else if let Some(s) = stack { out[i].0 = s; } }
+    }
+    out
+}
+
 /// a layout with summon rows played with the game's own moves: every summon whose summoner is on the board goes back to its
 /// stack (Game::lift_summons), the operators take their tiles (apply_plan), then each summon row fields one copy from its stack
 /// (move_to_board: the game's legality). Ok(the board as a plain plan) when every row stands where the layout put it; Err(why)
@@ -1349,7 +1394,7 @@ fn with_diy_rec(d: &crate::data::Data, c: CId, mut v: Value) -> Value {
     v
 }
 
-/// stateOf(m, ps, boss)
+/// stateOf(m, ps, boss); wave.ways (not in the JS reference): the ways the round's enemies really take (crate::ways)
 pub fn state_of(g: &mut Game, wave: &WaveJs, boss: bool) -> Value {
     let d = g.d;
     let mut pieces = vec![];
@@ -1370,14 +1415,17 @@ pub fn state_of(g: &mut Game, wave: &WaveJs, boss: bool) -> Value {
     let act: f64 = g.bonds.iter().flatten().filter(|s| s.active).map(|s| s.layers).sum();
     let mut layers = Map::new();
     for (b, v) in &g.layers { layers.insert(d.bond(*b).id.clone(), jn(*v)); }
+    let spawns = if boss { boss_field_spawns(d, g.round, wave, &g.bounties, "ai_0") } else { with_bounties(d, g.round, wave, &g.bounties, "ai_0") };
+    let ways = crate::ways::ways(d, g.stage_id.as_deref(), &wave.routes, &spawns, boss);
     let dm: Vec<Value> = g.deploy_map_now().iter().map(|(k, m)| json!([key_str(*k), if *m { "melee" } else { "ranged" }])).collect();
     json!({ "round": g.round, "boss": boss, "hidden": hidden, "stage": g.stage_id, "bossId": if hidden { g.setup.hidden_boss_id.clone() } else { g.boss_id.clone() }, "lp": jn(g.lp), "actLayers": jn(act),
         "lvl": g.shop.level, "cap": g.deploy_cap(), "band": g.band_id, "P": null, "pieces": pieces, "bonds": bonds, "layers": layers, "deployMap": dm,
-        "wave": { "id": wave.template_id, "enemies": counts, "routes": routes } })
+        "wave": { "id": wave.template_id, "enemies": counts, "routes": routes, "ways": ways } })
 }
 
 /// prepPositional(ps, gd, pieces, plan): the positional prep-phase layers of a layout
 pub fn prep_positional(g: &Game, plan: &Plan) -> f64 {
+    if crate::prepsim::on() { return crate::prepsim::of_plan(g, plan); }
     let d = g.d;
     let active: Vec<BId> = g.bonds.iter().enumerate().filter(|(_, b)| b.map(|s| s.active).unwrap_or(false)).map(|(i, _)| i as BId).collect();
     // at: key → (piece, r, c, dir), plan order
@@ -1930,6 +1978,23 @@ fn plan_of_json(v: &Value) -> Option<Plan> {
         out.push((u, (r.trim().parse().ok()?, c.trim().parse().ok()?), d));
     }
     Some(out)
+}
+/// the state of a layout request: with the seat's summons when the round's generator has the summon phase (as gen_pick)
+fn sm_state(g: &mut Game, wave: &WaveJs, boss: bool) -> Value { let mut st = state_of(g, wave, boss); if gen_model(g).map(|m| m.has_summon()).unwrap_or(false) { st["summons"] = summon_info(g); } st }
+/// a generator's layout as it can be put on the board, or None: a plain board plan by gen_check, one that changes the summons by playing it on a copy
+fn legal_plan(g: &mut Game, pv: &Value) -> Option<Plan> {
+    let pl = canon_plan(g, &plan_of_json(pv)?);
+    if summon_change(g, &pl) { realize_plan(&mut g.clone(), &pl).ok()?; } else if gen_check(g, plan_out(&pl).as_array()?).is_some() { return None; }
+    Some(pl)
+}
+/// the placement model's best layout under a layer plan's relations (crate::theory::links; gen.rs "rel", greedy); None: no legal one
+pub fn gen_rel_best(g: &mut Game, links: &[crate::theory::Link]) -> Option<Plan> {
+    let gc = GenCfg::from_env()?;
+    let (wave, boss) = prep_wave(g);
+    let st = sm_state(g, &wave, boss);
+    let r = match gen_post(g, &gc, &json!({ "state": st, "mode": "b", "rel": links })) { Ok((200, _, Some(r))) => r, _ => return None };
+    if r.get("src").and_then(|x| x.as_str()) != Some("greedy") { return None; }
+    legal_plan(g, r.get("plan")?)
 }
 /// gen_pick, or at a leader prep with ECON_GEN_SEARCH the best of the generator's candidates by real battles. For evals and real
 /// play only, never training rollouts (no search in training); a board with a 自选 piece keeps gen_pick (eval_boss

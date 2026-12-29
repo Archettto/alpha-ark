@@ -54,3 +54,69 @@ fn front_grant_by_hand() {
     assert_eq!(v[1], 0.0);
     assert_eq!(scaled(&[0.0, 80.0, 0.0, 0.0], &[1, 0]), vec![0.0, 4.0, 0.0, 0.0]);
 }
+
+/// a hand-made table: 华法琳 normal / elite (garrison_122_a / _b → 143_a / _b, 7 / 14 layers per bond) and 阿米娅 (114 → 235: +1 per gain) facing a caster
+fn grant_tab() -> serde_json::Value {
+    let gar = |gr: Option<&str>, ab: bool, ev: &str, n: f64, cap: Option<f64>, ex: Option<f64>| serde_json::json!({"ib": true, "ab": ab, "ex": ex, "gr": gr, "chk": null, "all": false, "rowr": false, "sf": false,
+        "ev": ev, "n": n, "cap": cap, "bt": if ab { "bond_self" } else { "bond_by_id" }, "bids": [], "brid": null, "tmp": false, "lvl": false, "sm": null});
+    let pc = |g: &[&str], hk: u8, b: &str| serde_json::json!({"g": g, "gold": false, "tier": 4.0, "bonds": [b], "hk": hk});
+    let casts = |n: f64| serde_json::json!({"default": [n, n]});
+    serde_json::json!({
+        "T": {"default": 60.0}, "casts": {"wa": casts(0.0), "wb": casts(0.0), "am": casts(0.0), "x": casts(20.0), "z": casts(20.0)}, "rates": {"normal": {}, "final": {}, "hidden": {}},
+        "gar": {"garrison_122_a": gar(Some("garrison_143_a"), false, "ADD_BOND", 0.0, None, None), "garrison_143_a": gar(None, true, "gar_event_useskill", 1.0, Some(7.0), None),
+                "garrison_122_b": gar(Some("garrison_143_b"), false, "ADD_BOND", 0.0, None, None), "garrison_143_b": gar(None, true, "gar_event_useskill", 2.0, Some(14.0), None),
+                "garrison_114_a": gar(Some("garrison_235_a"), false, "ADD_BOND", 0.0, None, None), "garrison_235_a": gar(None, false, "", 0.0, None, Some(1.0))},
+        "pieces": {"wa": pc(&["garrison_122_a"], 1, "w"), "wb": pc(&["garrison_122_b"], 1, "w"), "am": pc(&["garrison_114_a"], 1, "w"), "x": pc(&[], 0, "y"), "z": pc(&[], 0, "y")},
+        "items": {}, "grids": {"b-4": [[0, -1]]}, "core": [], "sunt": {"ratio": 1.0}})
+}
+fn one(f: &str) -> LpUnit { LpUnit { form: f.into(), t: None, items: vec![], rec_bonds: None } }
+
+/// two 华法琳 of one form facing one operator give one copy of the trait; a normal and an elite one two; the net's holder kinds mark the twins
+#[test]
+fn two_warfarins_of_one_form_are_twins() {
+    let tab = LpTab::from_json(&grant_tab()).unwrap();
+    let bonds = serde_json::json!({"y": [2, 1, 0]});
+    let sum = |a: &str, b: &str| {   // both face x at (0, 0): from the left and from the right
+        let u = [one(a), one(b), one("x")];
+        let r = stronghold_rs::lpfeat::LpEval::new(&tab, &u, &[(0, -1, 1), (0, 1, 3), (0, 0, 0)], Some(&bonds), 5, "normal").sums().0; r };
+    assert_eq!((sum("wa", "wa"), sum("wb", "wb"), sum("wa", "wb"), sum("wa", "z")), (7.0, 14.0, 21.0, 7.0));
+    let kinds = |v: &[&str]| { let u: Vec<LpUnit> = v.iter().map(|f| one(f)).collect(); let (_, hk) = pair_table(&tab, &u, Some(&bonds), 5, "normal"); tab.twins(&u, &hk) };
+    assert_eq!(kinds(&["wa", "x", "wb", "am"]), vec![1, 0, 1, 1]);          // one of each: the kinds as ever
+    assert_eq!(kinds(&["am", "am", "x"]), vec![1, 1, 0]);                  // 阿米娅 stacks per granter
+    assert_eq!(kinds(&["wa", "x", "wa", "wb"]), vec![5, 0, 5, 1]);
+    assert_eq!(kinds(&["wb", "wa", "wb", "wa", "wa"]), vec![5, 9, 5, 9, 9]);
+}
+
+/// a layer plan's relations (the placement net keeps them): the second 华法琳 of one form on the same operator is not one of them
+#[test]
+fn a_plan_keeps_one_relation_per_twin_target() {
+    let tab = stronghold_rs::theory::Tab::from_json(&serde_json::json!({"lp": grant_tab(), "prep": {"gar": {}, "chess": {}, "posk": []}, "place": {"chess": {}, "tokens": {}}})).unwrap();
+    let st = |a: &str, b: &str| serde_json::json!({"round": 5, "bonds": {"y": [2, 1, 0]}, "pieces": [{"uid": 1, "id": a, "at": "5,4", "d": "RIGHT"}, {"uid": 2, "id": b, "at": "5,6", "d": "LEFT"}, {"uid": 3, "id": "x", "at": "5,5", "d": "UP"}]});
+    let l = |a: &str, b: &str| stronghold_rs::theory::links(&tab, &st(a, b)).into_iter().map(|x| (x.0, x.1)).collect::<Vec<_>>();
+    assert_eq!(l("wa", "wa"), vec![(1, 3)]);
+    assert_eq!(l("wa", "wb"), vec![(1, 3), (2, 3)]);
+}
+
+/// crate::exact: the solved layout is the best of all there are, the list falls, and every layout is legal
+#[test]
+fn the_solved_layout_is_the_best_there_is() {
+    use stronghold_rs::{exact, theory::Tab};
+    let tab = Tab::from_json(&serde_json::json!({"lp": grant_tab(), "prep": {"gar": {}, "chess": {}, "posk": []}, "place": {"chess": {}, "tokens": {}}})).unwrap();
+    let dm: Vec<_> = ["5,4", "5,5", "5,6", "6,4", "6,5", "6,6"].iter().map(|t| serde_json::json!([t, "melee"])).collect();
+    for ids in [vec!["wa", "wb", "x", "z"], vec!["wa", "wa", "x", "z"], vec!["wa", "am", "x"], vec!["wb", "am", "wa", "x"], vec!["x", "z"]] {
+        let ps: Vec<_> = ids.iter().enumerate().map(|(i, f)| serde_json::json!({"uid": i + 1, "id": f, "at": dm[i][0], "d": "UP"})).collect();
+        // (and with a table of prep layers by places, crate::prepsim: the first operator looks two tiles ahead as elite 铃兰 does, the last one behind it, the second alone brings 1)
+        for prep in [serde_json::Value::Null, serde_json::json!([[1, 1, 2, {"y": 9.0}], [1, 2, 2, {"y": 9.0}], [1, 1, 3, {"w": 5.0, "y": 1.0}], [1, 2, 3, {"w": 5.0, "y": 1.0}], [2, 0, 2, {"y": 1.0}], [ids.len(), -1, 1, {"w": 4.0}]])] {
+        let mut st = serde_json::json!({"round": 5, "bonds": {"y": [2, 1, 0], "w": [2, 1, 0]}, "pieces": ps, "deployMap": dm});
+        if !prep.is_null() { st["prep"] = prep; }
+        let o = exact::solve(&tab, &st, None, &exact::Cfg { want: 5, tol: 2.0, pops: 20000 }).unwrap();
+        let (best, n) = exact::brute(&tab, &st, None, 1e7).unwrap().unwrap();
+        assert!(n > 1 && (o.sols[0].v - best).abs() < 1e-6, "{:?}: {} against {}", ids, o.sols[0].v, best);
+        assert!(o.sure && o.sols.windows(2).all(|w| w[0].v >= w[1].v - 1e-9), "{:?}", ids);
+        for s in &o.sols {
+            let at: std::collections::HashSet<_> = s.plan.iter().map(|p| p.1).collect();
+            assert!(at.len() == ids.len() && (s.v - s.named).abs() < 1e-6, "{:?}", ids);
+        }
+        }
+    }
+}

@@ -48,6 +48,9 @@ pub struct LpTab {
     items: HashMap<String, (bool, Option<String>)>,
     grids: HashMap<String, Vec<(i32, i32)>>,
     core: Vec<String>,
+    /// the event-cap switch baked into the table (layerpot.export_table): the flying enemy keys — against a wave
+    /// whose enemies all fly the rates row is "<kind>:fly" (rate_kind). Empty: a table without the switch
+    fly: HashSet<String>,
 }
 
 /// one fielded operator: chess form, the piece's tier (`t`, None when 0 / missing), items, a 自选 piece's record bonds
@@ -92,11 +95,53 @@ impl LpTab {
         for (k, g) in o.get("grids").and_then(|x| x.as_object()).ok_or("lp table: grids")? {
             grids.insert(k.clone(), g.as_array().map(|a| a.iter().filter_map(|x| { let x = x.as_array()?; Some((x[0].as_i64()? as i32, x[1].as_i64()? as i32)) }).collect()).unwrap_or_default());
         }
-        Ok(LpTab { t, casts, rates, gar, pieces, items, grids, core: strs(o.get("core")) })
+        Ok(LpTab { t, casts, rates, gar, pieces, items, grids, core: strs(o.get("core")), fly: strs(o.get("fly")).into_iter().collect() })
     }
 
     /// the holder kind of a form (0 none, 1 front, 2 behind, 3 around)
+    /// lpfeat.rate_kind: the rates row of a wave — "<kind>:fly" when the table has the switch and every enemy key of the wave
+    /// (non-empty) flies, else the kind
+    pub fn rate_kind<'k>(&self, kind: &str, enemies: impl Iterator<Item = &'k str>) -> String {
+        let row = format!("{}:fly", kind);
+        if self.fly.is_empty() || !self.rates.contains_key(&row) { return kind.to_string(); }
+        let mut n = 0;
+        for k in enemies { if !self.fly.contains(k) { return kind.to_string(); } n += 1; }
+        if n > 0 { row } else { kind.to_string() }
+    }
     pub fn hk(&self, form: &str) -> u8 { self.pieces.get(form).map(|p| p.hk).unwrap_or(0) }
+    /// the places from which a trait of this form reaches another operator's layers: (the tile in front: a trait handed over or a cap raised, the tile behind: 佩佩's
+    /// gains, the 8 tiles around: Mon3tr's raise). Err: another range, which crate::exact does not cover
+    pub(crate) fn reach(&self, form: &str) -> Result<(bool, bool, bool), String> {
+        let (mut front, mut behind, mut around) = (false, false, false);
+        for g in self.pieces.get(form).into_iter().flat_map(|p| &p.g) {
+            let r = match self.gar.get(g) { Some(r) => r, None => continue };
+            if let Some(h) = r.gr.as_ref().and_then(|x| self.gar.get(x)).filter(|h| h.ib) {
+                if h.sm.is_some() || h.bt == "bond_allinrange" { return Err(format!("{}: hands over a trait with a range", g)); }
+                if !r.all && !r.rowr { front = true; }
+            }
+            if r.ab && r.bt == "bond_allinrange" { if r.brid.as_deref().unwrap_or("b-4") != "b-4" { return Err(format!("{}: range {:?}", g, r.brid)); } behind = true; }
+            if let Some(m) = r.sm.as_ref().filter(|m| !m.glob) { match m.rid.as_deref() { None | Some("0-1") => {} Some("1-1") | Some("1-5") => front = true, Some("x-4") => around = true, x => return Err(format!("{}: range {:?}", g, x)) } }
+        }
+        Ok((front, behind, around))
+    }
+    /// the trait of which an operator takes one copy, however many of this form face it (华法琳: realfix::grants_once); None: no such form
+    pub fn once(&self, form: &str) -> Option<&str> {
+        self.pieces.get(form)?.g.iter().find(|g| crate::realfix::grants_once(g)).and_then(|g| self.gar.get(g)).and_then(|g| g.gr.as_deref())
+    }
+    /// the holder kinds with the twins marked (lpfeat.py twins): kind + 4 × group for the operators of one `once` trait that is held twice or
+    /// more (groups from 1, in the fielded order); everybody else keeps the kind. The pair table is per pair, so only this tells the net's
+    /// per-step sums that a second one facing the same operator adds nothing
+    pub fn twins(&self, units: &[LpUnit], hk: &[u8]) -> Vec<u8> {
+        let on: Vec<Option<&str>> = units.iter().map(|u| self.once(&u.form)).collect();
+        let mut seen: Vec<&str> = vec![];
+        let mut out = hk.to_vec();
+        for (i, o) in on.iter().enumerate() {
+            let g = match o { Some(g) if on.iter().filter(|x| **x == Some(*g)).count() > 1 => *g, _ => continue };
+            let k = seen.iter().position(|x| *x == g).unwrap_or_else(|| { seen.push(g); seen.len() - 1 });
+            out[i] = hk[i] + 4 * (k as u8 + 1);
+        }
+        out
+    }
 
     /// layerpot.T_for's key
     fn tkey(&self, round: i64, kind: &str) -> String {
@@ -258,7 +303,9 @@ fn potential<'a>(tab: &'a LpTab, ops: &mut [Op<'a>], active: &HashSet<String>, t
 }
 
 /// lpfeat.pair_table: (V [P × P] f64, holder kinds [P]). bonds: the state's `bonds` ({bond: [·, tier, ·]}).
-pub fn pair_table(tab: &LpTab, units: &[LpUnit], bonds: Option<&Value>, round: i64, kind: &str) -> (Vec<f64>, Vec<u8>) {
+pub fn pair_table(tab: &LpTab, units: &[LpUnit], bonds: Option<&Value>, round: i64, kind: &str) -> (Vec<f64>, Vec<u8>) { pair_table_rk(tab, units, bonds, round, kind, kind) }
+/// pair_table with the rates row `rk` (LpTab::rate_kind: the all-flying wave's row of a table with the event-cap switch)
+pub fn pair_table_rk(tab: &LpTab, units: &[LpUnit], bonds: Option<&Value>, round: i64, kind: &str, rk: &str) -> (Vec<f64>, Vec<u8>) {
     let p = units.len();
     let hk: Vec<u8> = units.iter().map(|u| tab.hk(&u.form)).collect();
     let mut v = vec![0f64; p * p];
@@ -283,13 +330,13 @@ pub fn pair_table(tab: &LpTab, units: &[LpUnit], bonds: Option<&Value>, round: i
             g: pc.map(|p| p.g.iter().filter_map(|g| tab.gar.get_key_value(g.as_str()).map(|(k, r)| (k.as_str(), r))).collect()).unwrap_or_default(),
             bonds, active: active_b, extra: 0.0, insts: vec![] }
     }).collect();
-    let base = potential(tab, &mut ops, &active, &tk, kind, sunt_on);
+    let base = potential(tab, &mut ops, &active, &tk, rk, sunt_on);
     for h in 0..p {
         let at = match hk[h] { 1 => (0, 4 * h as i32 + 1), 2 => (0, 4 * h as i32 - 1), 3 => (1, 4 * h as i32), _ => continue };
         for w in 0..p {
             if w == h { continue; }
             ops[w].r = at.0; ops[w].c = at.1;
-            v[h * p + w] = potential(tab, &mut ops, &active, &tk, kind, sunt_on) - base;
+            v[h * p + w] = potential(tab, &mut ops, &active, &tk, rk, sunt_on) - base;
             ops[w].r = 0; ops[w].c = 4 * w as i32;
         }
     }
@@ -327,13 +374,13 @@ fn targets_full<'t>(tab: &LpTab, oi: usize, inst: &'t Inst<'t>, ops: &'t [Op<'t>
 }
 
 /// layerpot.potential(…, geometry=True, unknown='zero') in full: (total, temp, by_bond in first-gain order). `by` false skips
-/// the per-bond map (the hill climb needs only the sums).
-fn potential_full<'a>(tab: &'a LpTab, ops: &mut [Op<'a>], active: &HashSet<String>, tk: &str, kind: &str, sunt_on: bool, by: bool) -> (f64, f64, Vec<(String, f64)>) {
+/// the per-bond map (the hill climb needs only the sums). `bw` weighs the permanent total per bond (temporary layers count 1).
+fn potential_full<'a>(tab: &'a LpTab, ops: &mut [Op<'a>], active: &HashSet<String>, tk: &str, kind: &str, sunt_on: bool, by: bool, bw: Option<&HashMap<String, f64>>, only: Option<usize>) -> (f64, f64, Vec<(String, f64)>) {
     build(tab, ops, active);
     let (mut total, mut temp) = (0f64, 0f64);
     let mut by_bond: Vec<(String, f64)> = vec![];
     let rt = tab.rates.get(kind);
-    for oi in 0..ops.len() {
+    for oi in match only { Some(j) => j..j + 1, None => 0..ops.len() } {
         let o = &ops[oi];
         for inst in &o.insts {
             let g = inst.g;
@@ -360,7 +407,7 @@ fn potential_full<'a>(tab: &'a LpTab, ops: &mut [Op<'a>], active: &HashSet<Strin
             let ex = o.extra * events;
             for (b, _) in &tg {
                 let v = base + ex;
-                total += v;
+                total += match bw { None => v, Some(m) => if g.bt == "bond_actived_maxstack" { v } else { v * m.get(*b).copied().unwrap_or(1.0) } };   // (max-stack: the bond is not known here)
                 if by { if let Some(x) = by_bond.iter_mut().find(|x| x.0 == *b) { x.1 += v; } else { by_bond.push((b.to_string(), v)); } }
             }
         }
@@ -369,7 +416,9 @@ fn potential_full<'a>(tab: &'a LpTab, ops: &mut [Op<'a>], active: &HashSet<Strin
 }
 
 /// a lineup on a movable layout (engine/src/theory.rs, ECON_STAKE): layerpot.potential of the operators at their tiles
-pub struct LpEval<'a> { tab: &'a LpTab, ops: Vec<Op<'a>>, active: HashSet<String>, tk: String, kind: String, sunt_on: bool }
+pub struct LpEval<'a> { tab: &'a LpTab, ops: Vec<Op<'a>>, active: HashSet<String>, tk: String, kind: String, sunt_on: bool,
+    /// sums(): a layer of bond b counts bw[b] (1 without an entry); None: every layer counts 1
+    pub bw: Option<&'a HashMap<String, f64>> }
 impl<'a> LpEval<'a> {
     /// units at (r, c, dir 0–3 UP RIGHT DOWN LEFT) in plan order; bonds: the state's `bonds`
     pub fn new(tab: &'a LpTab, units: &'a [LpUnit], at: &[(i32, i32, usize)], bonds: Option<&Value>, round: i64, kind: &str) -> LpEval<'a> {
@@ -393,11 +442,15 @@ impl<'a> LpEval<'a> {
                 bonds, active: active_b, extra: 0.0, insts: vec![] }
         }).collect();
         let tk = tab.tkey(round, kind);
-        LpEval { tab, ops, active, tk, kind: kind.to_string(), sunt_on: sunt >= 2.0 }
+        LpEval { tab, ops, active, tk, kind: kind.to_string(), sunt_on: sunt >= 2.0, bw: None }
     }
+    /// the rates row of this evaluation (LpTab::rate_kind: "<kind>:fly" against an all-flying wave); the T key keeps the kind
+    pub fn set_rate_kind(&mut self, rk: String) { self.kind = rk; }
     pub fn set(&mut self, i: usize, r: i32, c: i32, d: usize) { let o = &mut self.ops[i]; o.r = r; o.c = c; o.dir = d; }
-    /// (permanent total, temporary total)
-    pub fn sums(&mut self) -> (f64, f64) { let (t, m, _) = potential_full(self.tab, &mut self.ops, &self.active, &self.tk, &self.kind, self.sunt_on, false); (t, m) }
+    /// (permanent total, temporary total), weighted by bw
+    pub fn sums(&mut self) -> (f64, f64) { let (t, m, _) = potential_full(self.tab, &mut self.ops, &self.active, &self.tk, &self.kind, self.sunt_on, false, self.bw, None); (t, m) }
+    /// the layers (permanent + temporary, weighted by bw) of operator j's own instances
+    pub fn one(&mut self, j: usize) -> f64 { let (t, m, _) = potential_full(self.tab, &mut self.ops, &self.active, &self.tk, &self.kind, self.sunt_on, false, self.bw, Some(j)); t + m }
     /// (permanent total, temporary total, permanent per bond)
-    pub fn full(&mut self) -> (f64, f64, Vec<(String, f64)>) { potential_full(self.tab, &mut self.ops, &self.active, &self.tk, &self.kind, self.sunt_on, true) }
+    pub fn full(&mut self) -> (f64, f64, Vec<(String, f64)>) { potential_full(self.tab, &mut self.ops, &self.active, &self.tk, &self.kind, self.sunt_on, true, None, None) }
 }

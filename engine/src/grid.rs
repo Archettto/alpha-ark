@@ -304,7 +304,7 @@ fn bresenham_clear(a: i32, b: i32, clear: &dyn Fn(i32, i32) -> bool) -> bool {
     }
     true
 }
-fn bresenham_tiles(a: (i32, i32), b: (i32, i32)) -> Vec<(i32, i32)> {
+pub fn bresenham_tiles(a: (i32, i32), b: (i32, i32)) -> Vec<(i32, i32)> {
     let (mut r, mut c) = a; let (r1, c1) = b;
     let (dr, dc) = ((r1 - r).abs(), (c1 - c).abs());
     let (sr, sc) = (if r1 > r { 1 } else { -1 }, if c1 > c { 1 } else { -1 });

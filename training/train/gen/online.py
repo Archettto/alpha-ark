@@ -16,6 +16,9 @@
   fielded operator holds a position-dependent trait —, Batch pads them to [B,P,P] / [B,P]; without LPTAB neither exists and the
   model skips its lp terms
 
+- the route input: ROUTES 2 (load_gen of a generator with cfg.routes 2) reads the ways the round's enemies really take (state wave.ways,
+  common.route_map2) instead of every route of the round's template
+
 - the summon phase (2026-12-18): with SUMMON on (load_gen of a generator with it, rl_gen --summon 1) and a state that carries
   "summons" (stronghold-rs teach::summon_info: the summons on the board and the stacks in the 整备区, each with its summoner),
   every summon copy of a summoner the generator places is a slot of its own after the operators (`late`): it starts off the board,
@@ -43,6 +46,7 @@ ADJ_TOKEN = 'token_10032_jesca2_jckshd'   # summon_range: adjacent to the owner,
 LPTAB = None                        # the frozen layer-potential table (layerpot.export_table, ck['lptab']); None: no lp inputs
 SUMMON = False                      # the summon phase: feats makes the summons placeable slots (states with "summons")
 SUMIDS = None                       # token ids in the order of the summon embedding's rows (row = index + 1); ck['sumids']
+ROUTES = 1                          # the route input: 1 = common.route_map (every route of the template), 2 = route_map2 (state wave.ways)
 KO = 16                             # owner-range offsets per summon (the largest ownerGrid has 13)
 
 
@@ -263,7 +267,7 @@ def feats(s):
     out = dict(sid=st['sid'].astype(np.int64), sf=st['sf'].astype(np.float32), smask=st['smask'].astype(np.int64), gl=st['gl'].astype(np.float32),
                ecnt=np.log1p(st['ecnt'].astype(np.float32)), stage=int(st['stage']), bossid=int(st['boss_id']), kind=kind, pcls=pcls, rg=rg,
                tok=tok, tokd=tokd, ys=ys, ds=ds, tiles=tiles, tcls=np.array([c for _, c in dmap], np.int64),
-               route=C.route_map(s['stage'], s['wave'].get('routes')), fsl=np.array(fsl, np.int64), xm=xm, prio=prio, pinned=pinned,
+               route=C.route_map2(s['wave'].get('ways')) if ROUTES == 2 else C.route_map(s['stage'], s['wave'].get('routes')), fsl=np.array(fsl, np.int64), xm=xm, prio=prio, pinned=pinned,
                boss=bool(s['boss']), note=note)
     if LPTAB is not None: out['lpv'], out['lpk'] = LF.state_table(LPTAB, s_enc, fsl)
     if sm_on:   # the summon slots follow the operators
@@ -442,7 +446,7 @@ def _plan_legal_sm(s, plan):
     return None
 
 
-def load_gen(path, dev, terrain=True, lp=None, summon=None):
+def load_gen(path, dev, terrain=True, lp=None, summon=None, routes=None):
     """terrain (2026-12-15): a checkpoint from before the terrain input gets it at zero (model.add_terrain: the same outputs),
     so every generator trained from here on (gen_critic / rl_gen --init, the placement loop's rounds) learns it; terrain=False
     loads it as it was.
@@ -452,8 +456,10 @@ def load_gen(path, dev, terrain=True, lp=None, summon=None):
     caller sets LPTAB.
     summon (2026-12-18): None = as the checkpoint has it; True = the summon phase added when missing (model.add_summon: the
     operators' outputs unchanged); False = without it. A generator with it turns SUMMON on and takes the checkpoint's token
-    order (ck['sumids']; this version's sorted ids for a generator that had none)."""
-    global LPTAB, SUMMON, SUMIDS
+    order (ck['sumids']; this version's sorted ids for a generator that had none).
+    routes: None = as the checkpoint has it; 2 = read the ways the enemies really take from now on (the weights as they are: it must be
+    trained on them); 1 = the first route input. The generator loaded last sets ROUTES."""
+    global LPTAB, SUMMON, SUMIDS, ROUTES
     ck = torch.load(path, map_location='cpu', weights_only=False)
     cfg = dict(ck['cfg']); sd = dict(ck['model'])
     nb = len(Fe.BASES) + 1
@@ -467,7 +473,9 @@ def load_gen(path, dev, terrain=True, lp=None, summon=None):
     elif summon is False:
         cfg.pop('summon', None)
         for k in ('sumemb.weight', 'gate.weight', 'gate.bias'): sd.pop(k, None)
+    if routes is not None: cfg['routes'] = int(routes)
     m = Generator(**cfg); m.load_state_dict(sd); m.eval()
+    ROUTES = int(cfg.get('routes') or 1)
     if m.use_lp and ck.get('lptab') is not None: LPTAB = ck['lptab']
     if m.use_sm:
         SUMMON = True

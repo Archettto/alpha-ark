@@ -39,5 +39,11 @@ mod calibration;
 pub mod livefix;
 pub mod stake;
 pub mod theory;
-
+pub mod exact;
+pub mod ways;
+pub mod laychoice;
+pub mod prepsim;
+pub mod swapchoice;
+pub mod prepfin;
+pub mod prepjson;
 pub mod curriculum;

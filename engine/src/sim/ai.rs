@@ -1366,19 +1366,24 @@ fn advance_route(b: &mut Battle, e: UId, dt: f64, mut standing: bool) {
 }
 /// ai.js PORTAL_WAIT: how long an enemy stays hidden between a portal's entrance and exit (s)
 const PORTAL_WAIT: f64 = 3.0;
-fn portal_pickup(b: &mut Battle, e: UId) -> bool {
-    let (r, c) = (crate::jsmath::round(b.units[e].y) as i32, crate::jsmath::round(b.units[e].x) as i32);
-    if !crate::grid::Grid::in_bounds(r, c) || b.grid.tile(r, c).special.as_deref() != Some("telin") { return false; }
-    let outs = b.grid.special_tiles("telout");
-    if outs.is_empty() { return false; }
+/// a route that ends on a portal's entrance (r, c): the farthest exit tile it goes on from, and the door nearest to the entrance (its
+/// new end); None: no portal there. crate::ways follows the same rule
+pub fn portal_exit(grid: &crate::grid::Grid, r: i32, c: i32) -> Option<((i32, i32), Option<(i32, i32)>)> {
+    if !crate::grid::Grid::in_bounds(r, c) || grid.tile(r, c).special.as_deref() != Some("telin") { return None; }
+    let outs = grid.special_tiles("telout");
+    if outs.is_empty() { return None; }
     let dist = |p: &(i32, i32)| crate::detmath::hypot((p.0 - r) as f64, (p.1 - c) as f64);
     let out = outs.iter().skip(1).fold(outs[0], |a, x| if dist(x) > dist(&a) { *x } else { a });
-    let ends = b.grid.special_tiles("end");
+    let ends = grid.special_tiles("end");
+    Some((out, if ends.is_empty() { None } else { Some(ends.iter().skip(1).fold(ends[0], |a, x| if dist(x) < dist(&a) { *x } else { a })) }))
+}
+fn portal_pickup(b: &mut Battle, e: UId) -> bool {
+    let (r, c) = (crate::jsmath::round(b.units[e].y) as i32, crate::jsmath::round(b.units[e].x) as i32);
+    let (out, door) = match portal_exit(&b.grid, r, c) { Some(x) => x, None => return false };
     let rt = &mut b.units[e].route;
     let at = rt.leg_idx + 1;
     rt.legs.splice(at..at, [Leg { t: "disappear", r: 0.0, c: 0.0, time: 0.0, fin: false }, Leg { t: "wait", r: 0.0, c: 0.0, time: PORTAL_WAIT, fin: false }, Leg { t: "appear", r: out.0 as f64, c: out.1 as f64, time: 0.0, fin: false }]);
-    if !ends.is_empty() {
-        let door = ends.iter().skip(1).fold(ends[0], |a, x| if dist(x) < dist(&a) { *x } else { a });
+    if let Some(door) = door {
         rt.legs.push(Leg { t: "move", r: door.0 as f64, c: door.1 as f64, time: 0.0, fin: true });
     }
     rt.pts = None;

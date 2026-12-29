@@ -9,7 +9,7 @@ const HOLD: f64 = 4.0; const KILL: f64 = 1.5; const SECOND_HOLD: f64 = 0.5; cons
 const BOSS_DWELL: f64 = 30.0; const LEADER_WEIGHT: f64 = 10.0; const LEADER_HP: f64 = 40000.0;
 const BOSS_MID_COL: f64 = 10.0;
 static EMPTY_OBJ: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(serde_json::Map::new);
-const HOVER: [&str; 2] = ["enemy_2025_syufo", "enemy_10045_parrot"];
+use crate::ways::HOVER;
 /// SH_DEV_FIXES=botr111: upstream r111's (9c69c82b) mode_single_20 enemyScale per round 1–15 as (hp, speed) — the solo
 /// 规程等级20 table (origin/dev data/versions/act3autochess-v3_1_1/config.json): HP the
 /// same as the SH_ENEMY_BUFFS rounds, move speed 1 from R3 on (0.4.1's table: HP 1.2 … 3.58, speed 1.3 from R3). The engine's

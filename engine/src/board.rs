@@ -2,7 +2,7 @@
 use crate::data::Data;
 use crate::game::{in_field, Key, FIELD_C0, FIELD_C1, FIELD_R0, FIELD_R1};
 
-const BOARD_ROWS_ABOVE_BOSS: i32 = 7;
+pub const BOARD_ROWS_ABOVE_BOSS: i32 = 7;
 const BOSS_MIRROR_COL: i32 = 20;
 
 pub fn field_tile(field: &str, r: i32, c: i32) -> (i32, i32) {

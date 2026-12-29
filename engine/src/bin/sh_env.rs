@@ -102,7 +102,8 @@ fn attn_check(net: &str, file: &str) {
             f: v["tmf"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect(), held: vec![] });
         let t1 = std::time::Instant::now();
         let tp: Option<Vec<f32>> = v.get("tp").filter(|x| x.is_array()).map(|a| a.as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect());
-        let (lg, val) = n.forward(&mut w, &ti, &tf, &ptr, &cands, tm.as_ref(), tp.as_deref());
+        let ly: Option<Vec<f32>> = v.get("ly").filter(|x| x.is_array()).map(|a| a.as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect());
+        let (lg, val) = n.forward(&mut w, &ti, &tf, &ptr, &cands, tm.as_ref(), tp.as_deref(), ly.as_deref());
         ft += t1.elapsed().as_secs_f64();
         for (a, b) in lg.iter().zip(v["lg"].as_array().unwrap()) { dl = dl.max((*a as f64 - b.as_f64().unwrap()).abs()); }
         dv = dv.max((val as f64 - v["v"].as_f64().unwrap()).abs());
@@ -157,6 +158,17 @@ fn game_json(o: &GameOut, start: usize, kstart: usize, n: usize, k: usize) -> Ro
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // sh_env prepfin <economy net> [leader placement model] [normal placement model] [layer table]: the end of a prep for a front end, JSON lines on stdin /
+    // stdout (src/prepjson.rs). A file not named here is the environment's (ECON_GEN_RS, ECON_GEN_RS_NORMAL, ECON_STAKE_TAB); the switches the net needs
+    // are set unless the environment has them (prepfin::setup)
+    if args.first().map(|s| s == "prepfin").unwrap_or(false) {
+        if args.len() < 2 { eprintln!("usage: sh_env prepfin <economy net> [leader placement model] [normal placement model] [layer table]"); std::process::exit(2); }
+        let at = |i: usize| args.get(i).map(|s| s.as_str()).unwrap_or("");
+        stronghold_rs::prepfin::setup(at(1), at(2), at(3), at(4));
+        let net = args[1].clone();
+        std::thread::Builder::new().stack_size(64 << 20).spawn(move || stronghold_rs::prepjson::serve(&net)).unwrap().join().unwrap();
+        return;
+    }
     // sh_env serve [threads] [cap]: the placement generator's layout evaluator (src/serve.rs)
     if args.first().map(|s| s == "serve").unwrap_or(false) {
         let envn = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
@@ -345,6 +357,9 @@ fn main() {
     let team_out = tok && coop;
     // SH_POOL_FEAT=1 with SH_TOK=1: tp.f16, the pool-copies input per token (crate::econ::tokens pool_feat)
     let pool_out = tok && stronghold_rs::econ::tokens::pool_feat();
+    // ECON_LAYOUT_CHOICE / ECON_SWAP with SH_TOK=1: ly.f16, crate::laychoice::LAYF floats per T_LAYOUT / T_SWAP candidate (Toks.ly; tok.json "lay": LAYF)
+    let lay_out = tok && (stronghold_rs::laychoice::cfg().is_some() || stronghold_rs::swapchoice::cfg().is_some());
+    let mut lfd: Option<std::io::BufWriter<std::fs::File>> = if lay_out { Some(std::io::BufWriter::new(std::fs::File::create(format!("{}/ly.f16", out)).unwrap())) } else { None };
     let mut pfd: Option<std::io::BufWriter<std::fs::File>> = if pool_out { Some(std::io::BufWriter::new(std::fs::File::create(format!("{}/tp.f16", out)).unwrap())) } else { None };
     let mut mfds: Vec<std::io::BufWriter<std::fs::File>> = if team_out { TEAM_FILES.iter().map(|f| std::io::BufWriter::new(std::fs::File::create(format!("{}/{}", out, f)).unwrap())).collect() } else { vec![] };
     let skip_frozen = std::env::var("ECON_COOP_SKIP_FROZEN").map(|v| v == "1").unwrap_or(false);
@@ -393,6 +408,17 @@ fn main() {
                                 for s in &o.steps { let t = s.tok.as_ref().unwrap(); assert!(t.p.len() == t.n(), "SH_POOL_FEAT: a step without the pool input"); for &x in &t.p { pb.extend_from_slice(&f16::from_f32(x).to_le_bytes()); } }
                                 pf.write_all(&pb).unwrap();
                             }
+                            if let Some(lf) = lfd.as_mut() {
+                                use stronghold_rs::econ::cands::{T_LAYOUT, T_SWAP};
+                                let mut lb: Vec<u8> = vec![];
+                                for s in &o.steps {
+                                    let t = s.tok.as_ref().unwrap();
+                                    let nl = s.cands.iter().filter(|c| c.t == T_LAYOUT || c.t == T_SWAP).count();
+                                    assert!(t.ly.len() == nl * stronghold_rs::laychoice::LAYF, "ECON_LAYOUT_CHOICE: a step with {} layout candidates and {} layout features", nl, t.ly.len());
+                                    for &x in &t.ly { lb.extend_from_slice(&f16::from_f32(x).to_le_bytes()); }
+                                }
+                                lf.write_all(&lb).unwrap();
+                            }
                             if team_out {
                                 let mut mb: [Vec<u8>; 2] = Default::default();
                                 team_arrays(&o, &mut mb);
@@ -421,10 +447,11 @@ fn main() {
     if teach { std::fs::write(format!("{}/pdata.jsonl", out), pdata_lines.iter().map(|l| format!("{}\n", l)).collect::<String>()).unwrap(); }
     for f in fds.iter_mut().chain(tfds.iter_mut()).chain(mfds.iter_mut()) { f.flush().unwrap(); }
     if let Some(df) = detf.as_mut() { df.flush().unwrap(); }
+    if let Some(lf) = lfd.as_mut() { lf.flush().unwrap(); }
     if let Some(pf) = pfd.as_mut() { pf.flush().unwrap(); }
     if tok { std::fs::write(format!("{}/tok.json", out), format!("{{\"TI\":{},\"TF\":{},\"T\":{},\"N\":{},\"K\":{},\"ext\":{},\"ban\":{},\"diy\":{}{}", stronghold_rs::econ::tokens::TI, stronghold_rs::econ::tokens::TF, t_tot, n_tot, k_tot,
         stronghold_rs::game::Game::extra_size(&sh.tabs), stronghold_rs::game::Game::ban_size(&sh.tabs), stronghold_rs::diy::DIY_OBS,
-        if team_out { format!(",\"team\":{{\"N\":{},\"U\":{},\"UI\":{},\"F\":{}}}", stronghold_rs::econ::team::TM_N, stronghold_rs::econ::team::TM_UNITS, stronghold_rs::econ::team::TM_UI, stronghold_rs::econ::team::TM_F) } else { String::new() }) + if pool_out { ",\"pool\":1}" } else { "}" }).unwrap(); }
+        if team_out { format!(",\"team\":{{\"N\":{},\"U\":{},\"UI\":{},\"F\":{}}}", stronghold_rs::econ::team::TM_N, stronghold_rs::econ::team::TM_UNITS, stronghold_rs::econ::team::TM_UI, stronghold_rs::econ::team::TM_F) } else { String::new() }) + if pool_out { ",\"pool\":1" } else { "" } + &if lay_out { format!(",\"lay\":{}}}", stronghold_rs::laychoice::LAYF) } else { "}".to_string() }).unwrap(); }
     let gj = format!("{{\"N\":{},\"K\":{},\"D\":{},\"DYN\":{},\"mode\":{},\"games\":[{}]}}", n_tot, k_tot, d_dim, stronghold_rs::econ::cands::dyn_w(), jstr(&mode), rows.iter().map(|r| r.json.as_str()).collect::<Vec<_>>().join(","));
     std::fs::write(format!("{}/games.json", out), gj).unwrap();
     let ok: Vec<&Row> = rows.iter().filter(|r| r.ok).collect();
