@@ -11,6 +11,10 @@ use std::sync::OnceLock;
 
 fn data() -> Option<&'static Data> {
     static DATA: OnceLock<Data> = OnceLock::new();
+    // The counts below are V3_1_1's. Same default as the other tests.
+    if std::env::var_os("ECON_VERSION").is_none() {
+        std::env::set_var("ECON_VERSION", "act3autochess@V3_1_1");
+    }
     let dir = crate::data::version_dir();
     if !std::path::Path::new(&dir).exists() {
         assert!(
