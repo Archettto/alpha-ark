@@ -255,6 +255,41 @@ placement-v0.3.0 就是 `SHGENRS5`，首领回合和普通回合共用一个文�
 
 ## 结果
 
+### v0.4.0
+
+经济模型 econ-v0.4.0、站位模型 placement-v0.3.0 和两张叠层表（见 Releases）。每组 10000 局，贪心决策，两列打的是同一批种子，都用 placement-v0.3.0，站位直接用模型的输出；± 是 95% 误差。
+
+| 单人规程 20 | v0.4.0 | v0.3.2 | 差（同局配对） |
+|---|---|---|---|
+| 6 个隐藏核心的平均通过率（全部对局） | 98.0% | **98.9%** | −0.92 ± 0.28 |
+| 6 个隐藏核心全清（全部对局） | 95.5% | **97.2%** | −1.67 ± 0.50 |
+| 突袭通过 | 98.9% | **99.4%** | −0.56 ± 0.25 |
+| 突袭前阵亡 | 0.9% | **0.3%** | +0.57 ± 0.21 |
+| 隐藏核心平均用时（6 个全清的对局） | **24.5 秒** | 26.5 秒 | −2.0 ± 0.2 |
+
+- 单人按实机的敌人移速打（`SH_REAL_FIXES=all`），比正式测试默认的 ×1.3 容易，所以不能和下面 v0.3.2 的表比。每局 6 个隐藏核心都打一遍。
+- **单人的通过率 v0.4.0 比 v0.3.2 略低**，只打单人时可以继续用 econ-v0.3.2，配 placement-v0.3.0。
+
+| 联合模拟终极模拟 | v0.4.0 | v0.3.2 | 差（同局配对） |
+|---|---|---|---|
+| 隐藏核心通过率（全部对局） | **66.6%** | 56.2% | +10.4 ± 1.1 |
+| 突袭通过 | **84.5%** | 78.7% | +5.8 ± 1.0 |
+| 进入隐藏核心 | **79.9%** | 72.2% | +7.7 ± 1.0 |
+
+- 模型打一个座位（复奏），另外三个座位是规则机器人（不在本仓库里）。这张表的首领血量固定按 4 人算，活着 2 人以上就能进隐藏核心。
+- **按实机规则**（全队总层数超过 1200 才能进隐藏核心，首领血量按剩余人数，也是引擎的默认规则），v0.4.0 的隐藏核心通过率是 **71.4 ± 0.9%**，突袭通过 **92.3 ± 0.5%**。
+
+复现单人的两列：
+
+```bash
+SH_REAL_FIXES=all RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.4.0 v0.4.0 10000
+SH_REAL_FIXES=all SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.2 v0.3.2 10000
+```
+
+测完以后引擎加了一条规则：召唤物不能站在射击台上。所以个别对局会和表里不同（抽查 200 局，v0.4.0 有 1 局不同，v0.3.2 没有）；`SH_TOKEN_PLATFORM=1` 关掉这条规则后，抽查的 v0.4.0 300 局全部相同。
+
+### v0.3.2 及更早
+
 模型 v0.3.2（见 Releases）：经济模型 econ-v0.3.2（从 v0.3.1 起在新引擎上续训 77 轮，每轮 1 万局，见「训练范围」）加站位生成器 placement-v0.2.0（和 v0.3.1 相同）。测试条件是单人难度 20（规程 20），实机敌人强度，规则开关用 `formal_test.sh` 的默认（`SH_REAL_FIXES=all,-solomove`，其余全开）加 `SH_MAP_FEAT=1`，`env.sh` 默认的禁止装备投机骰子，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。各列用的是同一批种子，标准误 0.1–0.2 个点。
 
 | 指标 | **v0.3.2，现在的规则** | v0.3.1，现在的规则 | v0.3.1，PR #12 的规则 | v0.3.1，发布时的规则 | v0.3.0，v0.3.1 发布时的规则 |
@@ -405,11 +440,12 @@ by Hypergryph or Yostar; non-commercial use only.**
   enemy scaling, the real game's equipment-row / reward-offer / shop-lock / bench rules, upstream's dev-branch fixes (`SH_COCOON_FIX`,
   `SH_DEV_FIXES`), and fixes for remake bugs upstream has not fixed yet (`SH_REAL_FIXES`: 52 fixes, 25 of them in v0.3.1; ten follow the web remake's dev branch, r120–r128, and are marked `[web rNNN]` in the code; the last two are `wflsame`, two 华法琳 of one form facing one operator give one copy of the trait, and `shieldchain`, the attacks and jumps of the hidden 鳍 are ranged even at contact, so 薇薇安娜's melee-only shield does not stop them; the others come from the game's data tables, the PC client's resources and recorded real matches; attack, skill and enemy timing from the client's action events and the gun charge: `SH_STRIKE_PROFILE`, `SH_ENEMY_TIMING`, `SH_GUN_*`; `SH_LIVE_LAYERS`: two
   bond-layer traits). The standard build fixes the combat rules on and reads only the move-speed switch (`SH_SOLO_MOVE=0` or `-solomove` keeps the ×1.3); the other switches work in a build with `--features audit-switches`. Changes without a switch: the default rule fixes and the seven added skill choices of PR #21 (`engine/CALIBRATION.md`; its opt-in timing profile for ordinary battles is `SH_CALIBRATION=full`, off in training and the formal test), and five older ones: death-spawn children appear one by one with their own delay, co-op assist timeouts count the entrants still in the queue, and three layer-trait / resistance fixes from the client's buff templates (enemy-killed-in-range traits use the base attack range, 周围八格 stun / sleep traits count an enemy on the carrier's tile, resistance shortens only the statuses the client marks as resistable).
-- Results above: v0.3.2 (econ-v0.3.2, the economy net trained 77 more iterations of 10,000 games on this engine, + placement-v0.2.0, release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules and the 投机骰子 ban: 98.1% mean hidden-core clear rate over all six cores and all games, 1.1% eliminated before the Final Assault, 98.7% Final Assault wins; paired against v0.3.1 on the same games +0.38 ± 0.35 points (95%). v0.3.1 with the same rules: 97.7% mean, 1.2% eliminated before the Final Assault, 98.6% Final Assault wins (97.9% under PR #12's rules; PR #13's timing rules cost −0.23 ± 0.15 points, paired; this version's layer-trait and resistance fixes change it by +0.03 ± 0.04). Under the rules of the v0.3.1 release (25 combat fixes), same seeds: v0.3.1 98.5%, v0.3.0 (econ-v0.3.0 + placement-v0.1.0) 96.0% (96.6% under the rules of its own release). The gain comes from the new placement generator: with placement-v0.2.0 the two economy nets do not differ measurably (1,000 paired games, −0.2 ± 0.4 points). Skills are fixed by hand
+- v0.4.0 (econ-v0.4.0 + placement-v0.3.0 + the two layer tables), 10,000 games a side, greedy, the same seeds for both nets, both with placement-v0.3.0, ± = 95%. Solo 规程 20 at the real game's enemy speed (`SH_REAL_FIXES=all`, easier than the formal test's default ×1.3, so not comparable with the v0.3.2 numbers below): mean hidden-core clear rate 98.0% against v0.3.2's 98.9% (−0.92 ± 0.28), Final Assault wins 98.9% / 99.4%: **slightly below v0.3.2 in solo**. Co-op 终极模拟, one seat (复奏) played by the net and three by rule bots (not in this repository), leader HP fixed for four players and the Hidden Core open to two or more living players: Hidden Core cleared 66.6% / 56.2% (+10.4 ± 1.1), Final Assault wins 84.5% / 78.7% (+5.8 ± 1.0). Under the real game's rules (more than 1,200 team layers to enter, leader HP by living players; the engine's default) v0.4.0 clears the Hidden Core in 71.4 ± 0.9% and wins the Final Assault in 92.3 ± 0.5%. Since these runs summons may no longer stand on a 射击台, which changes about one solo game in 200 (`SH_TOKEN_PLATFORM=1`: as measured).
+- v0.3.2 results (econ-v0.3.2, the economy net trained 77 more iterations of 10,000 games on this engine, + placement-v0.2.0, release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules and the 投机骰子 ban: 98.1% mean hidden-core clear rate over all six cores and all games, 1.1% eliminated before the Final Assault, 98.7% Final Assault wins; paired against v0.3.1 on the same games +0.38 ± 0.35 points (95%). v0.3.1 with the same rules: 97.7% mean, 1.2% eliminated before the Final Assault, 98.6% Final Assault wins (97.9% under PR #12's rules; PR #13's timing rules cost −0.23 ± 0.15 points, paired; this version's layer-trait and resistance fixes change it by +0.03 ± 0.04). Under the rules of the v0.3.1 release (25 combat fixes), same seeds: v0.3.1 98.5%, v0.3.0 (econ-v0.3.0 + placement-v0.1.0) 96.0% (96.6% under the rules of its own release). The gain comes from the new placement generator: with placement-v0.2.0 the two economy nets do not differ measurably (1,000 paired games, −0.2 ± 0.4 points). Skills are fixed by hand
   per operator; only the 复奏 strategy was trained.
 - On the unmodified web remake (upstream dev 7c8cb5db, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with v0.3.1: 0.2% eliminated before the Final Assault, 99.7% Final Assault wins, 98.8% of games clear their own hidden core (95% CI 97.9–99.3%), with placement-v0.2.0's greedy layout and no fielded summons. To reproduce: `scripts/fetch_upstream.sh --dev` (upstream dev 7c8cb5db, unmodified), put econ-v0.3.1 (+ .json) and placement-v0.2.0.pt in `models/`, then
   `SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 1000 9700000 8` (needs Node.js 22+ and uv; results and `stats.md` in `runs/upeval/v0.3.1/`).
-- These results were measured on the engine of the v0.3.2 release; the Tombstone fix (PR #19), the ten rules that follow the web remake (r120–r128), the rule fixes of PR #21, `wflsame` and `shieldchain` have not been through the formal test yet.
+- The v0.3.2 and older results were measured on the engine of the v0.3.2 release; the Tombstone fix (PR #19), the ten rules that follow the web remake (r120–r128), the rule fixes of PR #21, `wflsame` and `shieldchain` came later; the v0.4.0 runs include them.
 - v0.3.0, v0.3.1 and v0.3.2 read map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it. The web-remake result is v0.3.1's; v0.3.2 has not been run there with placement-v0.2.0.
 - `env.sh` keeps the release ban on equipping 投机骰子. Set `SH_EQUIP_BAN=` to consume the die and choose one of three
   commands. The opening strategy persists. Use `ECON_CMD_CAND=1` for active commands. For solo training with a fixed
