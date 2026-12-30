@@ -6,16 +6,21 @@
 //!   "dmg", "surv", "pen"}: the lineup score the prep's last decision had (absent: the board's now), "tm"? (co-op): {"u": TM_N × TM_UNITS × TM_UI ints, "f":
 //!   TM_N × TM_F floats (econ/team.rs), "held": [[base chess id, copies], …]: the pool copies the three teammates hold, "items"?: [[base item id, copies], …]:
 //!   the pieces of equipment they hold (an advanced one counts 2), the four seats' stock being one}, "summons"? (true): lay summons out, "overflow"? (false),
-//!   "trial"? (as ECON_LAYOUT_TRIAL says): see prepfin::Opts}
+//!   "trial"? (as ECON_LAYOUT_TRIAL says): see prepfin::Opts, "search"? (as ECON_LAYOUT_SEARCH, ECON_LAYOUT_UNITE and ECON_BOSS_SEARCH say): true: step 7
+//!   (crate::prepsearch), with those switches' numbers or their defaults, false: none, "unite"? (true): false: a normal round's search without the 联防 stage, "ms"?: how
+//!   long the search may take (prepsearch::MS), "mates"? (co-op, a leader round's search needs it): the three teammates, each null (out) or {"lp", "band", "level":
+//!   the shop's, "board": [["r,c", piece], …] with "k", "id", "it", "d" of a piece as below, "layers": {bond: layers}, "diy"?}, "teamLp"? (the Hidden Core):
+//!   the team's life, absent: the seats' "lp" together}
 //! Answer {"id", "swaps": [[uid that comes in, uid that goes out], …], "board": [[uid, "r,c", facing, "chess" | "token" | "item", id, summoner's uid], …],
 //!   "links": the state's "econLinks" from here on (who faces whom, by the built-in layout: an input of the net, so the next request brings it back as it is),
-//!   "sw", "pick", "lc": the steps' records, "check": {"bonds", "cap"}: where the rebuilt seat differs from the "bonds" and "cap" the state brought along
+//!   "sw", "pick", "lc": the steps' records, "search": step 7's (crate::search::run, crate::prepsearch::leader; {"why"} or {"error"}: none, the board is step 6's; null:
+//!   not asked for), "check": {"bonds", "cap"}: where the rebuilt seat differs from the "bonds" and "cap" the state brought along
 //!   (empty, 0: nowhere), "ms"} or {"id", "error"}
 //! A front end carries out the swaps, then puts every piece where "board" has it. A summon taken off a stack has a new uid; its row's last entry and id tell
 //! which stack.
 //!
 //! The state: `state` writes it, `game` reads it. SH_PREP_DUMP=<file> makes every real-battle match (env.rs, coop.rs) append its preps: {"q": request, "a": {"board",
-//! "links", "sw", "lc"} as the match went on}, for examples and to check a front end against. Fields:
+//! "links", "sw", "lc", "search"} as the match went on; a leader round's before ECON_BOSS_SEARCH}, for examples and to check a front end against. Fields:
 //!   seed, round, band, lp, funds, pendingFunds, uidSeq (the largest uid in use), level under shop: {level, upgradePrice, freeRefreshes, frozen, slots: [null |
 //!   {kind, id, basePrice, frozen, sold}]}
 //!   stage, factions, bossId, hiddenBossId, typeSlots, picks: [null | {round, type, key, normal, elite, fly, firstHalf}]: the match's waves (waves::Setup)
@@ -186,6 +191,27 @@ pub fn state(g: &Game) -> Value {
     }
     v
 }
+/// uids of teammate j's pieces start here × j
+pub const FAR: u32 = 1_000_000;
+/// the state of teammate `j` (1 …) from the front end's own, `st`, and what the screen shows of it, `m` (module comment, "mates"): the match's part is `st`'s, what nobody else
+/// sees (its cards, 整备区, funds) is left out
+pub fn mate(st: &Value, m: &Value, j: usize) -> Value {
+    let mut v = st.clone();
+    let mut u = FAR * j as u32;
+    let mut row = |x: &Value| {
+        let mut p = x[1].clone();
+        u += 1; p["u"] = json!(u);
+        for y in p.get_mut("it").and_then(|y| y.as_array_mut()).into_iter().flatten() { u += 1; y["u"] = json!(u); y["k"] = json!("item"); }
+        json!([x[0], p])
+    };
+    let rows: Vec<Value> = list(m, "board").iter().filter(|x| s(&x[1], "k") != Some("token")).map(&mut row).collect();
+    for k in ["hand", "temp", "effects", "bounties", "econLinks", "tempDue", "diyStock", "commandMarks", "tiles"] { v[k] = json!([]); }
+    for k in ["bondCountBonus", "counters", "econAcc", "rc", "stats"] { v[k] = json!({}); }
+    for k in ["command", "cap", "bonds"] { v[k] = Value::Null; }
+    for (k, x) in [("lp", json!(f(m, "lp"))), ("band", m["band"].clone()), ("board", Value::Array(rows)), ("layers", m["layers"].clone()), ("diy", m["diy"].clone()), ("uidSeq", json!(FAR * 4)), ("funds", json!(0)), ("pendingFunds", json!(0)),
+        ("shop", json!({ "level": m.get("level").cloned().unwrap_or(json!(1)) }))] { v[k] = x; }
+    v
+}
 /// a request of the seat as it stands ("overflow" true: the match's own prep end resolves the queue)
 pub fn request(g: &Game, st: &St, score: Option<(f64, f64, f64, f64)>) -> Value {
     let mut q = json!({ "st": state(g), "us": { "refreshes": st.refreshes, "buys": st.buys, "sells": st.sells, "steps": st.steps }, "overflow": true });
@@ -200,9 +226,10 @@ pub fn board(g: &Game) -> Value { Value::Array(g.board.v.iter().map(|(k, p)| jso
 /// SH_PREP_DUMP (module comment)
 pub fn dump_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| std::env::var("SH_PREP_DUMP").map(|v| !v.is_empty()).unwrap_or(false)) }
 /// one line of it: the request made before the prep end, and the seat after it
-pub fn dump(q: Value, g: &Game, sw: &[Value], lc: Option<&Value>) {
+pub fn dump(q: Value, g: &Game, sw: &[Value], lc: Option<&Value>, search: Option<&Value>) {
     static F: std::sync::OnceLock<std::sync::Mutex<std::fs::File>> = std::sync::OnceLock::new();
-    let l = json!({ "q": q, "a": { "board": board(g), "links": g.econ_links, "sw": sw.iter().filter(|x| x["r"] == json!(g.round)).collect::<Vec<_>>(), "lc": lc.filter(|x| x["r"] == json!(g.round)) } }).to_string() + "\n";
+    let now = |x: &&Value| x["r"] == json!(g.round);
+    let l = json!({ "q": q, "a": { "board": board(g), "links": g.econ_links, "sw": sw.iter().filter(now).collect::<Vec<_>>(), "lc": lc.filter(now), "search": search.filter(now) } }).to_string() + "\n";
     let f = F.get_or_init(|| { let p = std::env::var("SH_PREP_DUMP").unwrap(); std::sync::Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&p).unwrap_or_else(|e| panic!("SH_PREP_DUMP {p}: {e}"))) });
     let _ = f.lock().unwrap().write_all(l.as_bytes());
 }
@@ -228,8 +255,41 @@ fn check(g: &Game, v: &Value) -> Value {
     }
     json!({ "bonds": off, "cap": if v.get("cap").is_some() { g.deploy_cap() - i(v, "cap") } else { 0 } })
 }
+/// step 7 on the board of step 6: its record, null when it was not asked for. A battle that cannot be fought costs the search, not the layout
+fn search(sh: &'static Shared, gc: &crate::teach::GenCfg, g: &mut Game<'static>, q: &Value, placed: &crate::teach::Plan) -> Value {
+    let want = q.get("search").and_then(|x| x.as_bool());
+    if want == Some(false) { return Value::Null; }
+    let (ask, r) = (want == Some(true), g.round);
+    let set = |e: String| json!({ "r": r, "error": e });
+    let (sc, un, bc) = match (crate::search::env(), crate::search::env_unite(), crate::coop::leader::env()) {
+        (Ok(a), Ok(b), Ok(c)) => (a.or(ask.then(Default::default)), b.or(ask.then(Default::default)), c.or(ask.then(Default::default))),
+        (a, b, c) => return set([a.err(), b.err(), c.err()].into_iter().flatten().collect::<Vec<_>>().join("; ")),
+    };
+    let boss = g.wave.is_none();
+    let mates = list(q, "mates");
+    if if boss { bc.is_none() } else { sc.is_none() } { return Value::Null; }
+    if boss && sh.d.is_solo() { return json!({ "r": r, "why": "solo" }); }
+    if boss && mates.is_empty() { return json!({ "r": r, "why": "mates" }); }
+    let mut t = g.clone();
+    let view = crate::diy::take_view();
+    crate::diy::put_view(view.clone());
+    let run = std::panic::AssertUnwindSafe(|| {
+        let st = if boss { state(&t) } else { Value::Null };
+        let team: Vec<Option<Value>> = if boss { mates.iter().take(crate::coop::SEATS - 1).enumerate().map(|(j, m)| (f(m, "lp") > 0.0).then(|| mate(&st, m, j + 1))).collect() } else { vec![] };
+        let a = crate::prepsearch::Ask { ms: q.get("ms").and_then(|x| x.as_u64()), unite: q.get("unite").and_then(|x| x.as_bool()).unwrap_or(true), mates: crate::econ::team::current().map(|t| t.living()).unwrap_or(0),
+            team: &team, team_lp: q.get("teamLp").and_then(|x| x.as_f64()), placed: Some(placed) };
+        if boss { crate::prepsearch::leader(sh, gc, &mut t, &bc.unwrap(), &a) } else { Ok(crate::prepsearch::normal(sh, &mut t, &sc.unwrap(), un.as_ref(), &a).unwrap_or(Value::Null)) }
+    });
+    let out = std::panic::catch_unwind(run);
+    crate::diy::put_view(view);   // (the seat's own, whatever broke off)
+    match out {
+        Ok(Ok(x)) => { *g = t; x }
+        Ok(Err(e)) => set(e),
+        Err(e) => set(e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()),
+    }
+}
 /// one request with the engine's own forward of Shared's net
-pub fn answer(sh: &Shared, gc: &crate::teach::GenCfg, q: &Value) -> Result<Value, String> {
+pub fn answer(sh: &'static Shared, gc: &crate::teach::GenCfg, q: &Value) -> Result<Value, String> {
     let _view = crate::diy::ViewGuard::new();
     let t0 = std::time::Instant::now();
     let net = sh.attn.as_ref().ok_or("no attention net")?;
@@ -245,8 +305,9 @@ pub fn answer(sh: &Shared, gc: &crate::teach::GenCfg, q: &Value) -> Result<Value
     let p = Prep { st: St { refreshes: i(us, "refreshes"), buys: i(us, "buys"), sells: i(us, "sells"), steps: i(us, "steps") }, score: q.get("sc").filter(|x| x.is_object()).map(|x| (f(x, "total"), f(x, "dmg"), f(x, "surv"), f(x, "pen"))) };
     let o = Opts { summons: q.get("summons").and_then(|x| x.as_bool()).unwrap_or(true), overflow: b(q, "overflow"), trial: q.get("trial").and_then(|x| x.as_bool()) };
     let mut logits = prepfin::forward(net);
-    let Fin { swapped, sw, pick, lc } = prepfin::finish(&mut g, &Tables { tabs: &sh.tabs, score: &sh.score, gains: &sh.gains }, gc, &p, o, &mut Net { swap: net.has_swap(), lay: net.has_lay(), logits: &mut logits })?;
-    Ok(json!({ "swaps": swapped, "board": board(&g), "links": g.econ_links, "sw": sw, "pick": pick, "lc": lc, "check": chk, "ms": t0.elapsed().as_millis() as u64 }))
+    let Fin { swapped, sw, pick, lc, placed } = prepfin::finish(&mut g, &Tables { tabs: &sh.tabs, score: &sh.score, gains: &sh.gains }, gc, &p, o, &mut Net { swap: net.has_swap(), lay: net.has_lay(), logits: &mut logits })?;
+    let se = search(sh, gc, &mut g, q, &placed);
+    Ok(json!({ "swaps": swapped, "board": board(&g), "links": g.econ_links, "sw": sw, "pick": pick, "lc": lc, "search": se, "check": chk, "ms": t0.elapsed().as_millis() as u64 }))
 }
 /// the command (module comment)
 pub fn serve(net: &str) {
@@ -262,7 +323,7 @@ pub fn serve(net: &str) {
         }
         return;
     }
-    let sh = Shared::load_mode(Some(net), &mode);
+    let sh: &'static Shared = Box::leak(Box::new(Shared::load_mode(Some(net), &mode)));   // (the search's threads hold it)
     let (swap, lay) = sh.attn.as_ref().map(|n| (n.has_swap(), n.has_lay())).unwrap_or((false, false));
     let gc = crate::teach::GenCfg::from_env();
     let mut miss = prepfin::missing(swap, lay);
@@ -276,7 +337,7 @@ pub fn serve(net: &str) {
         if line.trim().is_empty() { continue; }
         let q: Value = match serde_json::from_str(&line) { Ok(q) => q, Err(e) => { say(json!({ "error": format!("not JSON: {e}") })); continue; } };
         let r = if !miss.is_empty() { Err(miss.join("; ")) } else {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&sh, gc.as_ref().unwrap(), &q)))
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(sh, gc.as_ref().unwrap(), &q)))
                 .unwrap_or_else(|p| Err(format!("panic: {}", p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())))
         };
         let mut a = r.unwrap_or_else(|e| json!({ "error": e }));

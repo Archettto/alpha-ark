@@ -1990,6 +1990,21 @@ fn legal_plan(g: &mut Game, pv: &Value) -> Option<Plan> {
     if summon_change(g, &pl) { realize_plan(&mut g.clone(), &pl).ok()?; } else if gen_check(g, plan_out(&pl).as_array()?).is_some() { return None; }
     Some(pl)
 }
+/// up to `k` layouts sampled from the placement model for the board as it stands, legal, distinct and none of them the board's own; empty without a model
+pub fn gen_samples(g: &mut Game, k: usize) -> Vec<Plan> {
+    let Some(gc) = GenCfg::from_env() else { return vec![] };
+    let (wave, boss) = prep_wave(g);
+    let st = sm_state(g, &wave, boss);
+    let own = sig_of(&board_plan(g));
+    let seed = (g.seed ^ 0x6c63_6d72).wrapping_mul(2654435761) ^ (g.round as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
+    let mut out: Vec<Plan> = vec![];
+    if let Ok((200, _, Some(r))) = gen_post(g, &gc, &json!({ "state": st, "seed": seed, "mode": "a", "K": k, "plans": true })) {
+        for pv in r.get("plans").and_then(|x| x.as_array()).into_iter().flatten() {
+            if let Some(pl) = legal_plan(g, pv) { let s = sig_of(&pl); if s != own && !out.iter().any(|c| sig_of(c) == s) { out.push(pl); } }
+        }
+    }
+    out
+}
 /// the placement model's best layout under a layer plan's relations (crate::theory::links; gen.rs "rel", greedy); None: no legal one
 pub fn gen_rel_best(g: &mut Game, links: &[crate::theory::Link]) -> Option<Plan> {
     let gc = GenCfg::from_env()?;

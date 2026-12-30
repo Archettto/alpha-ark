@@ -228,6 +228,7 @@ English summary: [below](#english).
 | `ECON_FACE_GEAR=1` | 铃兰、塞雷娅没有能叠层的对象时，朝向能给装备、免费刷新或资金的干员。 |
 | `ECON_NO_LINK=1` | 经济决策里不再有「朝向谁」这种选择，由叠层方案和站位模型决定。 |
 | `ECON_LAYOUT_TRIAL=10:1:0.1` | **试打**，可选，默认关闭，正式测试脚本也不会自己打开。普通回合开打前先用最终布置模拟一场，掉血或叠层明显不够时，再试最多 10 种小改动，换成其中最好的（[说明](engine/PREPFIN.md#试打)）。 |
+| `ECON_LAYOUT_SEARCH=80:3:6:16:4`、`ECON_BOSS_SEARCH=32:3:6:12` | **搜索**，可选，默认关闭，正式测试脚本也不会自己打开。用几百场模拟改进普通回合、联合模拟首领回合的布置，比试打更强，也慢得多（[说明](engine/PREPFIN.md#搜索)）。 |
 | `ECON_STAKE_TAB`、`ECON_GEN_RS_NORMAL` | 叠层表（单人和联合模拟各一张）；普通回合的站位模型（`ECON_GEN_RS` 只用于首领回合）。用 placement-v0.3.0 时两处填同一个文件。 |
 
 接入实机或别的前端时，用 `sh_env prepfin` 一次完成换人、选方案和站位。前端开发者先看 [`engine/FRONTEND.md`](engine/FRONTEND.md)（要改什么、怎么验收），字段说明见 [`engine/PREPFIN.md`](engine/PREPFIN.md)。
@@ -292,6 +293,17 @@ placement-v0.3.0 就是 `SHGENRS5`，首领回合和普通回合共用一个文�
 
 - 单人这时和 v0.3.2 没有可测的差别（平均通过率 −0.12 ± 0.23）。v0.3.2 没有叠层方案输入，不能试打。
 - 联合模拟的条件和上面那张表相同；另外三个座位不试打。
+
+**打开搜索**（`ECON_LAYOUT_SEARCH=80:3:6:16:4 ECON_BOSS_SEARCH=32:3:6:12`，不开试打），10000 局联合模拟：
+
+| v0.4.0，联合模拟终极模拟，按实机规则 | 搜索 | 不搜索 | 差 |
+|---|---|---|---|
+| 隐藏核心通过率（全部对局） | **83.0%** | 71.4% | +11.6 ± 0.9 |
+| 突袭通过 | **98.2%** | 92.3% | +5.9 ± 0.5 |
+
+- 只有模型打的那个座位搜索，另外三个座位是规则机器人（不在本仓库里），所以这张表不能用本仓库复现。
+- 很慢：一局平均多用约 5 分钟 CPU 时间。
+- 单人没有测过成绩。单人的首领回合没有搜索。
 
 复现单人的两列（在第一行前面加 `ECON_LAYOUT_TRIAL=10:1:0.1` 就是试打那一列）：
 
@@ -489,7 +501,9 @@ by Hypergryph or Yostar; non-commercial use only.**
   bring different bonds their layers (`ECON_LAYOUT_CHOICE`), laid out by the placement model (`ECON_LAYOUT_PLACE`). They need a placement model with the header `SHGENRS5`, which reads the
   ways the enemies really take (placement-v0.3.0, for leader and normal rounds alike), and a layer table (solo and co-op have their own). `formal_test.sh` sets every switch by itself; for `sh_env`, `source scripts/plan_env.sh "$ECON_GEN_RS" "$LAYER_TAB"` after `env.sh`. Nets up to econ-v0.3.2 need none of it.
   Optional, off by default: `ECON_LAYOUT_TRIAL=10:1:0.1` tries the final layout of a normal round in a battle of its own and, when it loses LP or layers, up to ten small changes of it
-  (10000 matches each: solo six-core mean 98.0 → 98.8%, co-op Hidden Core 66.6 → 70.1%). Front ends: `sh_env prepfin <net> <placement>
+  (10000 matches each: solo six-core mean 98.0 → 98.8%, co-op Hidden Core 66.6 → 70.1%).
+  Also optional and off by default, stronger and far slower: `ECON_LAYOUT_SEARCH=80:3:6:16:4` improves the layout of a normal round by several hundred battles, `ECON_BOSS_SEARCH=32:3:6:12` that of a co-op leader round
+  (10000 co-op matches by the real game's rules, one seat searching: Hidden Core 71.4 → 83.0%; solo not measured). Front ends: `sh_env prepfin <net> <placement>
   <table>` takes the seat's state as one JSON line and answers with the swaps and the final layout ([`engine/FRONTEND.md`](engine/FRONTEND.md): what a front end has to change and how to check it, in Chinese; [`engine/PREPFIN.md`](engine/PREPFIN.md): the fields). With `wflsame` on, a second
   华法琳 of one form is now linked to another operator, so a few matches of older nets differ from before.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its
