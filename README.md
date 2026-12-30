@@ -278,11 +278,12 @@ placement-v0.3.0 就是 `SHGENRS5`，首领回合和普通回合共用一个文�
 |---|---|---|---|
 | 4 个规则机器人 | 0%（10000 局里 0 局） | 0.6 ± 0.2% | 0.1 ± 0.1% |
 | **v0.4.0** + 3 个规则机器人 | **71.4 ± 0.9%** | 92.3 ± 0.5% | 81.2 ± 0.8% |
+| **v0.4.0，打开试打** + 3 个规则机器人 | **74.5 ± 0.9%** | 94.6 ± 0.4% | 84.7 ± 0.7% |
 | **v0.4.0，打开搜索** + 3 个规则机器人 | **83.0 ± 0.7%** | 98.2 ± 0.3% | 89.9 ± 0.6% |
 
 - 实机规则：全队总层数超过 1200 才能进隐藏核心，首领血量按剩余人数。这也是引擎的默认规则。
 - 规则机器人不用模型，按固定规则买卖和排兵；表里的机器人不预演战斗。让它们每次整备先预演 6 场（策略随机），4 个机器人的突袭通过率是 5.0 ± 0.4%，隐藏核心 10000 局里过了 1 局。
-- 搜索见下面「打开搜索」；只有模型打的座位搜索。
+- 试打和搜索见下面「打开试打」「打开搜索」；只有模型打的座位试打或搜索。
 
 和 v0.3.2 比（队友同样是 3 个规则机器人）：
 
@@ -301,11 +302,11 @@ placement-v0.3.0 就是 `SHGENRS5`，首领回合和普通回合共用一个文�
 | 单人：6 个隐藏核心的平均通过率 | **98.8%** | 98.0% | +0.79 ± 0.24 |
 | 单人：6 个隐藏核心全清 | **96.4%** | 95.5% | +0.86 ± 0.40 |
 | 单人：突袭通过 | **99.5%** | 98.9% | +0.62 ± 0.22 |
-| 联合模拟：隐藏核心通过率 | **70.1%** | 66.6% | +3.5 ± 0.8 |
-| 联合模拟：突袭通过 | **87.4%** | 84.5% | +2.9 ± 0.7 |
+| 联合模拟，按实机规则：隐藏核心通过率 | **74.5%** | 71.4% | +3.0 ± 0.8 |
+| 联合模拟，按实机规则：突袭通过 | **94.6%** | 92.3% | +2.3 ± 0.5 |
 
 - 单人这时和 v0.3.2 没有可测的差别（平均通过率 −0.12 ± 0.23）。v0.3.2 没有叠层方案输入，不能试打。
-- 联合模拟的规则和上面同 v0.3.2 比的那张表相同，队友也是 3 个规则机器人，它们不试打。
+- 联合模拟的队友是 3 个规则机器人，它们不试打。
 
 **打开搜索**（`ECON_LAYOUT_SEARCH=80:3:6:16:4 ECON_BOSS_SEARCH=32:3:6:12`，不开试打），10000 局联合模拟：
 
@@ -479,7 +480,7 @@ by Hypergryph or Yostar; non-commercial use only.**
   enemy scaling, the real game's equipment-row / reward-offer / shop-lock / bench rules, upstream's dev-branch fixes (`SH_COCOON_FIX`,
   `SH_DEV_FIXES`), and fixes for remake bugs upstream has not fixed yet (`SH_REAL_FIXES`: 52 fixes, 25 of them in v0.3.1; ten follow the web remake's dev branch, r120–r128, and are marked `[web rNNN]` in the code; the last two are `wflsame`, two 华法琳 of one form facing one operator give one copy of the trait, and `shieldchain`, the attacks and jumps of the hidden 鳍 are ranged even at contact, so 薇薇安娜's melee-only shield does not stop them; the others come from the game's data tables, the PC client's resources and recorded real matches; attack, skill and enemy timing from the client's action events and the gun charge: `SH_STRIKE_PROFILE`, `SH_ENEMY_TIMING`, `SH_GUN_*`; `SH_LIVE_LAYERS`: two
   bond-layer traits). The standard build fixes the combat rules on and reads only the move-speed switch (`SH_SOLO_MOVE=0` or `-solomove` keeps the ×1.3); the other switches work in a build with `--features audit-switches`. Changes without a switch: the default rule fixes and the seven added skill choices of PR #21 (`engine/CALIBRATION.md`; its opt-in timing profile for ordinary battles is `SH_CALIBRATION=full`, off in training and the formal test), and five older ones: death-spawn children appear one by one with their own delay, co-op assist timeouts count the entrants still in the queue, and three layer-trait / resistance fixes from the client's buff templates (enemy-killed-in-range traits use the base attack range, 周围八格 stun / sleep traits count an enemy on the carrier's tile, resistance shortens only the statuses the client marks as resistable).
-- v0.4.0 (econ-v0.4.0 + placement-v0.3.0 + the two layer tables), 10,000 games a side, greedy, the same seeds for both nets, both with placement-v0.3.0, ± = 95%. Solo 规程 20 at the real game's enemy speed (`SH_REAL_FIXES=all`, easier than the formal test's default ×1.3, so not comparable with the v0.3.2 numbers below): mean hidden-core clear rate 98.0% against v0.3.2's 98.9% (−0.92 ± 0.28), Final Assault wins 98.9% / 99.4%: **slightly below v0.3.2 in solo**. Co-op 终极模拟: **the net plays one seat (复奏), its three teammates are rule bots** (not in this repository). Under the real game's rules (more than 1,200 team layers to enter the Hidden Core, leader HP by living players; the engine's default), Hidden Core cleared / Final Assault won: four rule bots 0% (0 of 10,000) / 0.6 ± 0.2%, v0.4.0 with three rule bots 71.4 ± 0.9% / 92.3 ± 0.5%, the same with the search on for the net's seat 83.0 ± 0.7% / 98.2 ± 0.3%. These bots rehearse no battles; with six rehearsals a prep (random strategies), four of them reach 1 of 10,000 / 5.0 ± 0.4%. Against v0.3.2, also with three rule bots but with leader HP fixed for four players and the Hidden Core open to two or more living players (not comparable with the rates before): Hidden Core 66.6% / 56.2% (+10.4 ± 1.1), Final Assault 84.5% / 78.7% (+5.8 ± 1.0). Since these runs summons may no longer stand on a 射击台, which changes about one solo game in 200 (`SH_TOKEN_PLATFORM=1`: as measured).
+- v0.4.0 (econ-v0.4.0 + placement-v0.3.0 + the two layer tables), 10,000 games a side, greedy, the same seeds for both nets, both with placement-v0.3.0, ± = 95%. Solo 规程 20 at the real game's enemy speed (`SH_REAL_FIXES=all`, easier than the formal test's default ×1.3, so not comparable with the v0.3.2 numbers below): mean hidden-core clear rate 98.0% against v0.3.2's 98.9% (−0.92 ± 0.28), Final Assault wins 98.9% / 99.4%: **slightly below v0.3.2 in solo**. Co-op 终极模拟: **the net plays one seat (复奏), its three teammates are rule bots** (not in this repository). Under the real game's rules (more than 1,200 team layers to enter the Hidden Core, leader HP by living players; the engine's default), Hidden Core cleared / Final Assault won: four rule bots 0% (0 of 10,000) / 0.6 ± 0.2%, v0.4.0 with three rule bots 71.4 ± 0.9% / 92.3 ± 0.5%, with the trial on for the net's seat 74.5 ± 0.9% / 94.6 ± 0.4%, with the search instead 83.0 ± 0.7% / 98.2 ± 0.3%. These bots rehearse no battles; with six rehearsals a prep (random strategies), four of them reach 1 of 10,000 / 5.0 ± 0.4%. Against v0.3.2, also with three rule bots but with leader HP fixed for four players and the Hidden Core open to two or more living players (not comparable with the rates before): Hidden Core 66.6% / 56.2% (+10.4 ± 1.1), Final Assault 84.5% / 78.7% (+5.8 ± 1.0). Since these runs summons may no longer stand on a 射击台, which changes about one solo game in 200 (`SH_TOKEN_PLATFORM=1`: as measured).
 - v0.3.2 results (econ-v0.3.2, the economy net trained 77 more iterations of 10,000 games on this engine, + placement-v0.2.0, release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules and the 投机骰子 ban: 98.1% mean hidden-core clear rate over all six cores and all games, 1.1% eliminated before the Final Assault, 98.7% Final Assault wins; paired against v0.3.1 on the same games +0.38 ± 0.35 points (95%). v0.3.1 with the same rules: 97.7% mean, 1.2% eliminated before the Final Assault, 98.6% Final Assault wins (97.9% under PR #12's rules; PR #13's timing rules cost −0.23 ± 0.15 points, paired; this version's layer-trait and resistance fixes change it by +0.03 ± 0.04). Under the rules of the v0.3.1 release (25 combat fixes), same seeds: v0.3.1 98.5%, v0.3.0 (econ-v0.3.0 + placement-v0.1.0) 96.0% (96.6% under the rules of its own release). The gain comes from the new placement generator: with placement-v0.2.0 the two economy nets do not differ measurably (1,000 paired games, −0.2 ± 0.4 points). Skills are fixed by hand
   per operator; only the 复奏 strategy was trained.
 - On the unmodified web remake (upstream dev 7c8cb5db, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with v0.3.1: 0.2% eliminated before the Final Assault, 99.7% Final Assault wins, 98.8% of games clear their own hidden core (95% CI 97.9–99.3%), with placement-v0.2.0's greedy layout and no fielded summons. To reproduce: `scripts/fetch_upstream.sh --dev` (upstream dev 7c8cb5db, unmodified), put econ-v0.3.1 (+ .json) and placement-v0.2.0.pt in `models/`, then
@@ -514,7 +515,7 @@ by Hypergryph or Yostar; non-commercial use only.**
   bring different bonds their layers (`ECON_LAYOUT_CHOICE`), laid out by the placement model (`ECON_LAYOUT_PLACE`). They need a placement model with the header `SHGENRS5`, which reads the
   ways the enemies really take (placement-v0.3.0, for leader and normal rounds alike), and a layer table (solo and co-op have their own). `formal_test.sh` sets every switch by itself; for `sh_env`, `source scripts/plan_env.sh "$ECON_GEN_RS" "$LAYER_TAB"` after `env.sh`. Nets up to econ-v0.3.2 need none of it.
   Optional, off by default: `ECON_LAYOUT_TRIAL=10:1:0.1` tries the final layout of a normal round in a battle of its own and, when it loses LP or layers, up to ten small changes of it
-  (10000 matches each: solo six-core mean 98.0 → 98.8%, co-op Hidden Core with three rule bots 66.6 → 70.1%).
+  (10000 matches each: solo six-core mean 98.0 → 98.8%, co-op Hidden Core by the real game's rules with three rule bots 71.4 → 74.5%).
   Also optional and off by default, stronger and far slower: `ECON_LAYOUT_SEARCH=80:3:6:16:4` improves the layout of a normal round by several hundred battles, `ECON_BOSS_SEARCH=32:3:6:12` that of a co-op leader round
   (10000 co-op matches by the real game's rules, three rule bots as teammates, only the net's seat searching: Hidden Core 71.4 → 83.0%; solo not measured). Front ends: `sh_env prepfin <net> <placement>
   <table>` takes the seat's state as one JSON line and answers with the swaps and the final layout ([`engine/FRONTEND.md`](engine/FRONTEND.md): what a front end has to change and how to check it, in Chinese; [`engine/PREPFIN.md`](engine/PREPFIN.md): the fields). With `wflsame` on, a second
