@@ -44,6 +44,7 @@ pub mod ways;
 pub mod laychoice;
 pub mod prepsim;
 pub mod swapchoice;
+pub mod trial;
 pub mod prepfin;
 pub mod prepjson;
 pub mod curriculum;

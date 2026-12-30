@@ -5,8 +5,8 @@
 //! Request {"id"?, "st": the seat's state (below), "us": {"refreshes", "buys", "sells", "steps"}: the prep's counters (econ::encode::St), "sc"?: {"total",
 //!   "dmg", "surv", "pen"}: the lineup score the prep's last decision had (absent: the board's now), "tm"? (co-op): {"u": TM_N × TM_UNITS × TM_UI ints, "f":
 //!   TM_N × TM_F floats (econ/team.rs), "held": [[base chess id, copies], …]: the pool copies the three teammates hold, "items"?: [[base item id, copies], …]:
-//!   the pieces of equipment they hold (an advanced one counts 2), the four seats' stock being one}, "summons"? (true): lay summons out, "overflow"? (false):
-//!   see prepfin::Opts}
+//!   the pieces of equipment they hold (an advanced one counts 2), the four seats' stock being one}, "summons"? (true): lay summons out, "overflow"? (false),
+//!   "trial"? (as ECON_LAYOUT_TRIAL says): see prepfin::Opts}
 //! Answer {"id", "swaps": [[uid that comes in, uid that goes out], …], "board": [[uid, "r,c", facing, "chess" | "token" | "item", id, summoner's uid], …],
 //!   "links": the state's "econLinks" from here on (who faces whom, by the built-in layout: an input of the net, so the next request brings it back as it is),
 //!   "sw", "pick", "lc": the steps' records, "check": {"bonds", "cap"}: where the rebuilt seat differs from the "bonds" and "cap" the state brought along
@@ -243,7 +243,7 @@ pub fn answer(sh: &Shared, gc: &crate::teach::GenCfg, q: &Value) -> Result<Value
     } }
     let us = &q["us"];
     let p = Prep { st: St { refreshes: i(us, "refreshes"), buys: i(us, "buys"), sells: i(us, "sells"), steps: i(us, "steps") }, score: q.get("sc").filter(|x| x.is_object()).map(|x| (f(x, "total"), f(x, "dmg"), f(x, "surv"), f(x, "pen"))) };
-    let o = Opts { summons: q.get("summons").and_then(|x| x.as_bool()).unwrap_or(true), overflow: b(q, "overflow") };
+    let o = Opts { summons: q.get("summons").and_then(|x| x.as_bool()).unwrap_or(true), overflow: b(q, "overflow"), trial: q.get("trial").and_then(|x| x.as_bool()) };
     let mut logits = prepfin::forward(net);
     let Fin { swapped, sw, pick, lc } = prepfin::finish(&mut g, &Tables { tabs: &sh.tabs, score: &sh.score, gains: &sh.gains }, gc, &p, o, &mut Net { swap: net.has_swap(), lay: net.has_lay(), logits: &mut logits })?;
     Ok(json!({ "swaps": swapped, "board": board(&g), "links": g.econ_links, "sw": sw, "pick": pick, "lc": lc, "check": chk, "ms": t0.elapsed().as_millis() as u64 }))

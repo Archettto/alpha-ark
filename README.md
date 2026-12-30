@@ -220,13 +220,14 @@ English summary: [below](#english).
 | `SH_POOL_FEAT=1` | 输入每个干员在共享牌库里还剩多少份。 |
 | `ECON_LAYER_FULL=1` | 盟约层数的输入上限从 300 提高到 999。 |
 | `ECON_SWAP=8:8:3` | 整备结束时，模型可以用整备区的干员替换场上的干员，并看到换完以后各盟约的人数和预计层数。一次整备最多换 3 次。 |
-| `ECON_LAYOUT_CHOICE=5:0` | 模型在最多 5 种布置里挑一种，它们让不同的盟约多叠层。`:0` 表示只看预测，不试打战斗。 |
+| `ECON_LAYOUT_CHOICE=5:0` | 模型在最多 5 种布置里挑一种，它们让不同的盟约多叠层。`:0` 表示挑的时候只看预测。 |
 | `ECON_LAYOUT_PLACE=1` | 挑中的方案由站位模型按方案要求的相邻关系重新摆放。 |
 | `ECON_LAYOUT_BOSS=1` | 首领回合的整备也挑方案。 |
 | `ECON_LAYER_SOLVE=1` | 叠层最多的布置用精确求解（`engine/src/exact.rs`），不用爬山。 |
 | `ECON_PREP_SIM=1` | 整备阶段靠站位加的层数（铃兰、塞雷娅等）直接运行特质得出，不用公式估计。 |
 | `ECON_FACE_GEAR=1` | 铃兰、塞雷娅没有能叠层的对象时，朝向能给装备、免费刷新或资金的干员。 |
 | `ECON_NO_LINK=1` | 经济决策里不再有「朝向谁」这种选择，由叠层方案和站位模型决定。 |
+| `ECON_LAYOUT_TRIAL=10:1:0.1` | **试打**，可选，默认关闭，正式测试脚本也不会自己打开。普通回合开打前先用最终布置模拟一场，掉血或叠层明显不够时，再试最多 10 种小改动，换成其中最好的（[说明](engine/PREPFIN.md#试打)）。 |
 | `ECON_STAKE_TAB`、`ECON_GEN_RS_NORMAL` | 叠层表（单人和联合模拟各一张）；普通回合的站位模型（`ECON_GEN_RS` 只用于首领回合）。用 placement-v0.3.0 时两处填同一个文件。 |
 
 接入实机或别的前端时，用 `sh_env prepfin` 一次完成换人、选方案和站位。前端开发者先看 [`engine/FRONTEND.md`](engine/FRONTEND.md)（要改什么、怎么验收），字段说明见 [`engine/PREPFIN.md`](engine/PREPFIN.md)。
@@ -268,7 +269,7 @@ placement-v0.3.0 就是 `SHGENRS5`，首领回合和普通回合共用一个文�
 | 隐藏核心平均用时（6 个全清的对局） | **24.5 秒** | 26.5 秒 | −2.0 ± 0.2 |
 
 - 单人按实机的敌人移速打（`SH_REAL_FIXES=all`），比正式测试默认的 ×1.3 容易，所以不能和下面 v0.3.2 的表比。每局 6 个隐藏核心都打一遍。
-- **单人的通过率 v0.4.0 比 v0.3.2 略低**，只打单人时可以继续用 econ-v0.3.2，配 placement-v0.3.0。
+- **单人的通过率 v0.4.0 比 v0.3.2 略低**，只打单人时可以打开试打（见下），或继续用 econ-v0.3.2，配 placement-v0.3.0。
 
 | 联合模拟终极模拟 | v0.4.0 | v0.3.2 | 差（同局配对） |
 |---|---|---|---|
@@ -279,14 +280,27 @@ placement-v0.3.0 就是 `SHGENRS5`，首领回合和普通回合共用一个文�
 - 模型打一个座位（复奏），另外三个座位是规则机器人（不在本仓库里）。这张表的首领血量固定按 4 人算，活着 2 人以上就能进隐藏核心。
 - **按实机规则**（全队总层数超过 1200 才能进隐藏核心，首领血量按剩余人数，也是引擎的默认规则），v0.4.0 的隐藏核心通过率是 **71.4 ± 0.9%**，突袭通过 **92.3 ± 0.5%**。
 
-复现单人的两列：
+**打开试打**（`ECON_LAYOUT_TRIAL=10:1:0.1`）以后，v0.4.0 在同样的 10000 局里：
+
+| v0.4.0 | 试打 | 不试打 | 差（同局配对） |
+|---|---|---|---|
+| 单人：6 个隐藏核心的平均通过率 | **98.8%** | 98.0% | +0.79 ± 0.24 |
+| 单人：6 个隐藏核心全清 | **96.4%** | 95.5% | +0.86 ± 0.40 |
+| 单人：突袭通过 | **99.5%** | 98.9% | +0.62 ± 0.22 |
+| 联合模拟：隐藏核心通过率 | **70.1%** | 66.6% | +3.5 ± 0.8 |
+| 联合模拟：突袭通过 | **87.4%** | 84.5% | +2.9 ± 0.7 |
+
+- 单人这时和 v0.3.2 没有可测的差别（平均通过率 −0.12 ± 0.23）。v0.3.2 没有叠层方案输入，不能试打。
+- 联合模拟的条件和上面那张表相同；另外三个座位不试打。
+
+复现单人的两列（在第一行前面加 `ECON_LAYOUT_TRIAL=10:1:0.1` 就是试打那一列）：
 
 ```bash
 SH_REAL_FIXES=all RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.4.0 v0.4.0 10000
 SH_REAL_FIXES=all SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.2 v0.3.2 10000
 ```
 
-测完以后引擎加了一条规则：召唤物不能站在射击台上。所以个别对局会和表里不同（抽查 200 局，v0.4.0 有 1 局不同，v0.3.2 没有）；`SH_TOKEN_PLATFORM=1` 关掉这条规则后，抽查的 v0.4.0 300 局全部相同。
+测完以后引擎加了一条规则：召唤物不能站在射击台上。所以个别对局会和表里不同（抽查 200 局，v0.4.0 有 1 局不同，v0.3.2 没有）；`SH_TOKEN_PLATFORM=1` 关掉这条规则后，抽查的 v0.4.0 300 局（不试打）和 400 局（试打）全部相同。
 
 ### v0.3.2 及更早
 
@@ -473,7 +487,9 @@ by Hypergryph or Yostar; non-commercial use only.**
   `RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.4.0 v0.4.0 10000`. Older economy nets need their placement model named: `GENRS=$PWD/models/placement-v0.2.0.genrs SH_MAP_FEAT=1` for v0.3.1 and v0.3.2, `placement-v0.1.0.genrs` before them.
 - Economy nets with the layer-plan and swap inputs (econ-v0.4.0 on; `"lay"` / `"swap"` in the .json): at the end of a prep the net may swap bench operators in (`ECON_SWAP`) and picks one of up to five layouts that
   bring different bonds their layers (`ECON_LAYOUT_CHOICE`), laid out by the placement model (`ECON_LAYOUT_PLACE`). They need a placement model with the header `SHGENRS5`, which reads the
-  ways the enemies really take (placement-v0.3.0, for leader and normal rounds alike), and a layer table (solo and co-op have their own). `formal_test.sh` sets every switch by itself; for `sh_env`, `source scripts/plan_env.sh "$ECON_GEN_RS" "$LAYER_TAB"` after `env.sh`. Nets up to econ-v0.3.2 need none of it. Front ends: `sh_env prepfin <net> <placement>
+  ways the enemies really take (placement-v0.3.0, for leader and normal rounds alike), and a layer table (solo and co-op have their own). `formal_test.sh` sets every switch by itself; for `sh_env`, `source scripts/plan_env.sh "$ECON_GEN_RS" "$LAYER_TAB"` after `env.sh`. Nets up to econ-v0.3.2 need none of it.
+  Optional, off by default: `ECON_LAYOUT_TRIAL=10:1:0.1` tries the final layout of a normal round in a battle of its own and, when it loses LP or layers, up to ten small changes of it
+  (10000 matches each: solo six-core mean 98.0 → 98.8%, co-op Hidden Core 66.6 → 70.1%). Front ends: `sh_env prepfin <net> <placement>
   <table>` takes the seat's state as one JSON line and answers with the swaps and the final layout ([`engine/FRONTEND.md`](engine/FRONTEND.md): what a front end has to change and how to check it, in Chinese; [`engine/PREPFIN.md`](engine/PREPFIN.md): the fields). With `wflsame` on, a second
   华法琳 of one form is now linked to another operator, so a few matches of older nets differ from before.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its

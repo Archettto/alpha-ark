@@ -180,8 +180,10 @@ thread_local! {
 /// sets it around a seat's decisions (a pool seat: ECON_COOP_POOL_EPS, every other seat 0)
 pub fn set_rand_eps(e: f64) { RAND_EPS.with(|c| c.set(e)); }
 pub fn rand_eps() -> f64 { RAND_EPS.with(|c| c.get()) }
+/// SH_SIMDATA: the battle data
+pub fn simdata_path() -> String { std::env::var("SH_SIMDATA").unwrap_or_else(|_| "scratch/simdata.json".into()) }
 pub fn sim_ctx() -> std::rc::Rc<crate::teach::SimCtx> {
-    SIM.with(|s| s.borrow_mut().get_or_insert_with(|| std::rc::Rc::new(crate::teach::SimCtx::load(&std::env::var("SH_SIMDATA").unwrap_or_else(|_| "scratch/simdata.json".into())))).clone())
+    SIM.with(|s| s.borrow_mut().get_or_insert_with(|| std::rc::Rc::new(crate::teach::SimCtx::load(&simdata_path()))).clone())
 }
 
 /// replay hooks for differential testing: forced actions / layouts from a JS trace

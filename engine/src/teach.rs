@@ -1999,6 +1999,24 @@ pub fn gen_rel_best(g: &mut Game, links: &[crate::theory::Link]) -> Option<Plan>
     if r.get("src").and_then(|x| x.as_str()) != Some("greedy") { return None; }
     legal_plan(g, r.get("plan")?)
 }
+/// the placement model's log probability of every place and facing of each piece of a normal round's layout, the others where they stand (gen.rs mode "local"; crate::trial):
+/// (uid, (tile, facing), log p); a summon's uid is its own on the board, the stack's in the 整备区, and None = it stays there. None: no model, or one that cannot say
+pub fn gen_local(g: &mut Game, plan: &Plan) -> Option<Vec<(u32, Option<(Key, Dir)>, f64)>> {
+    let gc = GenCfg::from_env()?;
+    let (wave, boss) = prep_wave(g);
+    let st = sm_state(g, &wave, boss);
+    let r = match gen_post(g, &gc, &json!({ "state": st, "mode": "local", "layout": plan_out(plan) })) { Ok((200, _, Some(r))) => r, _ => return None };
+    let mut out = vec![];
+    for e in r.get("local")?.as_array()? {
+        let u: u32 = e[0].as_str()?.parse().ok()?;
+        for x in e[1].as_array()? {
+            if x[0] == json!("") { out.push((u, None, x[2].as_f64()?)); continue; }
+            let (a, b) = x[0].as_str()?.split_once(',')?;
+            out.push((u, Some(((a.parse().ok()?, b.parse().ok()?), Dir::parse(x[1].as_str()?)?)), x[2].as_f64()?));
+        }
+    }
+    Some(out)
+}
 /// gen_pick, or at a leader prep with ECON_GEN_SEARCH the best of the generator's candidates by real battles. For evals and real
 /// play only, never training rollouts (no search in training); a board with a 自选 piece keeps gen_pick (eval_boss
 /// has no 自选 path). The JS twin is stronghold-rl exp/teacher2.mjs genSearch (the demo's RL_GEN_SEARCH).

@@ -1564,6 +1564,39 @@ impl GenRs {
         (cur_t, cur_d)
     }
 
+    /// per free operator and summon copy of a layout (`at`: its (tile, facing) entry per slot, tiles · 4: a summon in the 整备区, None: not in the layout), all the
+    /// others standing: the log probability of every entry it may take (a summon: staying in the 整备区 too), one step each → (slot, its entries)
+    #[inline(always)]
+    unsafe fn local<I: Isa>(&self, c: &Ctx, at: &[Option<u32>]) -> Vec<(usize, Vec<(u32, f32)>)> {
+        let f = c.f;
+        let stand = |td: u32| if td as usize >= f.tiles.len() * 4 { (-2, 0) } else { ((td / 4) as i32, (td % 4) as i32) };
+        let mut out = vec![];
+        for (q, &s) in f.fsl.iter().enumerate() {
+            if f.pinned[q] || at[s].is_none() { continue; }
+            let mut cur_t: Vec<i32> = (0..f.sn).map(|s| if f.kind[s] == K_TOKEN { f.tok[s] } else { -1 }).collect();
+            let mut cur_d: Vec<i32> = (0..f.sn).map(|s| if f.kind[s] == K_TOKEN { f.tokd[s] } else { 0 }).collect();
+            for (k, &o) in f.fsl.iter().enumerate() {
+                if f.pinned[k] { cur_t[o] = f.ys[o]; cur_d[o] = f.ds[o]; } else if let (true, Some(td)) = (o != s, at[o]) { (cur_t[o], cur_d[o]) = stand(td); }
+            }
+            let so = self.step::<I>(c, &cur_t, &cur_d);
+            if so.sel[q] { out.push((s, so.rows[q].clone())); }
+        }
+        out
+    }
+    fn local_rows(&self, c: &Ctx, at: &[Option<u32>]) -> Vec<(usize, Vec<(u32, f32)>)> {
+        unsafe {
+            match self.isa {
+                #[cfg(target_arch = "x86_64")]
+                IsaKind::Avx512 => local_avx512(self, c, at),
+                #[cfg(target_arch = "x86_64")]
+                IsaKind::Avx2 => local_avx2(self, c, at),
+                #[cfg(target_arch = "aarch64")]
+                IsaKind::Neon => self.local::<Neon>(c, at),
+                _ => self.local::<Scalar>(c, at),
+            }
+        }
+    }
+
     /// inlined into the run_* entry points, so the whole decode (GELU, norms, softmax: their mul_add) compiles with that
     /// entry's instruction set
     #[inline(always)]
@@ -1594,6 +1627,12 @@ unsafe fn run_avx2(g: &GenRs, c: &Ctx, rows: &[(bool, Vec<f32>)], rel: &[Rel]) -
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx2,fma")]
 unsafe fn run_avx512(g: &GenRs, c: &Ctx, rows: &[(bool, Vec<f32>)], rel: &[Rel]) -> Vec<(Vec<i32>, Vec<i32>)> { g.decode_isa::<Avx512>(c, rows, rel) }
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn local_avx2(g: &GenRs, c: &Ctx, at: &[Option<u32>]) -> Vec<(usize, Vec<(u32, f32)>)> { g.local::<Avx2>(c, at) }
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx2,fma")]
+unsafe fn local_avx512(g: &GenRs, c: &Ctx, at: &[Option<u32>]) -> Vec<(usize, Vec<(u32, f32)>)> { g.local::<Avx512>(c, at) }
 
 /// a relation between two slots (crate::theory::Link)
 struct Rel { i: usize, j: usize, off: Vec<(i32, i32)> }
@@ -1800,6 +1839,29 @@ impl GenRs {
         let mode = req.get("mode").and_then(|x| x.as_str()).filter(|m| !m.is_empty()).unwrap_or("b");
         let plans_wanted = truthy(req.get("plans"));
         if mode == "a" && !plans_wanted { return Err("mode a without plans needs serve_gen's v5r scorer".into()); }
+        // {"mode": "local", "layout": plan} → {"local": [[uid, [[tile, facing, log p], …]], …]}: what the model thinks of every place of one piece, the others standing where
+        // the layout has them; a summon has ["", "", log p] too: it stays in the 整备区
+        if mode == "local" {
+            let f = self.tab.feats(s, self.has_summon(), self.routes2)?;
+            let c = self.ctx(&f);
+            let stay = (f.tiles.len() * 4) as u32;
+            // the layout's rows of a stack of summons go to its copies in turn, the copies left over stay in the 整备区
+            let sms: Vec<Option<String>> = (0..f.sn).map(|i| match f.rows.get(i) { Some(Row::Sm(u)) if f.sm_on => Some(vstr(u)), _ => None }).collect();
+            let us: Vec<Option<String>> = slot_uids(s, &f).into_iter().zip(&sms).map(|(a, b)| a.or_else(|| b.clone())).collect();
+            let rows = req["layout"].as_array().ok_or("layout")?;
+            let at: Vec<Option<u32>> = us.iter().enumerate().map(|(i, u)| {
+                let k = if sms[i].is_some() { sms[..i].iter().filter(|x| **x == sms[i]).count() } else { 0 };
+                let e = match rows.iter().filter(|e| Some(vstr(&e[0])) == *u).nth(k) { Some(e) => e, None => return sms[i].as_ref().map(|_| stay) };
+                let t = f.tiles.iter().position(|t| tile_key(*t) == e[1].as_str().unwrap_or(""))?;
+                Some((t * 4 + di(e[2].as_str()?)?) as u32)
+            }).collect();
+            let mut l = self.local_rows(&c, &at);
+            // (of a stack's copies in the 整备区 the first speaks for all)
+            let mut st: Vec<&String> = vec![];
+            l.retain(|(s, _)| match &sms[*s] { Some(u) if at[*s] == Some(stay) => { let new = !st.contains(&u); if new { st.push(u); } new } _ => true });
+            let row = |r: &[(u32, f32)]| r.iter().map(|(td, p)| if *td >= stay { json!(["", "", p]) } else { json!([tile_key(f.tiles[(*td / 4) as usize]), DIRS[(*td % 4) as usize], p]) }).collect::<Vec<_>>();
+            return Ok(json!({ "local": l.iter().map(|(s, r)| json!([us[*s], row(r)])).collect::<Vec<_>>(), "ms": t0.elapsed().as_secs_f64() * 1e3 }));
+        }
         if mode != "a" && mode != "b" { return Err(format!("mode {}", mode)); }
         let k = if mode == "a" { req.get("K").and_then(|x| x.as_f64()).map(|x| x as usize).unwrap_or(16) } else { 0 };
         let start = start_of(s);
