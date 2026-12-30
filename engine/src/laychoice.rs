@@ -245,6 +245,12 @@ pub fn total(g: &Game, wave: &WaveJs) -> Option<f64> {
     let (a, b) = pos_by_bond(g);
     Some(arr_of(&predict(g, wave, crate::theory::tab()?)?).iter().sum::<f64>() + a.iter().sum::<f64>() + b.iter().sum::<f64>())
 }
+/// the most layers a layout of this board's operators is predicted to bring (the summons left out of its moves); None: no layer table
+pub fn most(g: &Game, wave: &WaveJs) -> Option<f64> {
+    let n_sm = g.board.v.iter().filter(|x| x.1.kind == Kind::Token).count();
+    let own = total(g, wave)?;
+    Some(climb(g, wave, crate::theory::tab()?, None, &summons_of(g), n_sm).and_then(|gc| total(&gc, wave)).unwrap_or(own).max(own))
+}
 /// the relations of the board as it stands that bring layers (crate::theory::links)
 pub fn links(g: &Game, wave: &WaveJs) -> Vec<crate::theory::Link> {
     match crate::theory::tab() { Some(tab) => crate::theory::links(tab, &state(&mut g.clone(), wave)), None => vec![] }

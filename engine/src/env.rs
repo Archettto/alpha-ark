@@ -180,8 +180,10 @@ thread_local! {
 /// sets it around a seat's decisions (a pool seat: ECON_COOP_POOL_EPS, every other seat 0)
 pub fn set_rand_eps(e: f64) { RAND_EPS.with(|c| c.set(e)); }
 pub fn rand_eps() -> f64 { RAND_EPS.with(|c| c.get()) }
+/// SH_SIMDATA: the battle data
+pub fn simdata_path() -> String { std::env::var("SH_SIMDATA").unwrap_or_else(|_| "scratch/simdata.json".into()) }
 pub fn sim_ctx() -> std::rc::Rc<crate::teach::SimCtx> {
-    SIM.with(|s| s.borrow_mut().get_or_insert_with(|| std::rc::Rc::new(crate::teach::SimCtx::load(&std::env::var("SH_SIMDATA").unwrap_or_else(|_| "scratch/simdata.json".into())))).clone())
+    SIM.with(|s| s.borrow_mut().get_or_insert_with(|| std::rc::Rc::new(crate::teach::SimCtx::load(&simdata_path()))).clone())
 }
 
 /// replay hooks for differential testing: forced actions / layouts from a JS trace
@@ -595,6 +597,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     // ECON_LAYOUT_CHOICE: one record per prep it looked at (real.lc), the real prep end's layers of the round decided on
     let mut lc_rec: Vec<Value> = vec![];
     let mut sw_rec: Vec<Value> = vec![];   // ECON_SWAP's decisions (real.sw)
+    let mut se_rec: Vec<Value> = vec![];   // ECON_LAYOUT_SEARCH's rounds (real.search)
     let mut lc_fin: Option<[f64; crate::laychoice::NB]> = None;
     let mut stake_tally = crate::stake::Tally::default();
     let mut stake_out: Option<crate::stake::StakeOut> = None;
@@ -802,7 +805,9 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             });
             if let Some((x, perm)) = rec { lc_rec.push(x); if let (true, Some(p)) = (stake_skip, perm) { stake_gain = Some(p); } }
         }
-        if let Some(q) = dump { crate::prepjson::dump(q, &g, &sw_rec, lc_rec.last()); }
+        // ECON_LAYOUT_SEARCH (crate::search): then the board of a normal round is improved by battles
+        if let (true, Some(c)) = (real && !stake && cfg.teach.is_none() && capture.is_none() && replay.is_none(), crate::search::cfg()) { se_rec.extend(crate::search::run(&mut g, c, None)); }
+        if let Some(q) = dump { crate::prepjson::dump(q, &g, &sw_rec, lc_rec.last(), se_rec.last()); }
         if let (Some(cb), Some(t)) = (capture.as_mut(), teacher.as_ref()) {
             // the teacher's trnd draws in label_boss / label_normal order, without its hill-climb
             if g.wave.is_none() {
@@ -1049,6 +1054,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         if let Some(c) = core_rec.as_ref() { o.insert("core".into(), c.clone()); }
         if !lc_rec.is_empty() { o.insert("lc".into(), Value::Array(lc_rec.clone())); }
         if !sw_rec.is_empty() { o.insert("sw".into(), Value::Array(sw_rec.clone())); }
+        if !se_rec.is_empty() { o.insert("search".into(), Value::Array(se_rec.clone())); }
         if let Some(so) = stake_out.as_ref() { o.insert("stake".into(), crate::stake::json_of(so, &stake_tally)); }
         if !probes.is_empty() { o.insert("probe".into(), Value::Array(probes)); o.insert("probeMs".into(), json!(probe_ms.round() as i64)); }
         if cfg.real_tb {

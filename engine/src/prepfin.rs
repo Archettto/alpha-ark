@@ -4,7 +4,10 @@
 //!   2. built-in     bot::plan_layout, auto_links, place_links: a legal start for the layout tools;
 //!   3. placement    the placement model lays operators and summons out (teach::gen_pick; a leader round's prep with the leader model);
 //!   4. layer plans  ECON_LAYOUT_CHOICE, crate::laychoice: the net chooses among layouts that bring different bonds their layers;
-//!   5. placement    ECON_LAYOUT_PLACE: a chosen plan is laid out by the placement model, which keeps the plan's relations.
+//!   5. placement    ECON_LAYOUT_PLACE: a chosen plan is laid out by the placement model, which keeps the plan's relations;
+//!   6. trial        ECON_LAYOUT_TRIAL, crate::trial, off unless asked for: the layout is tried out in battles, and changed when it loses LP or layers (normal rounds).
+//!   7. search       ECON_LAYOUT_SEARCH, crate::search (normal rounds), ECON_BOSS_SEARCH, crate::coop::leader (leader rounds in co-op), off unless asked for: the best of many
+//!                   layouts by their battles. Not in `finish`: a front end's has several threads and a limit of time (crate::prepsearch; prepjson::answer calls both).
 //! Steps 1 and 4 are decisions of the economy net; a net without those inputs (every release up to econ-v0.3.2) leaves them out, and with their switches
 //! unset nothing here differs from the engine before it.
 use crate::econ::cands::{Act, Cand};
@@ -39,9 +42,16 @@ pub fn lay_out(g: &mut Game, gains: &Gains, chosen: &[Piece], plan: &[(u32, Key,
     g.place_links(gains);
 }
 
-/// steps 4 and 5: the layer plan the net chooses → (the prep's record, the chosen plan's predicted layers for crate::stake); None: not a prep it looks at.
-/// `place`: a chosen plan is laid out by the placement model (ECON_LAYOUT_PLACE); its record gets "pl", laychoice::place's answer
+/// steps 4 to 6: the layer plan the net chooses → (the prep's record, the chosen plan's predicted layers for crate::stake); None: not a prep it looks at.
+/// `place`: a chosen plan is laid out by the placement model (ECON_LAYOUT_PLACE) and tried out (ECON_LAYOUT_TRIAL); the record gets "pl", laychoice::place's
+/// answer, and "tr", trial::run's
 pub fn plans<'d>(g: &mut Game<'d>, place: bool, decide: impl FnOnce(&mut Game<'d>, &[Cand], Vec<f32>) -> usize) -> Option<(Value, Option<Vec<(String, f64)>>)> {
+    let mut out = choose_plan(g, place, decide);
+    if let (Some(o), Some(c), true) = (out.as_mut(), crate::trial::cfg(), place) { if let Some(t) = crate::trial::run(g, c) { o.0["tr"] = t; } }
+    out
+}
+/// steps 4 and 5 of `plans`
+fn choose_plan<'d>(g: &mut Game<'d>, place: bool, decide: impl FnOnce(&mut Game<'d>, &[Cand], Vec<f32>) -> usize) -> Option<(Value, Option<Vec<(String, f64)>>)> {
     let c = crate::laychoice::cfg().filter(|_| crate::laychoice::round_ok(g))?;
     let mut out = crate::laychoice::run(g, c, decide);
     if place && crate::laychoice::place_on() {
@@ -55,9 +65,9 @@ pub fn plans<'d>(g: &mut Game<'d>, place: bool, decide: impl FnOnce(&mut Game<'d
 // ---------------------------------------------------------------------------------------------------------------------------------------------------
 // the whole prep end in one call, for a front end
 
-/// the switches a net with the layer-plan and swap inputs was trained with, beside those of econ-v0.3.x (README): what its inputs hold and which steps ask
+/// the switches a net with the layer-plan and swap inputs needs, beside those of econ-v0.3.x (README): what its inputs hold and which steps ask
 /// it. They are read once, so set them before anything of the engine runs (`setup`)
-pub const SWITCHES: [(&str, &str); 9] = [
+pub const SWITCHES: [(&str, &str); 10] = [
     ("SH_POOL_FEAT", "1"),          // the shared pool's copies left, an input per operator
     ("ECON_LAYER_FULL", "1"),       // a bond's layers up to 999 in the inputs (300 before)
     ("ECON_SWAP", "8:8:3"),         // step 1: up to 8 lineups, 8 of the pairs climbed, 3 swaps a prep
@@ -67,6 +77,7 @@ pub const SWITCHES: [(&str, &str); 9] = [
     ("ECON_LAYER_SOLVE", "1"),      // the layer plans solved exactly (crate::exact)
     ("ECON_PREP_SIM", "1"),         // the prep's layers by places, asked of the traits themselves (crate::prepsim)
     ("ECON_FACE_GEAR", "1"),        // relations without layers that are worth something, where they cost none
+    ("ECON_NO_LINK", "1"),          // whom an operator faces is no decision of its own: steps 4 and 5 see to it
 ];
 /// the input switches of every net since econ-v0.3.0 (an older one: set them to 0 yourself)
 pub const INPUTS: [(&str, &str); 3] = [("SH_MAP_FEAT", "1"), ("ECON_OFFER_FEAT", "1"), ("ECON_MERGE_FEAT", "1")];
@@ -83,9 +94,16 @@ pub fn setup(net: &str, leader: &str, normal: &str, table: &str) {
 /// what is missing for a net with these inputs: a switch that is not set, a file that is not named, a placement model of the wrong kind (empty: nothing)
 pub fn missing(swap: bool, lay: bool) -> Vec<String> {
     let on = |k: &str| std::env::var(k).map(|v| !v.is_empty() && v != "0").unwrap_or(false);
-    let mut out: Vec<String> = INPUTS.iter().filter(|(k, _)| (swap || lay) && !on(k)).map(|(k, v)| format!("{k}={v} is not set: every net since econ-v0.3.0 was trained with it")).collect();
-    out.extend(SWITCHES.iter().filter(|(k, _)| match *k { "ECON_SWAP" => swap, _ => swap || lay } && !on(k)).map(|(k, v)| format!("{k}={v} is not set: the net was trained with it")));
+    let mut out: Vec<String> = INPUTS.iter().filter(|(k, _)| (swap || lay) && !on(k)).map(|(k, v)| format!("{k}={v} is not set: every net since econ-v0.3.0 needs it")).collect();
+    out.extend(SWITCHES.iter().filter(|(k, _)| match *k { "ECON_SWAP" => swap, _ => swap || lay } && !on(k)).map(|(k, v)| format!("{k}={v} is not set: the net needs it")));
     if swap || lay { if crate::theory::tab().is_none() { out.push("ECON_STAKE_TAB (the layer table) is not set".into()); } }
+    if lay {
+        // steps 4, 6 and 7 fight or prepare battles
+        let p = crate::env::simdata_path();
+        if !std::path::Path::new(&p).is_file() { out.push(format!("SH_SIMDATA (the battle data): {p}: no such file")); }
+        if let Err(e) = crate::trial::env() { out.push(e); }
+    }
+    out.extend([crate::search::env().err(), crate::search::env_unite().err(), crate::coop::leader::env().err(), crate::prepsearch::threads().err()].into_iter().flatten());
     match crate::gen::rs() {
         None => out.push("ECON_GEN_RS (the placement model) is not set".into()),
         Some(m) => {
@@ -109,11 +127,13 @@ pub struct Opts {
     pub summons: bool,
     /// what lies in the overflow queue goes to the 整备区, or is sold / destroyed when that is full, as the engine's own matches do at this point; false:
     /// it stays, for a front end that has seen to it or leaves it to the game
-    pub overflow: bool }
-impl Default for Opts { fn default() -> Opts { Opts { summons: true, overflow: false } } }
+    pub overflow: bool,
+    /// step 6: None: as ECON_LAYOUT_TRIAL says (unset: no trial); Some(true): a trial, with ECON_LAYOUT_TRIAL's numbers or 10:1:0.1; Some(false): none
+    pub trial: Option<bool> }
+impl Default for Opts { fn default() -> Opts { Opts { summons: true, overflow: false, trial: None } } }
 /// what was done: the swaps taken (整备区 operator, fielded operator), and the records of the steps (swaps, placement model, layer plan) as the matches keep
-/// them in games[].real (sw, picks, lc)
-pub struct Fin { pub swapped: Vec<(u32, u32)>, pub sw: Vec<Value>, pub pick: Value, pub lc: Value }
+/// them in games[].real (sw, picks, lc); `placed`: the board after step 3
+pub struct Fin { pub swapped: Vec<(u32, u32)>, pub sw: Vec<Value>, pub pick: Value, pub lc: Value, pub placed: crate::teach::Plan }
 
 /// the economy net as `finish` asks it: the decision's tokens (Toks.ly: the candidates' features) and candidates → a logit per candidate. `swap`, `lay`: it
 /// has these inputs. The teammates of a co-op match are the caller's to set for this thread first (econ::team::set)
@@ -124,7 +144,7 @@ pub fn forward(net: &crate::econ::attn::AttnNet) -> impl FnMut(&crate::econ::tok
     move |tk, cands| crate::econ::attn::forward_toks(net, &mut w, tk, cands).0
 }
 
-/// steps 1–5 on a seat in its prep, greedy: `g` ends with the board that should fight. Err: the game is as it was
+/// steps 1–6 on a seat in its prep, greedy: `g` ends with the board that should fight. Err: the game is as it was
 pub fn finish<'d>(g: &mut Game<'d>, t: &Tables, gc: &crate::teach::GenCfg, p: &Prep, o: Opts, net: &mut Net) -> Result<Fin, String> {
     if g.wave.is_none() && g.boss_wave.is_none() { return Err("not a prep with a fight ahead".into()); }
     let keep = g.clone();
@@ -162,8 +182,20 @@ fn steps<'d>(g: &mut Game<'d>, t: &Tables, gc: &crate::teach::GenCfg, p: &Prep, 
     }
     let pick = crate::teach::gen_pick_or_search(g, gc)?.unwrap_or(Value::Null);
     if o.summons && crate::bot::summon_place_on() { g.place_summons(); }
+    let placed = crate::layout::board_plan(g);
     let mut lc = Value::Null;
-    if net.lay { if let Some((x, _)) = plans(g, true, |g, cands, ly| ask(g, last, cands, ly)) { lc = x; } }
+    let trial = match o.trial { None => crate::trial::cfg().copied(), Some(false) => None, Some(true) => Some(crate::trial::cfg().copied().unwrap_or_default()) };
+    if o.trial == Some(true) && !net.lay { return Err("a trial needs a net with the layer-plan input".into()); }
+    if net.lay { if let Some((x, _)) = choose_plan(g, true, |g, cands, ly| ask(g, last, cands, ly)) { lc = x; } }
+    if let (Some(c), true) = (trial, lc.is_object()) {
+        // on a copy: a battle that cannot be fought costs the trial, not the layout
+        let mut t = g.clone();
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::trial::run(&mut t, &c))) {
+            Ok(None) => {}
+            Ok(Some(r)) => { *g = t; lc["tr"] = r; }
+            Err(e) => lc["tr"] = serde_json::json!({ "error": e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default() }),
+        }
+    }
     if fielded(g) != own { return Err("the layout lost an operator".into()); }
-    Ok(Fin { swapped, sw, pick, lc })
+    Ok(Fin { swapped, sw, pick, lc, placed })
 }

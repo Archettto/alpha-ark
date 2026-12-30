@@ -74,6 +74,12 @@ fn missing_names_the_switches_and_files() {
     let new = prepfin::missing(true, true).join("; ");
     for (k, _) in prepfin::SWITCHES.iter().chain(&prepfin::INPUTS) { assert!(new.contains(k), "{k} is not named: {new}"); }
     assert!(new.contains("ECON_STAKE_TAB"));
+    // the battle data and a setting of the trial that is none are named before the first request, for a net that has a use for them
+    std::env::set_var("SH_SIMDATA", "/nowhere/simdata.json"); std::env::set_var("ECON_LAYOUT_TRIAL", "10");
+    let new = prepfin::missing(true, true).join("; ");
+    assert!(new.contains("/nowhere/simdata.json") && new.contains("ECON_LAYOUT_TRIAL=10"), "{new}");
+    let old = prepfin::missing(false, false);
+    assert!(old.iter().all(|x| x.contains("ECON_GEN_RS")), "{old:?}");
 }
 
 /// scripts/plan_env.sh sets for matches what prepfin::setup sets for a front end

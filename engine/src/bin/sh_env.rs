@@ -158,13 +158,15 @@ fn game_json(o: &GameOut, start: usize, kstart: usize, n: usize, k: usize) -> Ro
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // sh_env prepfin <economy net> [leader placement model] [normal placement model] [layer table]: the end of a prep for a front end, JSON lines on stdin /
-    // stdout (src/prepjson.rs). A file not named here is the environment's (ECON_GEN_RS, ECON_GEN_RS_NORMAL, ECON_STAKE_TAB); the switches the net needs
+    // sh_env prepfin <economy net> <placement model> <layer table>, or <economy net> [leader placement model] [normal placement model] [layer table]: the end of a
+    // prep for a front end, JSON lines on stdin / stdout (src/prepjson.rs). A file not named, or named "", is the environment's (ECON_GEN_RS, ECON_GEN_RS_NORMAL, ECON_STAKE_TAB); the switches the net needs
     // are set unless the environment has them (prepfin::setup)
     if args.first().map(|s| s == "prepfin").unwrap_or(false) {
-        if args.len() < 2 { eprintln!("usage: sh_env prepfin <economy net> [leader placement model] [normal placement model] [layer table]"); std::process::exit(2); }
+        if args.len() < 2 { eprintln!("usage: sh_env prepfin <economy net> <placement model> <layer table>\n       sh_env prepfin <economy net> [leader placement model] [normal placement model] [layer table]"); std::process::exit(2); }
         let at = |i: usize| args.get(i).map(|s| s.as_str()).unwrap_or("");
-        stronghold_rs::prepfin::setup(at(1), at(2), at(3), at(4));
+        // three files: one placement model for the leader rounds and the normal rounds
+        let (normal, table) = if args.len() == 4 { (at(2), at(3)) } else { (at(3), at(4)) };
+        stronghold_rs::prepfin::setup(at(1), at(2), normal, table);
         let net = args[1].clone();
         std::thread::Builder::new().stack_size(64 << 20).spawn(move || stronghold_rs::prepjson::serve(&net)).unwrap().join().unwrap();
         return;

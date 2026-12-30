@@ -49,6 +49,10 @@ pub struct SeatSnap { pub u: Vec<[i16; TM_UI]>, pub f: [f32; TM_F],
 pub struct Team { pub u: Vec<i16>, pub f: Vec<f32>,
     /// SH_POOL_FEAT=1: the three teammates' held pool copies per base chess as of the snapshot (Σ SeatSnap.held); empty without it
     pub held: Vec<i64> }
+impl Team {
+    /// how many of the three are alive
+    pub fn living(&self) -> usize { self.f.chunks(TM_F).filter(|x| x.get(F_LP + 1).is_some_and(|a| *a > 0.0)).count() }
+}
 
 /// seat g's snapshot
 pub fn snap(g: &Game, tabs: &Tabs) -> SeatSnap {

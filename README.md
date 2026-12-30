@@ -213,22 +213,25 @@ English summary: [below](#english).
 | `SH_MAP_FEAT` | **地图输入**：当前地图；下一场战斗场地的可部署格上各种特殊地块（泥沼、活性源石、草丛、加速地板、鼓风机气流等）的数量；每个上场干员脚下的地块，以及气流对它当前朝向的攻击力影响。**v0.3.0 起的模型必须打开**（`SH_MAP_FEAT=1`），v0.2.0 及更早的模型必须关掉。`formal_test.sh` 默认不开。 |
 | `ECON_OFFER_FEAT`、`ECON_MERGE_FEAT` | 等待领取的奖励里有什么；拟态物质能让哪个干员合成。`formal_test.sh` 默认打开；v0.2.0 训练时还没有这些输入，用它时要关掉（`=0`），或者先用 `training/econ/full/attn/zero_inputs.py` 把这几列的权重清零。 |
 
-**带叠层方案和换人输入的经济模型**（模型的 `.json` 里有 `"lay"`、`"swap"`）还要打开下面几项，并配两个站位模型和一张叠层表。`source scripts/plan_env.sh <首领站位> <普通站位> <叠层表>` 会全部设好。econ-v0.3.2 及更早的模型不需要，也不要打开；除 `wflsame` 的配套改动外（见下），不设这些开关时，对局和以前逐位相同。
+**带叠层方案和换人输入的经济模型**（econ-v0.4.0 起，模型的 `.json` 里有 `"lay"`、`"swap"`）还要打开下面几项，并配站位模型和一张叠层表。正式测试脚本看到这种模型会自己全部设好；直接跑 `sh_env` 时，在 `source env.sh` 之后执行 `source scripts/plan_env.sh "$ECON_GEN_RS" "$LAYER_TAB"`（两个变量是 `env.sh` 给的默认文件，叠层表按模式选单人或联合模拟的那张）。econ-v0.3.2 及更早的模型不需要，也不要打开；除 `wflsame` 的配套改动外（见下），不设这些开关时，对局和以前逐位相同。
 
 | 开关 | 内容 |
 |---|---|
 | `SH_POOL_FEAT=1` | 输入每个干员在共享牌库里还剩多少份。 |
 | `ECON_LAYER_FULL=1` | 盟约层数的输入上限从 300 提高到 999。 |
 | `ECON_SWAP=8:8:3` | 整备结束时，模型可以用整备区的干员替换场上的干员，并看到换完以后各盟约的人数和预计层数。一次整备最多换 3 次。 |
-| `ECON_LAYOUT_CHOICE=5:0` | 模型在最多 5 种布置里挑一种，它们让不同的盟约多叠层。`:0` 表示只看预测，不试打战斗。 |
+| `ECON_LAYOUT_CHOICE=5:0` | 模型在最多 5 种布置里挑一种，它们让不同的盟约多叠层。`:0` 表示挑的时候只看预测。 |
 | `ECON_LAYOUT_PLACE=1` | 挑中的方案由站位模型按方案要求的相邻关系重新摆放。 |
 | `ECON_LAYOUT_BOSS=1` | 首领回合的整备也挑方案。 |
 | `ECON_LAYER_SOLVE=1` | 叠层最多的布置用精确求解（`engine/src/exact.rs`），不用爬山。 |
 | `ECON_PREP_SIM=1` | 整备阶段靠站位加的层数（铃兰、塞雷娅等）直接运行特质得出，不用公式估计。 |
 | `ECON_FACE_GEAR=1` | 铃兰、塞雷娅没有能叠层的对象时，朝向能给装备、免费刷新或资金的干员。 |
-| `ECON_STAKE_TAB`、`ECON_GEN_RS_NORMAL` | 叠层表；普通回合的站位模型（`ECON_GEN_RS` 只用于首领回合）。 |
+| `ECON_NO_LINK=1` | 经济决策里不再有「朝向谁」这种选择，由叠层方案和站位模型决定。 |
+| `ECON_LAYOUT_TRIAL=10:1:0.1` | **试打**，可选，默认关闭，正式测试脚本也不会自己打开。普通回合开打前先用最终布置模拟一场，掉血或叠层明显不够时，再试最多 10 种小改动，换成其中最好的（[说明](engine/PREPFIN.md#试打)）。 |
+| `ECON_LAYOUT_SEARCH=80:3:6:16:4`、`ECON_BOSS_SEARCH=32:3:6:12` | **搜索**，可选，默认关闭，正式测试脚本也不会自己打开。用几百场模拟改进普通回合、联合模拟首领回合的布置，比试打更强，也慢得多（[说明](engine/PREPFIN.md#搜索)）。 |
+| `ECON_STAKE_TAB`、`ECON_GEN_RS_NORMAL` | 叠层表（单人和联合模拟各一张）；普通回合的站位模型（`ECON_GEN_RS` 只用于首领回合）。用 placement-v0.3.0 时两处填同一个文件。 |
 
-接入实机或别的前端时，用 `sh_env prepfin` 一次完成换人、选方案和站位，见 [`engine/PREPFIN.md`](engine/PREPFIN.md)。
+接入实机或别的前端时，用 `sh_env prepfin` 一次完成换人、选方案和站位。前端开发者先看 [`engine/FRONTEND.md`](engine/FRONTEND.md)（要改什么、怎么验收），字段说明见 [`engine/PREPFIN.md`](engine/PREPFIN.md)。
 
 **只在训练时用**（评估和正式测试都不用，`ECON_TRAIN_ONLY` 在评估时去掉它们）
 
@@ -248,9 +251,77 @@ English summary: [below](#english).
 
 文件头是 `SHGENRS5` 的站位模型读的是敌人真实会走的路线（`engine/src/ways.rs`：只算本回合真的出现的敌人，飞行敌人按检查点走，地面敌人绕开箱子，首领战用首领场地的行），并且知道两个同形态的华法琳朝向同一个干员只算一份。召唤物先决定上不上场，再选位置；旧模型仍按原来的方式一起比较（`SH_SUMMON_GREEDY=gate` / `joint` 可以强制指定）。
 
+placement-v0.3.0 就是 `SHGENRS5`，首领回合和普通回合共用一个文件。
+
 `SHGENRS4` 和 `SHGENRS5` 的 `.genrs` 都要用支持它们的引擎，旧的 `sh_env` 会拒绝加载；placement-v0.1.0 和 placement-v0.2.0 在新引擎里照常可用。
 
 ## 结果
+
+### v0.4.0
+
+经济模型 econ-v0.4.0、站位模型 placement-v0.3.0 和两张叠层表（见 Releases）。每组 10000 局，贪心决策，两列打的是同一批种子，都用 placement-v0.3.0，站位直接用模型的输出；± 是 95% 误差。
+
+| 单人规程 20 | v0.4.0 | v0.3.2 | 差（同局配对） |
+|---|---|---|---|
+| 6 个隐藏核心的平均通过率（全部对局） | 98.0% | **98.9%** | −0.92 ± 0.28 |
+| 6 个隐藏核心全清（全部对局） | 95.5% | **97.2%** | −1.67 ± 0.50 |
+| 突袭通过 | 98.9% | **99.4%** | −0.56 ± 0.25 |
+| 突袭前阵亡 | 0.9% | **0.3%** | +0.57 ± 0.21 |
+| 隐藏核心平均用时（6 个全清的对局） | **24.5 秒** | 26.5 秒 | −2.0 ± 0.2 |
+
+- 单人按实机的敌人移速打（`SH_REAL_FIXES=all`），比正式测试默认的 ×1.3 容易，所以不能和下面 v0.3.2 的表比。每局 6 个隐藏核心都打一遍。
+- **单人的通过率 v0.4.0 比 v0.3.2 略低**，只打单人时可以打开试打（见下），或继续用 econ-v0.3.2，配 placement-v0.3.0。
+- 经济模型的注意力网络从 3 层加到 6 层（约 178 万参数），但没有测出加层数带来的提升。
+
+**联合模拟的队友都是规则机器人**：我们的模型只打一个座位（复奏），另外三个座位（阿米娅、小贾斯汀、华法琳）由规则机器人打（不在本仓库里）。通过率是全队的，每组 10000 局，同一批种子：
+
+| 四个座位（联合模拟终极模拟，按实机规则） | 隐藏核心通过率 | 突袭通过 | 进入隐藏核心 |
+|---|---|---|---|
+| 4 个规则机器人 | 0%（10000 局里 0 局） | 0.6 ± 0.2% | 0.1 ± 0.1% |
+| v0.3.2 + 3 个规则机器人 | 59.5 ± 1.0% | 90.9 ± 0.6% | 72.0 ± 0.9% |
+| **v0.4.0** + 3 个规则机器人 | **71.4 ± 0.9%** | 92.3 ± 0.5% | 81.2 ± 0.8% |
+| **v0.4.0，打开试打** + 3 个规则机器人 | **74.5 ± 0.9%** | 94.6 ± 0.4% | 84.7 ± 0.7% |
+| **v0.4.0，打开搜索** + 3 个规则机器人 | **83.0 ± 0.7%** | 98.2 ± 0.3% | 89.9 ± 0.6% |
+
+- **v0.4.0 比 v0.3.2 高 11.9 ± 1.1 个点**（隐藏核心，同局配对，都不开试打和搜索），突袭通过高 1.4 ± 0.7，进入隐藏核心高 9.2 ± 1.0。
+- 实机规则：全队总层数超过 1200 才能进隐藏核心，首领血量按剩余人数。这也是引擎的默认规则。
+- 规则机器人不用模型，按固定规则买卖和排兵；表里的机器人不预演战斗。让它们每次整备先预演 6 场（策略随机），4 个机器人的突袭通过率是 5.0 ± 0.4%，隐藏核心 10000 局里过了 1 局。
+- 试打和搜索见下面「打开试打」「打开搜索」；只有模型打的座位试打或搜索。
+
+**打开试打**（`ECON_LAYOUT_TRIAL=10:1:0.1`）以后，v0.4.0 在同样的 10000 局里：
+
+| v0.4.0 | 试打 | 不试打 | 差（同局配对） |
+|---|---|---|---|
+| 单人：6 个隐藏核心的平均通过率 | **98.8%** | 98.0% | +0.79 ± 0.24 |
+| 单人：6 个隐藏核心全清 | **96.4%** | 95.5% | +0.86 ± 0.40 |
+| 单人：突袭通过 | **99.5%** | 98.9% | +0.62 ± 0.22 |
+| 联合模拟，按实机规则：隐藏核心通过率 | **74.5%** | 71.4% | +3.0 ± 0.8 |
+| 联合模拟，按实机规则：突袭通过 | **94.6%** | 92.3% | +2.3 ± 0.5 |
+
+- 单人这时和 v0.3.2 没有可测的差别（平均通过率 −0.12 ± 0.23）。v0.3.2 没有叠层方案输入，不能试打。
+- 联合模拟的队友是 3 个规则机器人，它们不试打。
+
+**打开搜索**（`ECON_LAYOUT_SEARCH=80:3:6:16:4 ECON_BOSS_SEARCH=32:3:6:12`，不开试打），10000 局联合模拟：
+
+| v0.4.0，联合模拟终极模拟，按实机规则 | 搜索 | 不搜索 | 差 |
+|---|---|---|---|
+| 隐藏核心通过率（全部对局） | **83.0%** | 71.4% | +11.6 ± 0.9 |
+| 突袭通过 | **98.2%** | 92.3% | +5.9 ± 0.5 |
+
+- 只有模型打的那个座位搜索，队友是 3 个规则机器人（不在本仓库里），所以这张表不能用本仓库复现。
+- 很慢：一局平均多用约 5 分钟 CPU 时间。
+- 单人没有测过成绩。单人的首领回合没有搜索。
+
+复现单人的两列（在第一行前面加 `ECON_LAYOUT_TRIAL=10:1:0.1` 就是试打那一列）：
+
+```bash
+SH_REAL_FIXES=all RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.4.0 v0.4.0 10000
+SH_REAL_FIXES=all SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.2 v0.3.2 10000
+```
+
+测完以后引擎加了一条规则：召唤物不能站在射击台上。所以个别对局会和表里不同（抽查 200 局，v0.4.0 有 1 局不同，v0.3.2 没有）；`SH_TOKEN_PLATFORM=1` 关掉这条规则后，抽查的 v0.4.0 300 局（不试打）和 400 局（试打）全部相同。
+
+### v0.3.2 及更早
 
 模型 v0.3.2（见 Releases）：经济模型 econ-v0.3.2（从 v0.3.1 起在新引擎上续训 77 轮，每轮 1 万局，见「训练范围」）加站位生成器 placement-v0.2.0（和 v0.3.1 相同）。测试条件是单人难度 20（规程 20），实机敌人强度，规则开关用 `formal_test.sh` 的默认（`SH_REAL_FIXES=all,-solomove`，其余全开）加 `SH_MAP_FEAT=1`，`env.sh` 默认的禁止装备投机骰子，盟约自然禁用，由模型自己选组；贪心决策，固定种子，10000 局，每局到隐藏核心回合时 6 个隐藏核心都打一遍。各列用的是同一批种子，标准误 0.1–0.2 个点。
 
@@ -290,11 +361,17 @@ English summary: [below](#english).
 ```bash
 scripts/fetch_upstream.sh                  # 上游复刻版 → third_party/，并打上 data/ 里的补丁
 (cd engine && cargo build --release --bin sh_env)
-# 从 Releases 下载 econ-v0.3.2、econ-v0.3.2.json、placement-v0.2.0.genrs 到 models/
-SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.2 v0.3.2 10000   # 结果在 runs/formal/v0.3.2/
+# 从 Releases 下载 econ-v0.4.0、econ-v0.4.0.json、placement-v0.3.0.genrs、layer-table-solo-v0.4.0.json、layer-table-coop-v0.4.0.json 到 models/
+RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.4.0 v0.4.0 10000   # 结果在 runs/formal/v0.4.0/
 ```
 
-用旧模型时要指定旧站位（默认已改成 placement-v0.2.0）：`GENRS=$PWD/models/placement-v0.1.0.genrs`。v0.2.0 要按它发布时的规则测，要用 `audit-switches` 构建，还要把新开关都关掉（不设 `SH_MAP_FEAT`）。死亡生成子体等几项没有开关（见上表），所以结果和当时不完全相同：
+用旧模型时要指定旧站位（默认已改成 placement-v0.3.0），v0.3.x 还要加 `SH_MAP_FEAT=1`。v0.3.1 和 v0.3.2 配 placement-v0.2.0：
+
+```bash
+GENRS=$PWD/models/placement-v0.2.0.genrs SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.2 v0.3.2 10000
+```
+
+v0.3.0 和更早的配 placement-v0.1.0。v0.2.0 要按它发布时的规则测，要用 `audit-switches` 构建，还要把新开关都关掉（不设 `SH_MAP_FEAT`）。死亡生成子体等几项没有开关（见上表），所以结果和当时不完全相同：
 
 ```bash
 (cd engine && cargo build --release --features audit-switches --bin sh_env --target-dir target-audit)
@@ -342,6 +419,8 @@ SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 
   - `SH_COOP_BEACON`：信标销毁的干员，在下一回合开始时送给相应盟约人数最多的队友，原来直接消失。
   - `SH_COOP_ITEMPOOL`：四个人共用一份装备库存，原来每人各有一份。
 - **首领战的时限**（2026-12-28 起默认打开，两个开关设为 0 可分别关闭）：打满实机 120 秒后，每秒扣全队 1 点生命，和单人一样。`SH_COOP_LEVELCLOCK`：从 120 秒起扣，原来是 150 秒（复刻版给有 AI 队友的队伍多留 30 秒）。`SH_COOP_BOSSCLOCK`：倒计时按每秒 1.5 倍战斗时间走，原来是 2 倍（由实机记录推算，同单人的 `bossclock`）。两项合起来，开始扣生命前的战斗时间从 300 秒变成 180 秒，所以联合模拟的首领战和隐藏核心通过率不能和改动前的直接比。
+- **联防和第 7 回合的时限**（2026-12-29 起默认打开，`SH_COOP_UNITECLOCK=0` 关闭）：联防在第 1–2、3–5、6–13 回合分别是实机 40、60、80 秒，原来和同一回合自己的战场一样长；第 7 回合自己的战场是 70 秒，原来是 85 秒。
+- **射击台**：召唤物不能放在射击台上，只有干员可以，单人和联合模拟都一样；原来引擎允许。`SH_TOKEN_PLATFORM=1` 恢复原来的做法。
 - **站位**：站位生成器 / 打分器按座位各自运行，和单人一样，它的目标里没有联防。
 - **暂不支持**：隐藏核心分支训练（`SH_HC_BRANCH`）、其他难度。
 
@@ -394,11 +473,12 @@ by Hypergryph or Yostar; non-commercial use only.**
   enemy scaling, the real game's equipment-row / reward-offer / shop-lock / bench rules, upstream's dev-branch fixes (`SH_COCOON_FIX`,
   `SH_DEV_FIXES`), and fixes for remake bugs upstream has not fixed yet (`SH_REAL_FIXES`: 52 fixes, 25 of them in v0.3.1; ten follow the web remake's dev branch, r120–r128, and are marked `[web rNNN]` in the code; the last two are `wflsame`, two 华法琳 of one form facing one operator give one copy of the trait, and `shieldchain`, the attacks and jumps of the hidden 鳍 are ranged even at contact, so 薇薇安娜's melee-only shield does not stop them; the others come from the game's data tables, the PC client's resources and recorded real matches; attack, skill and enemy timing from the client's action events and the gun charge: `SH_STRIKE_PROFILE`, `SH_ENEMY_TIMING`, `SH_GUN_*`; `SH_LIVE_LAYERS`: two
   bond-layer traits). The standard build fixes the combat rules on and reads only the move-speed switch (`SH_SOLO_MOVE=0` or `-solomove` keeps the ×1.3); the other switches work in a build with `--features audit-switches`. Changes without a switch: the default rule fixes and the seven added skill choices of PR #21 (`engine/CALIBRATION.md`; its opt-in timing profile for ordinary battles is `SH_CALIBRATION=full`, off in training and the formal test), and five older ones: death-spawn children appear one by one with their own delay, co-op assist timeouts count the entrants still in the queue, and three layer-trait / resistance fixes from the client's buff templates (enemy-killed-in-range traits use the base attack range, 周围八格 stun / sleep traits count an enemy on the carrier's tile, resistance shortens only the statuses the client marks as resistable).
-- Results above: v0.3.2 (econ-v0.3.2, the economy net trained 77 more iterations of 10,000 games on this engine, + placement-v0.2.0, release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules and the 投机骰子 ban: 98.1% mean hidden-core clear rate over all six cores and all games, 1.1% eliminated before the Final Assault, 98.7% Final Assault wins; paired against v0.3.1 on the same games +0.38 ± 0.35 points (95%). v0.3.1 with the same rules: 97.7% mean, 1.2% eliminated before the Final Assault, 98.6% Final Assault wins (97.9% under PR #12's rules; PR #13's timing rules cost −0.23 ± 0.15 points, paired; this version's layer-trait and resistance fixes change it by +0.03 ± 0.04). Under the rules of the v0.3.1 release (25 combat fixes), same seeds: v0.3.1 98.5%, v0.3.0 (econ-v0.3.0 + placement-v0.1.0) 96.0% (96.6% under the rules of its own release). The gain comes from the new placement generator: with placement-v0.2.0 the two economy nets do not differ measurably (1,000 paired games, −0.2 ± 0.4 points). Skills are fixed by hand
+- v0.4.0 (econ-v0.4.0 + placement-v0.3.0 + the two layer tables), 10,000 games a side, greedy, the same seeds for both nets, both with placement-v0.3.0, ± = 95%. Solo 规程 20 at the real game's enemy speed (`SH_REAL_FIXES=all`, easier than the formal test's default ×1.3, so not comparable with the v0.3.2 numbers below): mean hidden-core clear rate 98.0% against v0.3.2's 98.9% (−0.92 ± 0.28), Final Assault wins 98.9% / 99.4%: **slightly below v0.3.2 in solo**. The economy net has 6 attention layers instead of 3 (about 1.78 M parameters); no gain from the added layers was measured. Co-op 终极模拟: **the net plays one seat (复奏), its three teammates are rule bots** (not in this repository). Under the real game's rules (more than 1,200 team layers to enter the Hidden Core, leader HP by living players; the engine's default), Hidden Core cleared / Final Assault won: four rule bots 0% (0 of 10,000) / 0.6 ± 0.2%, v0.3.2 with three rule bots 59.5 ± 1.0% / 90.9 ± 0.6%, v0.4.0 with three rule bots 71.4 ± 0.9% / 92.3 ± 0.5% (against v0.3.2 +11.9 ± 1.1 / +1.4 ± 0.7), with the trial on for the net's seat 74.5 ± 0.9% / 94.6 ± 0.4%, with the search instead 83.0 ± 0.7% / 98.2 ± 0.3%. These bots rehearse no battles; with six rehearsals a prep (random strategies), four of them reach 1 of 10,000 / 5.0 ± 0.4%. Since these runs summons may no longer stand on a 射击台, which changes about one solo game in 200 (`SH_TOKEN_PLATFORM=1`: as measured).
+- v0.3.2 results (econ-v0.3.2, the economy net trained 77 more iterations of 10,000 games on this engine, + placement-v0.2.0, release assets) on solo difficulty 20 (规程 20), 10,000 games, with those rules and the 投机骰子 ban: 98.1% mean hidden-core clear rate over all six cores and all games, 1.1% eliminated before the Final Assault, 98.7% Final Assault wins; paired against v0.3.1 on the same games +0.38 ± 0.35 points (95%). v0.3.1 with the same rules: 97.7% mean, 1.2% eliminated before the Final Assault, 98.6% Final Assault wins (97.9% under PR #12's rules; PR #13's timing rules cost −0.23 ± 0.15 points, paired; this version's layer-trait and resistance fixes change it by +0.03 ± 0.04). Under the rules of the v0.3.1 release (25 combat fixes), same seeds: v0.3.1 98.5%, v0.3.0 (econ-v0.3.0 + placement-v0.1.0) 96.0% (96.6% under the rules of its own release). The gain comes from the new placement generator: with placement-v0.2.0 the two economy nets do not differ measurably (1,000 paired games, −0.2 ± 0.4 points). Skills are fixed by hand
   per operator; only the 复奏 strategy was trained.
 - On the unmodified web remake (upstream dev 7c8cb5db, its own rules: enemy HP / ATK as in the real game, no move-speed bonus, none of the engine fixes above), 1,000 games with v0.3.1: 0.2% eliminated before the Final Assault, 99.7% Final Assault wins, 98.8% of games clear their own hidden core (95% CI 97.9–99.3%), with placement-v0.2.0's greedy layout and no fielded summons. To reproduce: `scripts/fetch_upstream.sh --dev` (upstream dev 7c8cb5db, unmodified), put econ-v0.3.1 (+ .json) and placement-v0.2.0.pt in `models/`, then
   `SH_MAP_FEAT=1 STOP_GEN=1 bash training/demo/upeval.sh models/econ-v0.3.1 v0.3.1 1000 9700000 8` (needs Node.js 22+ and uv; results and `stats.md` in `runs/upeval/v0.3.1/`).
-- These results were measured on the engine of the v0.3.2 release; the Tombstone fix (PR #19), the ten rules that follow the web remake (r120–r128), the rule fixes of PR #21, `wflsame` and `shieldchain` have not been through the formal test yet.
+- The v0.3.2 and older results were measured on the engine of the v0.3.2 release; the Tombstone fix (PR #19), the ten rules that follow the web remake (r120–r128), the rule fixes of PR #21, `wflsame` and `shieldchain` came later; the v0.4.0 runs include them.
 - v0.3.0, v0.3.1 and v0.3.2 read map inputs and must run with `SH_MAP_FEAT=1`; v0.2.0 and older must run without it. The web-remake result is v0.3.1's; v0.3.2 has not been run there with placement-v0.2.0.
 - `env.sh` keeps the release ban on equipping 投机骰子. Set `SH_EQUIP_BAN=` to consume the die and choose one of three
   commands. The opening strategy persists. Use `ECON_CMD_CAND=1` for active commands. For solo training with a fixed
@@ -415,19 +495,23 @@ by Hypergryph or Yostar; non-commercial use only.**
   `SH_TEAM_BANDS=1`. The four seats' prep decisions interleave one at a time (order reshuffled every cycle), so a buy leaves the
   shared pool before the next seat's next decision. On by default, =0 turns each off: `SH_COOP_TEAMCARD` (a team card reaches every living
   seat), `SH_COOP_BEACON` (信标 sends the operator it destroys to a teammate), `SH_COOP_ITEMPOOL` (one equipment stock for the four
-  seats), `SH_COOP_LEVELCLOCK` (a leader fight costs the team 1 LP a second after 120 s as in the real game, not 150 s), `SH_COOP_BOSSCLOCK` (its clock runs at 1.5 game seconds per real second as in solo, not 2; both since 2026-12-28). One net per strategy: `ECON_COOP_NETS=band_bonus=<net>,band_fund=<net>,…`. Each seat
+  seats), `SH_COOP_LEVELCLOCK` (a leader fight costs the team 1 LP a second after 120 s as in the real game, not 150 s), `SH_COOP_BOSSCLOCK` (its clock runs at 1.5 game seconds per real second as in solo, not 2; both since 2026-12-28), `SH_COOP_UNITECLOCK` (联防 ends after 40 / 60 / 80 real seconds in rounds 1–2 / 3–5 / 6–13 and round 7's own field after 70, since 2026-12-29). Summons may not stand on a 射击台, solo and co-op (`SH_TOKEN_PLATFORM=1`: as before). One net per strategy: `ECON_COOP_NETS=band_bonus=<net>,band_fund=<net>,…`. Each seat
   sees its three teammates as snapshotted at the match start, every round start and every round end (never mid-prep): operators on the board
   and in hand (id, items, on board), the 26 bonds' layers and active state, LP, alive, shop level, band, deploy count — a pathway into the
   global token whose output projection starts at zero (co-op `SH_TOK=1` runs add `tmu.i16` / `tmf.f16`). Reward per seat: 30 ×
   (its own damage to the Hidden Core ÷ the core's HP) (`ECON_COOP_RW_SCALE`). Training: `ppo_attn.py --mode multi_abyss --coop-nets
   models/econ-v0.3.0.pt runs/ppo_coop4 150 750 44` trains the four nets at once, each on its own band's seats (per-band checkpoints in
   `<run>/<band>/`).
-- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.3.2 release assets in `models/`, then
-  `SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.2 v0.3.2 10000`. placement-v0.2.0.genrs (`SHGENRS4`) needs this engine version; with older economy nets set `GENRS=$PWD/models/placement-v0.1.0.genrs`.
-- Economy nets with the layer-plan and swap inputs (`"lay"` / `"swap"` in the .json): at the end of a prep the net may swap bench operators in (`ECON_SWAP`) and picks one of up to five layouts that
-  bring different bonds their layers (`ECON_LAYOUT_CHOICE`), laid out by the placement model (`ECON_LAYOUT_PLACE`). They need two placement models (leader rounds, normal rounds; header `SHGENRS5`, which reads the
-  ways the enemies really take) and a layer table: `source scripts/plan_env.sh <leader> <normal> <table>` sets every switch. Nets up to econ-v0.3.2 need none of it. Front ends: `sh_env prepfin <net> <leader>
-  <normal> <table>` takes the seat's state as one JSON line and answers with the swaps and the final layout ([`engine/PREPFIN.md`](engine/PREPFIN.md); fields in `engine/src/prepjson.rs`). With `wflsame` on, a second
+- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.4.0 release assets (economy net, placement-v0.3.0, the two layer tables) in `models/`, then
+  `RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.4.0 v0.4.0 10000`. Older economy nets need their placement model named: `GENRS=$PWD/models/placement-v0.2.0.genrs SH_MAP_FEAT=1` for v0.3.1 and v0.3.2, `placement-v0.1.0.genrs` before them.
+- Economy nets with the layer-plan and swap inputs (econ-v0.4.0 on; `"lay"` / `"swap"` in the .json): at the end of a prep the net may swap bench operators in (`ECON_SWAP`) and picks one of up to five layouts that
+  bring different bonds their layers (`ECON_LAYOUT_CHOICE`), laid out by the placement model (`ECON_LAYOUT_PLACE`). They need a placement model with the header `SHGENRS5`, which reads the
+  ways the enemies really take (placement-v0.3.0, for leader and normal rounds alike), and a layer table (solo and co-op have their own). `formal_test.sh` sets every switch by itself; for `sh_env`, `source scripts/plan_env.sh "$ECON_GEN_RS" "$LAYER_TAB"` after `env.sh`. Nets up to econ-v0.3.2 need none of it.
+  Optional, off by default: `ECON_LAYOUT_TRIAL=10:1:0.1` tries the final layout of a normal round in a battle of its own and, when it loses LP or layers, up to ten small changes of it
+  (10000 matches each: solo six-core mean 98.0 → 98.8%, co-op Hidden Core by the real game's rules with three rule bots 71.4 → 74.5%).
+  Also optional and off by default, stronger and far slower: `ECON_LAYOUT_SEARCH=80:3:6:16:4` improves the layout of a normal round by several hundred battles, `ECON_BOSS_SEARCH=32:3:6:12` that of a co-op leader round
+  (10000 co-op matches by the real game's rules, three rule bots as teammates, only the net's seat searching: Hidden Core 71.4 → 83.0%; solo not measured). Front ends: `sh_env prepfin <net> <placement>
+  <table>` takes the seat's state as one JSON line and answers with the swaps and the final layout ([`engine/FRONTEND.md`](engine/FRONTEND.md): what a front end has to change and how to check it, in Chinese; [`engine/PREPFIN.md`](engine/PREPFIN.md): the fields). With `wflsame` on, a second
   华法琳 of one form is now linked to another operator, so a few matches of older nets differ from before.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its
   rights holders and is not covered by either licence.

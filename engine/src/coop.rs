@@ -32,6 +32,8 @@ use crate::rng::{derive_seed, DoubleLcg, Rng};
 use crate::teach::{jn, SimCtx};
 use serde_json::{json, Map, Value};
 use std::rc::Rc;
+pub mod elites;
+pub mod leader;
 
 pub const SEATS: usize = 4;
 
@@ -170,7 +172,9 @@ struct SeatRun { ec: EncCache, fwd: Fwd, rs: DoubleLcg, steps: Vec<Step>, st: St
     /// ECON_LAYOUT_CHOICE (crate::laychoice): the preps it looked at (real.lc) and the real prep end's layers of the round decided on
     lc: Vec<Value>, lc_fin: Option<[f64; crate::laychoice::NB]>,
     /// ECON_SWAP (crate::swapchoice): its decisions (real.sw)
-    sw: Vec<Value> }
+    sw: Vec<Value>,
+    /// ECON_LAYOUT_SEARCH, ECON_BOSS_SEARCH (crate::search, crate::coop::leader): the rounds searched (real.search)
+    search: Vec<Value> }
 
 /// the battle cap of a server-run field (fields.js HARD_CAP_SECONDS)
 fn cap_ticks(dt: f64) -> usize { (3700.0 / dt).ceil() as usize }
@@ -614,7 +618,7 @@ fn run_unite_s(c: &mut Coop, sim: &SimCtx, plan: &UnitePlan, results: &[Option<V
     let seed = derive_seed(root.unwrap_or(c.seats[0].seed), &format!("u:{}", round));
     let spec = json!({
         "seed": seed, "kind": "unite", "modeId": d.mode_id, "round": round, "stageId": c.seats[0].stage_id, "rect": { "r0": 9, "r1": 12, "c0": 0, "c1": 20 },
-        "timeLimit": jn(limit.time_limit), "players": players, "spawns": crate::teach::sanitize_spawns(d, spawns, None), "routes": routes, "sharedBoss": null,
+        "timeLimit": jn(unite_limit(d, round, limit.time_limit, unite_clock_on())), "players": players, "spawns": crate::teach::sanitize_spawns(d, spawns, None), "routes": routes, "sharedBoss": null,
         "flags": dp_flags(d, &[("layerGainsEnabled", json!(false))]), "fieldId": "u", "enemyOverrides": limit.overrides, "waveId": template_id,
     });
     let mut b = crate::sim::Battle::new(sim.data.clone(), &spec, seed, "u");
@@ -667,13 +671,17 @@ struct BossOut { victory: bool, share: f64,
     /// the kill: seconds of the in-game boss countdown when the pool emptied (ticks × field dt / combatTimeScale, as the solo time bonus)
     /// and the share of the countdown (levelTime[round], else overtimeAfterReal) still left then, 0 past it; None without a kill
     kill: Option<(f64, f64)>,
+    /// the seconds of the countdown the fight lasted, up to the kill if there was one
+    sec: f64,
     /// each seat's permanent and temporary layer gains in the fight
     lay: [[f64; 2]; SEATS] }
 
 /// startFinalAssault(hidden) → the round's boss fields (one per pair, the pairs drawn at the round's start) on one shared leader
 /// pool and the team LP (enemyLeak / lpLoss, the overtime drain once overtime_start is over), stepped
 /// in lockstep (FieldRunner) → _finishFinal for every seat → _syncTeamLp
-fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool, team_lp: &mut f64, lp_at_final: &[f64; SEATS]) -> BossOut {
+fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool, team_lp: &mut f64, lp_at_final: &[f64; SEATS]) -> BossOut { run_boss_round_s(c, sim, pairs, hidden, team_lp, lp_at_final, None) }
+/// `root`: another battle seed than the match's (crate::coop::leader)
+fn run_boss_round_s(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool, team_lp: &mut f64, lp_at_final: &[f64; SEATS], root: Option<u32>) -> BossOut {
     let d = c.seats[0].d;
     let round = c.seats[0].round;
     let kind = if hidden { "hidden" } else { "boss" };
@@ -713,7 +721,7 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
             inputs.push(input);
         }
         let fid = format!("b{}", fi + 1);
-        let seed = derive_seed(c.seats[0].seed, &format!("{}:{}", fid, round));
+        let seed = derive_seed(root.unwrap_or(c.seats[0].seed), &format!("{}:{}", fid, round));
         let spec = json!({
             "fieldId": fid, "kind": kind, "seed": seed, "modeId": d.mode_id, "round": round, "stageId": c.seats[0].stage_id, "rect": { "r0": 0, "r1": 5, "c0": 0, "c1": 20 },
             "timeLimit": null, "players": inputs, "spawns": crate::teach::sanitize_spawns(d, spawns, None), "routes": wave.routes,
@@ -763,7 +771,7 @@ fn run_boss_round(c: &mut Coop, sim: &SimCtx, pairs: &[Vec<usize>], hidden: bool
     sync_team_lp(c, *team_lp, lp_at_final);
     let lt = overtime_start(&br, round, true);
     let kill = kill_tick.filter(|_| victory).map(|t| { let sec = t as f64 * dt / scale; (crate::jsmath::fixed_num(sec, 2), crate::jsmath::fixed_num(crate::jsmath::max(0.0, 1.0 - sec / lt), 4)) });
-    BossOut { victory, share: crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - pool / max_hp)), dmg, pool: max_hp, kill, lay }
+    BossOut { victory, share: crate::jsmath::max(0.0, crate::jsmath::min(1.0, 1.0 - pool / max_hp)), dmg, pool: max_hp, kill, sec: kill_tick.unwrap_or(ticks) as f64 * dt / scale, lay }
 }
 
 /// _syncTeamLp: the team LP shown per seat in proportion to each seat's LP at the Final Assault (largest remainders, ties by
@@ -802,6 +810,14 @@ pub fn level_clock_on() -> bool { static C: std::sync::OnceLock<bool> = std::syn
 /// as SH_REAL_FIXES=bossclock (needed with it) does in solo. Real co-op leader fights, 10 steps per real second: periodic damage repeats on
 /// multiples of 0.05 game s at 1.5, once-a-second effects every 6.67 steps. =0: bossRules.timeScale (2), as before the switch
 pub fn boss_speed_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_BOSSCLOCK")) }
+/// SH_COOP_UNITECLOCK (2026-12-29): the 联防 field ends after its own limit (unite_limit_real), and round 7 of the own fields after 70 real seconds, not 85
+/// (Data::combat_time_limit_for), as the countdowns of the real 终极模拟 say. =0: 联防 lasts as long as the round's own fields, round 7 as in the data, the
+/// engine as it was before the switch
+pub fn unite_clock_on() -> bool { static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *C.get_or_init(|| team_rule("SH_COOP_UNITECLOCK")) }
+/// the 联防 limit in real seconds, rounds 1–13; the game data has no value for it
+fn unite_limit_real(round: i64) -> f64 { match round { i64::MIN..=2 => 40.0, 3..=5 => 60.0, _ => 80.0 } }
+/// the 联防 field's limit in game seconds; `own` = the round's own limit
+fn unite_limit(d: &Data, round: i64, own: f64, on: bool) -> f64 { if on { unite_limit_real(round) * d.combat_time_scale() } else { own } }
 /// the second of the in-game countdown after which a leader fight costs team LP (bossRules)
 fn overtime_start(br: &Value, round: i64, level: bool) -> f64 {
     let lt = br["levelTime"].get(round.to_string()).and_then(|x| x.as_f64()).filter(|x| level && *x != 0.0 && !x.is_nan());
@@ -923,7 +939,9 @@ fn prep_finish(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, r: i64, l
             if let Some((x, _)) = rec { sr.lc.push(x); }
         }
     }
-    if let Some(q) = dump { crate::prepjson::dump(q, g, &sr.sw, sr.lc.last()); }
+    // ECON_LAYOUT_SEARCH (crate::search): then the board of a normal round is improved by battles
+    if let (Some(_), Some(c)) = (lc, crate::search::cfg()) { sr.search.extend(crate::search::run(g, c, None)); }
+    if let Some(q) = dump { crate::prepjson::dump(q, g, &sr.sw, sr.lc.last(), sr.search.last()); }
     if g.hand.iter().all(|x| x.is_some()) {
         if !no_autosell() { if g.sell_weakest_hand(true, false) && !sr.auto_sold.contains(&r) { sr.auto_sold.push(r); } }
         else if !sr.hand_full.contains(&r) { sr.hand_full.push(r); }
@@ -933,6 +951,28 @@ fn prep_finish(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, r: i64, l
     let sc = g.score_lineup(&sh.tabs, &sh.score, enemies_now(g));
     sr.scores.push((r, sc.total, sc.dmg, sc.surv, sc.pen));
     sr.phi = cfg.phi * sc.total;
+}
+
+/// what the seats do for each other once every prep has ended, before the round's fields start
+fn after_prep_end(c: &mut Coop, alive: &[usize], r: i64) {
+    for &i in alive {
+        for mark in c.seats[i].command_marks.clone() {
+            if mark["round"]!=r {continue}
+            let Some(j)=mark["healPlayerId"].as_u64().map(|v|v as usize) else{continue};
+            if !alive.contains(&j){continue}
+            let ally=&mut c.seats[j];
+            let cap=ally.d.start_lp(ally.band_id.as_deref().unwrap_or_default()) as f64;
+            ally.lp=(ally.lp+mark["heal"].as_f64().unwrap_or_default()).min(cap);
+        }
+    }
+    let duck=alive.iter().find_map(|&i|c.seats[i].band_meta_params("round_start_all_player_change_enemy_2").into_iter().next());
+    let touch=alive.iter().any(|&i|!c.seats[i].band_meta_params("auto_chess_change_map").is_empty());
+    for &i in alive{
+        let g=&mut c.seats[i];
+        g.counters.remove("team:duck");
+        if let Some(v)=duck.as_ref(){g.counters.insert("team:duck".into(),Value::Object(v.clone()));}
+        g.counters.insert("team:touch".into(),json!(touch));
+    }
 }
 
 /// a 联合模拟 match: four GameOut, one per seat (seat order), each with the team's outcome in `real` (R = ECON_REAL_SCALE ×
@@ -965,7 +1005,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
     let rs0 = { let prod = seed as f64 * 2654435761.0; let a = crate::jsmath::to_u32(prod); let b = (cfg.salt as i64 as i32 as u32).wrapping_mul(0x9e37_79b1); a ^ b };
     let mut runs: Vec<SeatRun> = (0..SEATS).map(|i| SeatRun { ec: c.seats[i].enc_cache(), fwd: Fwd::new(), rs: DoubleLcg { s: rs0 ^ (i as u32).wrapping_mul(0x85eb_ca6b) },
         steps: vec![], st: St::default(), last: None, phi: 0.0, tr: vec![], dec_n: 0, scores: vec![], lp_real: vec![], fa_lp: None, hand_full: vec![], auto_sold: vec![], diy_out: None, unite: vec![],
-        picks: vec![], trnd: crate::teach::TeachRng::new(seed ^ (i as u32).wrapping_mul(0x9e37_79b9)), lc: vec![], lc_fin: None, sw: vec![] }).collect();
+        picks: vec![], trnd: crate::teach::TeachRng::new(seed ^ (i as u32).wrapping_mul(0x9e37_79b9)), lc: vec![], lc_fin: None, sw: vec![], search: vec![] }).collect();
     // ---- INFO_CHECK (co-op: no core-group choice) / BAND_DRAFT
     c.set_all(|g| g.phase = Phase::InfoCheck);
     c.set_all(|g| g.phase = Phase::BandDraft);
@@ -1108,14 +1148,18 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
             pst[i].done
         });
         if prep_seq_on() { prep_seq.push(json!([r, seq.iter().map(|i| char::from(b'0' + *i as u8)).collect::<String>()])); }
-        // ECON_SWAP / ECON_LAYOUT_CHOICE: only a seat on its band's current net without random actions decides them (a pool seat or a noisy teammate plays the
-        // placement model's layout); a leader round only with ECON_LAYOUT_BOSS
-        let lc_on = (crate::laychoice::cfg().is_some() || crate::swapchoice::cfg().is_some()) && (!boss_round || crate::laychoice::boss_on());
+        // ECON_SWAP / ECON_LAYOUT_CHOICE / ECON_LAYOUT_SEARCH: only a seat on its band's current net without random actions has them (a pool seat or a noisy
+        // teammate plays the placement model's layout); the first two at a leader round only with ECON_LAYOUT_BOSS
+        let lc_on = (crate::laychoice::cfg().is_some() || crate::swapchoice::cfg().is_some() || crate::search::cfg().is_some()) && (!boss_round || crate::laychoice::boss_on());
         for &i in &alive {
             c.take(i);
             let act = || Acting::new(i, &nets, &snaps, &eps);
             let lc: Option<&dyn Fn() -> Acting> = if lc_on && pool_ix[i].is_none() && eps[i] == 0.0 { Some(&act) } else { None };
             prep_finish(&mut c.seats[i], sh, cfg, &mut runs[i], r, lc, bans_on, diy_obs, obs_dim);
+        }
+        // ECON_BOSS_SEARCH (crate::coop::leader): the same seats try a leader round's layouts out, once every seat has one
+        if let (true, Some(bc)) = (boss_round, leader::cfg()) {
+            for &i in &alive { if pool_ix[i].is_none() && eps[i] == 0.0 { runs[i].search.extend(leader::search(&mut c, i, seed, &sim, &pairs, r != d.boss_round(), team_lp, bc)); } }
         }
         if r == d.boss_round() { for &i in &alive { runs[i].fa_lp = Some(c.seats[i].lp); } }
         // the capture (normal rounds): every seat just before its prep end, with the shared match state as it holds it then
@@ -1137,24 +1181,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
                 rosters[i] = crate::teach::roster_pieces(g, &sim.seat, &pid(i));
             }
         }
-        for &i in &alive {
-            for mark in c.seats[i].command_marks.clone() {
-                if mark["round"]!=r {continue}
-                let Some(j)=mark["healPlayerId"].as_u64().map(|v|v as usize) else{continue};
-                if !alive.contains(&j){continue}
-                let ally=&mut c.seats[j];
-                let cap=ally.d.start_lp(ally.band_id.as_deref().unwrap_or_default()) as f64;
-                ally.lp=(ally.lp+mark["heal"].as_f64().unwrap_or_default()).min(cap);
-            }
-        }
-        let duck=alive.iter().find_map(|&i|c.seats[i].band_meta_params("round_start_all_player_change_enemy_2").into_iter().next());
-        let touch=alive.iter().any(|&i|!c.seats[i].band_meta_params("auto_chess_change_map").is_empty());
-        for &i in &alive{
-            let g=&mut c.seats[i];
-            g.counters.remove("team:duck");
-            if let Some(v)=duck.as_ref(){g.counters.insert("team:duck".into(),Value::Object(v.clone()));}
-            g.counters.insert("team:touch".into(),json!(touch));
-        }
+        after_prep_end(&mut c, &alive, r);
         for &i in &alive { if let Some(last) = runs[i].lp_real.last_mut() { if last[0] == json!(r) && last.len() == 5 { last.push(jn(active_layers(&c.seats[i]))); } } }
         if boss_round {
             // ---- FINAL_ASSAULT / HIDDEN_CORE
@@ -1267,6 +1294,7 @@ fn run_coop_ex<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, mut capture: Option<Cap
         if !sr.picks.is_empty() { o.insert("picks".into(), Value::Array(sr.picks)); }
         if !sr.lc.is_empty() { o.insert("lc".into(), Value::Array(sr.lc)); }
         if !sr.sw.is_empty() { o.insert("sw".into(), Value::Array(sr.sw)); }
+        if !sr.search.is_empty() { o.insert("search".into(), Value::Array(sr.search)); }
         // the seat's active 盟约 at the match's end (its last lineup; a dead seat's as it fell): [bond id, tier, layers] (2026-12-18:
         // whether the strategies' nets differ in what they build — coop_stats per band, traintop)
         o.insert("bonds".into(), Value::Array(g.bonds.iter().enumerate().filter_map(|(k, b)| b.as_ref().filter(|s| s.active)
@@ -1416,6 +1444,26 @@ mod tests {
         for r in [14, 15] { assert_eq!((overtime_start(&br, r, true), overtime_start(&br, r, false)), (120.0, 150.0), "round {}", r); }
         let br = json!({ "overtimeAfterReal": 150, "levelTime": { "14": 0 } });
         for r in [14, 15] { assert_eq!((overtime_start(&br, r, true), overtime_start(&br, r, false)), (150.0, 150.0), "round {}", r); }
+    }
+
+    /// SH_COOP_UNITECLOCK: off = the round's own limit; on = 40 / 60 / 80 real seconds at the field's speed of 2
+    #[test]
+    fn the_unite_limit() {
+        if std::env::var("ECON_VERSION").is_err() { std::env::set_var("ECON_VERSION", "act3autochess@V3_1_1"); }
+        let dir = crate::data::version_dir();
+        if !std::path::Path::new(&dir).exists() { eprintln!("skip: no data at {}", dir); return; }
+        let d: &'static Data = Box::leak(Box::new(Data::load(&dir, "mode_multi_abyss")));
+        // what a match's own field of round 7 is built with
+        let c = Coop::new(d, 1);
+        assert_eq!(crate::teach::normal_wave(d, &c.seats[0].setup, 7).time_limit / 2.0, if unite_clock_on() { 70.0 } else { 85.0 });
+        let own = |on: bool| (1..=13).map(|r| d.combat_time_limit_for(r, on) / 2.0).collect::<Vec<_>>();
+        assert_eq!(own(false), [45., 45., 55., 55., 55., 70., 85., 85., 95., 95., 115., 115., 115.]);
+        assert_eq!(own(true), [45., 45., 55., 55., 55., 70., 70., 85., 95., 95., 115., 115., 115.]);
+        let all = |on: bool| (1..=13).map(|r| unite_limit(d, r, d.combat_time_limit_for(r, false), on) / 2.0).collect::<Vec<_>>();
+        assert_eq!(all(false), own(false));
+        assert_eq!(all(true), [40., 40., 60., 60., 60., 80., 80., 80., 80., 80., 80., 80., 80.]);
+        let solo: &'static Data = Box::leak(Box::new(Data::load(&dir, "mode_single_20")));
+        for r in 1..=13 { assert_eq!(solo.combat_time_limit_for(r, true), solo.combat_time_limit_for(r, false), "solo keeps the data's limits"); }
     }
 
     #[test]

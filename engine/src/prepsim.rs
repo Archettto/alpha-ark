@@ -36,6 +36,11 @@ fn slots(g: &Garrison) -> (&'static [i8], bool) {
         _ => (&[], false),
     }
 }
+/// the places the prep traits of `id` look at, as `slots` has them, the nearest first
+pub fn reach(d: &Data, id: crate::data::CId) -> Vec<i32> {
+    let mut o: Vec<i32> = d.ch(id).garrisons.iter().filter_map(|g| d.garrison(g)).filter(|h| EVENTS.contains(&event(h))).flat_map(|h| slots(h).0.iter().map(|&x| x as i32)).collect();
+    o.sort_by_key(|x| (x.abs(), *x)); o.dedup(); o
+}
 const EVENTS: [&str; 2] = ["SERVER_PREP_FIN", "SERVER_PREP_START"];
 /// the hidden round's battle is the last: no prep after it
 fn last_round(g: &Game) -> bool { Some(g.round) == g.d.hidden_round() }
