@@ -1,13 +1,13 @@
 # 前端适配说明
 
-写给用这个引擎和模型操作实机、或做对局助手的前端开发者。说明从 v0.3.2 换到带叠层方案和换人输入的经济模型要改什么、怎么确认改对了。
+写给用这个引擎和模型操作实机、或做对局助手的前端开发者。说明从 econ-v0.3.2 换到 econ-v0.4.0（带叠层方案和换人输入）要改什么、怎么确认改对了。
 
 判断模型属于哪一种：打开经济模型的 `.json`，有 `"lay"` 和 `"swap"` 就是新的，按本文适配；没有就是 v0.3.2 及更早的，原来的用法不变。
 
 ## 最少要做的事
 
 1. 把引擎更新到和模型一起发布的版本。自己维护引擎分支的，要合并这一版：旧引擎没有这些输入，也不能加载 `SHGENRS5` 的站位模型。
-2. 换上新文件：经济模型和它的 `.json`、站位模型 `placement-v0.3.0.genrs`、叠层表（单人和联合模拟各一张）。
+2. 换上新文件：`econ-v0.4.0` 和它的 `.json`、站位模型 `placement-v0.3.0.genrs`、两张叠层表。
 3. 经济决策照旧逐步问模型，但输入有五处变化（见「经济决策」）。用引擎生成输入和推理的，设好开关就行；自己做推理的，要改模型结构。
 4. 模型选择「结束」以后，不再自己调用站位，改成把整个状态交给 `sh_env prepfin`，拿回换人和最终布置。
 5. 按「怎么确认接对了」走一遍。
@@ -18,18 +18,18 @@
 
 | 文件 | 用在哪里 | 注意 |
 |---|---|---|
-| 经济模型 + 同名 `.json` | 所有经济决策，以及整备收尾里的换人和选方案 | 两个文件放在一起，名字只差 `.json` |
+| `econ-v0.4.0`、`econ-v0.4.0.json` | 所有经济决策，以及整备收尾里的换人和选方案 | 两个文件放在一起，名字只差 `.json` |
 | `placement-v0.3.0.genrs` | 摆放干员和召唤物 | 首领回合和普通回合共用这一个文件。旧的 placement-v0.2.0 不能配新的经济模型 |
-| 叠层表（`.json`） | 预测每种布置能叠多少层 | **单人和联合模拟不是同一张**，拿错了不会报错，只会选错方案 |
+| `layer-table-solo-v0.4.0.json`（单人）、`layer-table-coop-v0.4.0.json`（联合模拟） | 预测每种布置能叠多少层 | **两种模式各用各的**，拿错了不会报错，只会选错方案 |
 
-`env.sh` 里的其他数据和以前一样。联合模拟要在 `source env.sh` 之前设 `ECON_MODE=mode_multi_abyss`。
+都放在 `models/` 下。`env.sh` 里的其他数据和以前一样，它还会按模式把 `$LAYER_TAB` 设成对应的叠层表。联合模拟要在 `source env.sh` 之前 `export ECON_MODE=mode_multi_abyss`。
 
 ## 开关
 
 新模型要的开关不用手抄：
 
 - 在 Rust 里：加载任何模型之前调用 `prepfin::setup(经济模型, 站位, 站位, 叠层表)`，中间两个是首领回合和普通回合的站位模型，填同一个。它读 `.json`，把需要的开关和文件设好，环境里已经设过的不改；`prepfin::missing` 会列出还缺什么。
-- 在命令行里：`sh_env prepfin` 自己会设；跑对局用 `source scripts/plan_env.sh <站位模型> <叠层表>`。
+- 在命令行里：`sh_env prepfin` 自己会设；跑对局用 `source scripts/plan_env.sh "$ECON_GEN_RS" "$LAYER_TAB"`（放在 `source env.sh` 之后，前一个变量默认就是 placement-v0.3.0）。
 
 开关只在第一次用到时读一次，所以必须在加载模型和生成候选之前设好。各个开关的含义见 [README](../README.md) 的表。
 
@@ -135,7 +135,7 @@ def load(path):
 
 ```bash
 source env.sh
-engine/target/release/sh_env prepfin <经济模型> models/placement-v0.3.0.genrs <叠层表>
+engine/target/release/sh_env prepfin models/econ-v0.4.0 models/placement-v0.3.0.genrs "$LAYER_TAB"
 ```
 
 进程保持打开，一行请求，一行回答。第一行输出里 `ready` 为 `true` 才能用；为 `false` 时 `missing` 写明缺什么。请求和回答的全部字段见 [PREPFIN.md](PREPFIN.md)。
@@ -209,7 +209,7 @@ engine/target/release/sh_env prepfin <经济模型> models/placement-v0.3.0.genr
 
 ## 联合模拟的队友
 
-三名队友按座位顺序排：自己的下一位、再下一位、再下一位。**只在三个时刻更新**：开局选完策略后、每回合开始、每回合结束。整备途中看到队友改了什么，也不要写进去，训练时模型看不到这些。
+三名队友按座位顺序排：自己的下一位、再下一位、再下一位。**只在三个时刻更新**：开局选完策略后、每回合开始、每回合结束。整备途中看到队友改了什么，也不要写进去，引擎的对局里模型看不到这些。
 
 `tm` 的四项：
 
@@ -223,7 +223,7 @@ engine/target/release/sh_env prepfin <经济模型> models/placement-v0.3.0.genr
 
 词表编号是 `training/econ/versions/v3_1_1/full/vocab.json` 里 `chess`、`items` 的下标加 1。已经出局的队友：存活填 0，不列干员。在 Rust 里可以用 `econ::team::snap` 和 `assemble` 生成。
 
-读不到队友时可以整个不给 `tm`，能跑，但这不是模型训练时的情况。
+读不到队友时可以整个不给 `tm`，能跑，但模型会少掉队友的信息，不保证水平。
 
 ## 实机和引擎不同的地方
 
@@ -238,12 +238,12 @@ engine/target/release/sh_env prepfin <经济模型> models/placement-v0.3.0.genr
 **1. 引擎和文件**。先让引擎自己打几局，同时记下每次整备的请求和结果：
 
 ```bash
-export ECON_MODE=mode_multi_abyss        # 单人去掉这一行，下面换成单人的叠层表
+export ECON_MODE=mode_multi_abyss        # 单人改成 mode_single_20
 source env.sh
-source scripts/plan_env.sh models/placement-v0.3.0.genrs <叠层表>
+source scripts/plan_env.sh "$ECON_GEN_RS" "$LAYER_TAB"
 export SH_ITEM_ROW=1 SH_NO_AUTOSELL=1 SH_OFFER_LOCK=1 ECON_OFFER_WAIT=1 ECON_NO_ITEM_SELL=1
 mkdir -p runs/samples
-SH_PREP_DUMP=$PWD/runs/samples/prep.jsonl engine/target/release/sh_env runs/samples policy 4 1 <经济模型> 1 4
+SH_PREP_DUMP=$PWD/runs/samples/prep.jsonl engine/target/release/sh_env runs/samples policy 4 1 $PWD/models/econ-v0.4.0 1 4
 ```
 
 参数依次是输出目录、`policy`、局数、起始种子、经济模型、`1`（每步取分数最高的）、并行数。`prep.jsonl` 每行是 `{"q": 请求, "a": 对局里的结果}`。
@@ -277,7 +277,7 @@ print(same, "of", len(rows), "the same")
 
 ## 范围
 
-- 模型只用「复奏」策略训练过，其他策略能跑，不保证水平。
+- 模型只支持「复奏」策略，其他策略能跑，不保证水平。
 - 模式只支持规程 20 单人和联合模拟的终极模拟。
 - 公开引擎的整备收尾只看预测，不试打，所以同一个状态每次得到相同的结果。
 - 改变引擎规则、叠层表或开关以后，成绩不能和发布的数字直接比较。

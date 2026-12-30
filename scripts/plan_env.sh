@@ -1,7 +1,8 @@
 # source scripts/plan_env.sh <placement .genrs> <layer table .json>
 # source scripts/plan_env.sh <leader placement .genrs> <normal placement .genrs> <layer table .json>
 # The switches and files of an economy net with the layer-plan and swap inputs ("lay" / "swap" in its .json), for matches: sh_env, formal_test.sh.
-# Source it after env.sh (or before formal_test.sh, which keeps what is set). A net without those inputs does not need it.
+# Source it after env.sh, whose defaults it takes as "$ECON_GEN_RS" "$LAYER_TAB". formal_test.sh sources it by itself for such a net, unless it was sourced
+# before. A net without those inputs does not need it.
 # The same list as engine/src/prepfin.rs INPUTS and SWITCHES (engine/tests/prep_state.rs compares them).
 export SH_MAP_FEAT=1 ECON_OFFER_FEAT=1 ECON_MERGE_FEAT=1
 export SH_POOL_FEAT=1 ECON_LAYER_FULL=1 ECON_SWAP=8:8:3 ECON_LAYOUT_CHOICE=5:0 ECON_LAYOUT_PLACE=1 ECON_LAYOUT_BOSS=1

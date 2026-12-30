@@ -58,8 +58,8 @@ pub fn offer_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::O
 /// T_CMD requires the command action embedding in the policy.
 pub fn cmd_cand() -> bool { if crate::curriculum::enabled() { return true; } static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_CMD_CAND").ok().as_deref() == Some("1")) }
 /// ECON_NO_LINK == "1" (2026-12-29): no T_LINK candidates (whom a 华法琳 / 阿米娅 … faces). With layer plans (ECON_LAYOUT_CHOICE + ECON_LAYOUT_PLACE) the
-/// chosen plan and the placement model decide it at the prep's end; the links stay an input of the net, set by auto_links. Nets with layer plans were trained
-/// this way (prepfin::SWITCHES). Off (default): offered, as to every net before them.
+/// chosen plan and the placement model decide it at the prep's end; the links stay an input of the net, set by auto_links. Nets with layer plans need it
+/// (prepfin::SWITCHES). Off (default): offered, as to every net before them.
 pub fn no_link() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_NO_LINK").ok().as_deref() == Some("1")) }
 /// SH_EQUIP_BAN (2026-12-15; env.sh bans 投机骰子 for every operator since 2026-12-23, before that analysis only): a comma list
 /// of `item:chess` id prefixes (e.g. `chess_item_3_14:chess_char_5_11`); no equip candidate puts a matching item on a matching

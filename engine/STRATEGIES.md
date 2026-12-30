@@ -80,5 +80,5 @@ export ECON_CMD_CAND=1
 
 ```bash
 SH_CORE_CHOICE=model python engine/tools/compare_strategies.py \
-    "$BASE_BIN" "$SH_BIN" "$NET" --games 64 --jobs 4
+    "$BASE_BIN" "$SH_BIN" models/econ-v0.3.2 --games 64 --jobs 4
 ```

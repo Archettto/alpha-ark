@@ -20,10 +20,15 @@ set -uo pipefail
 NET=$1; TAG=$2; GAMES=${3:-1000}
 case $NET in /*) ;; *) NET=$PWD/$NET ;; esac   # sh_env runs in econ/full
 FULL=$(cd "$(dirname "$0")/.." && pwd); ROOT=$(cd "$FULL/../../.." && pwd)
-WHERE=${FORMAL_WHERE:-local}; export GENRS=${GENRS:-$ROOT/models/placement-v0.2.0.genrs}
+WHERE=${FORMAL_WHERE:-local}; export GENRS=${GENRS:-$ROOT/models/placement-v0.3.0.genrs}
 source "$ROOT/env.sh"; OUT=${FORMAL_OUT:-$ROOT/runs/formal/$TAG}; PYS=${PY:-python3}; JOBS=${4:-10}
 mkdir -p $OUT; OUT=$(cd "$OUT" && pwd)
 if [[ "$NET" == *.pt ]]; then $PYS $FULL/attn/export.py "$NET" $OUT/net > $OUT/export.log && NET=$OUT/net; fi
+# a net with the layer-plan or swap inputs ("lay" / "swap" in its .json; econ-v0.4.0 is the first) gets their switches and the mode's layer table
+# (scripts/plan_env.sh), unless the caller has set them. ECON_STAKE_TAB: another table; ECON_GEN_RS_NORMAL: another placement model for the normal rounds.
+if [ -z "${ECON_LAYOUT_CHOICE+x}${ECON_SWAP+x}" ] && $PYS -c 'import json, sys; d = json.load(open(sys.argv[1])); sys.exit(not (d.get("lay") or d.get("swap")))' "$NET.json"; then
+  source "$ROOT/scripts/plan_env.sh" "$GENRS" "${ECON_GEN_RS_NORMAL:-$GENRS}" "${ECON_STAKE_TAB:-$LAYER_TAB}" || exit 1
+fi
 unset SH_BAN_W SH_CORE_BAN_W SH_CORE_GROUP SH_CORE_CHOICE ECON_DYNBAN ECON_DYNBAN_FILE ECON_GEN_SEARCH SH_TOK
 # FORMAL_GEN_SEARCH=K:M: a side test with leader-field placement search (not the standard; ECON_GEN_SEARCH_DIY=1 searches boards
 # with a 自选 piece too). ECON_DIY_TIERS (2026-12-09; empty = tiers 5 and 6): 选择自编 brings tier 5 only by default.
@@ -107,7 +112,7 @@ $PYS - "$OUT/meta.json" <<PYEOF
 import json, os, sys
 p = sys.argv[1]; m = json.load(open(p)) if os.path.exists(p) else {}
 sec = m.get('sec', {}); sec.update({${SECS}"stats": $SEC_STATS}); sec['total'] = sum(v for k, v in sec.items() if k in ('A', 'B', 'C', 'F', 'stats'))
-m.update({"tag": "$TAG", "where": "$WHERE", "host": "$(hostname -s)", "net": "$NET", "games": $GAMES, "jobs": $JOBS, "bin": "$SH_BIN", "gen": "$GENRS", "gen_normal": "${ECON_GEN_RS_NORMAL:-}", "scorer": "${ECON_GEN_SCORER:-}", "cocoon_fix": "${SH_COCOON_FIX:-}", "no_autosell": "${SH_NO_AUTOSELL:-}", "dev_fixes": "${SH_DEV_FIXES:-}", "offer_lock": "${SH_OFFER_LOCK:-}", "live_layers": "${SH_LIVE_LAYERS:-}", "hc_branch": "${SH_HC_BRANCH:-}", "scorer_k": "${ECON_GEN_SCORER_K:-}", "enemy_buffs": "${SH_ENEMY_BUFFS}", "infer_sock": "${ECON_INFER_SOCK:-}", "gen_search": "${ECON_GEN_SEARCH:-}", "gen_search_diy": "${ECON_GEN_SEARCH_DIY:-}", "diy_tiers": "${ECON_DIY_TIERS:-}", "item_row": "${SH_ITEM_ROW:-}", "item_destroy": "${ECON_ITEM_DESTROY:-}", "offer_feat": "${ECON_OFFER_FEAT:-}", "merge_feat": "${ECON_MERGE_FEAT:-}", "map_feat": "${SH_MAP_FEAT:-}", "real_fixes": "${SH_REAL_FIXES:-}", "solo_move": "${SH_SOLO_MOVE:-}", "rl": "$CODE", "date": "$(date '+%F %T')", "sec": sec})
+m.update({"tag": "$TAG", "where": "$WHERE", "host": "$(hostname -s)", "net": "$NET", "games": $GAMES, "jobs": $JOBS, "bin": "$SH_BIN", "gen": "$GENRS", "gen_normal": "${ECON_GEN_RS_NORMAL:-}", "layer_table": "${ECON_STAKE_TAB:-}", "scorer": "${ECON_GEN_SCORER:-}", "cocoon_fix": "${SH_COCOON_FIX:-}", "no_autosell": "${SH_NO_AUTOSELL:-}", "dev_fixes": "${SH_DEV_FIXES:-}", "offer_lock": "${SH_OFFER_LOCK:-}", "live_layers": "${SH_LIVE_LAYERS:-}", "hc_branch": "${SH_HC_BRANCH:-}", "scorer_k": "${ECON_GEN_SCORER_K:-}", "enemy_buffs": "${SH_ENEMY_BUFFS}", "infer_sock": "${ECON_INFER_SOCK:-}", "gen_search": "${ECON_GEN_SEARCH:-}", "gen_search_diy": "${ECON_GEN_SEARCH_DIY:-}", "diy_tiers": "${ECON_DIY_TIERS:-}", "item_row": "${SH_ITEM_ROW:-}", "item_destroy": "${ECON_ITEM_DESTROY:-}", "offer_feat": "${ECON_OFFER_FEAT:-}", "merge_feat": "${ECON_MERGE_FEAT:-}", "map_feat": "${SH_MAP_FEAT:-}", "real_fixes": "${SH_REAL_FIXES:-}", "solo_move": "${SH_SOLO_MOVE:-}", "rl": "$CODE", "date": "$(date '+%F %T')", "sec": sec})
 m.setdefault('runs', {}).update({k: "$(date '+%F %T')" for k in "$RUNS".split()})
 json.dump(m, open(p, 'w'), ensure_ascii=False); print(json.dumps(m, ensure_ascii=False))
 PYEOF

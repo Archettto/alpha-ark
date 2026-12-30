@@ -213,7 +213,7 @@ English summary: [below](#english).
 | `SH_MAP_FEAT` | **地图输入**：当前地图；下一场战斗场地的可部署格上各种特殊地块（泥沼、活性源石、草丛、加速地板、鼓风机气流等）的数量；每个上场干员脚下的地块，以及气流对它当前朝向的攻击力影响。**v0.3.0 起的模型必须打开**（`SH_MAP_FEAT=1`），v0.2.0 及更早的模型必须关掉。`formal_test.sh` 默认不开。 |
 | `ECON_OFFER_FEAT`、`ECON_MERGE_FEAT` | 等待领取的奖励里有什么；拟态物质能让哪个干员合成。`formal_test.sh` 默认打开；v0.2.0 训练时还没有这些输入，用它时要关掉（`=0`），或者先用 `training/econ/full/attn/zero_inputs.py` 把这几列的权重清零。 |
 
-**带叠层方案和换人输入的经济模型**（模型的 `.json` 里有 `"lay"`、`"swap"`）还要打开下面几项，并配站位模型和一张叠层表。`source scripts/plan_env.sh <站位模型> <叠层表>` 会全部设好。econ-v0.3.2 及更早的模型不需要，也不要打开；除 `wflsame` 的配套改动外（见下），不设这些开关时，对局和以前逐位相同。
+**带叠层方案和换人输入的经济模型**（econ-v0.4.0 起，模型的 `.json` 里有 `"lay"`、`"swap"`）还要打开下面几项，并配站位模型和一张叠层表。正式测试脚本看到这种模型会自己全部设好；直接跑 `sh_env` 时，在 `source env.sh` 之后执行 `source scripts/plan_env.sh "$ECON_GEN_RS" "$LAYER_TAB"`（两个变量是 `env.sh` 给的默认文件，叠层表按模式选单人或联合模拟的那张）。econ-v0.3.2 及更早的模型不需要，也不要打开；除 `wflsame` 的配套改动外（见下），不设这些开关时，对局和以前逐位相同。
 
 | 开关 | 内容 |
 |---|---|
@@ -293,11 +293,17 @@ placement-v0.3.0 就是 `SHGENRS5`，首领回合和普通回合共用一个文�
 ```bash
 scripts/fetch_upstream.sh                  # 上游复刻版 → third_party/，并打上 data/ 里的补丁
 (cd engine && cargo build --release --bin sh_env)
-# 从 Releases 下载 econ-v0.3.2、econ-v0.3.2.json、placement-v0.2.0.genrs 到 models/
-SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.2 v0.3.2 10000   # 结果在 runs/formal/v0.3.2/
+# 从 Releases 下载 econ-v0.4.0、econ-v0.4.0.json、placement-v0.3.0.genrs、layer-table-solo-v0.4.0.json、layer-table-coop-v0.4.0.json 到 models/
+RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.4.0 v0.4.0 10000   # 结果在 runs/formal/v0.4.0/
 ```
 
-用旧模型时要指定旧站位（默认已改成 placement-v0.2.0）：`GENRS=$PWD/models/placement-v0.1.0.genrs`。v0.2.0 要按它发布时的规则测，要用 `audit-switches` 构建，还要把新开关都关掉（不设 `SH_MAP_FEAT`）。死亡生成子体等几项没有开关（见上表），所以结果和当时不完全相同：
+用旧模型时要指定旧站位（默认已改成 placement-v0.3.0），v0.3.x 还要加 `SH_MAP_FEAT=1`。v0.3.1 和 v0.3.2 配 placement-v0.2.0：
+
+```bash
+GENRS=$PWD/models/placement-v0.2.0.genrs SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.2 v0.3.2 10000
+```
+
+v0.3.0 和更早的配 placement-v0.1.0。v0.2.0 要按它发布时的规则测，要用 `audit-switches` 构建，还要把新开关都关掉（不设 `SH_MAP_FEAT`）。死亡生成子体等几项没有开关（见上表），所以结果和当时不完全相同：
 
 ```bash
 (cd engine && cargo build --release --features audit-switches --bin sh_env --target-dir target-audit)
@@ -427,11 +433,11 @@ by Hypergryph or Yostar; non-commercial use only.**
   (its own damage to the Hidden Core ÷ the core's HP) (`ECON_COOP_RW_SCALE`). Training: `ppo_attn.py --mode multi_abyss --coop-nets
   models/econ-v0.3.0.pt runs/ppo_coop4 150 750 44` trains the four nets at once, each on its own band's seats (per-band checkpoints in
   `<run>/<band>/`).
-- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.3.2 release assets in `models/`, then
-  `SH_MAP_FEAT=1 RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.3.2 v0.3.2 10000`. placement-v0.2.0.genrs (`SHGENRS4`) needs this engine version; with older economy nets set `GENRS=$PWD/models/placement-v0.1.0.genrs`.
-- Economy nets with the layer-plan and swap inputs (`"lay"` / `"swap"` in the .json): at the end of a prep the net may swap bench operators in (`ECON_SWAP`) and picks one of up to five layouts that
+- Quick start: `scripts/fetch_upstream.sh`, `cargo build --release --bin sh_env` in `engine/`, put the v0.4.0 release assets (economy net, placement-v0.3.0, the two layer tables) in `models/`, then
+  `RUNS=A bash training/econ/full/formal/formal_test.sh models/econ-v0.4.0 v0.4.0 10000`. Older economy nets need their placement model named: `GENRS=$PWD/models/placement-v0.2.0.genrs SH_MAP_FEAT=1` for v0.3.1 and v0.3.2, `placement-v0.1.0.genrs` before them.
+- Economy nets with the layer-plan and swap inputs (econ-v0.4.0 on; `"lay"` / `"swap"` in the .json): at the end of a prep the net may swap bench operators in (`ECON_SWAP`) and picks one of up to five layouts that
   bring different bonds their layers (`ECON_LAYOUT_CHOICE`), laid out by the placement model (`ECON_LAYOUT_PLACE`). They need a placement model with the header `SHGENRS5`, which reads the
-  ways the enemies really take (placement-v0.3.0, for leader and normal rounds alike), and a layer table: `source scripts/plan_env.sh <placement> <table>` sets every switch. Nets up to econ-v0.3.2 need none of it. Front ends: `sh_env prepfin <net> <placement>
+  ways the enemies really take (placement-v0.3.0, for leader and normal rounds alike), and a layer table (solo and co-op have their own). `formal_test.sh` sets every switch by itself; for `sh_env`, `source scripts/plan_env.sh "$ECON_GEN_RS" "$LAYER_TAB"` after `env.sh`. Nets up to econ-v0.3.2 need none of it. Front ends: `sh_env prepfin <net> <placement>
   <table>` takes the seat's state as one JSON line and answers with the swaps and the final layout ([`engine/FRONTEND.md`](engine/FRONTEND.md): what a front end has to change and how to check it, in Chinese; [`engine/PREPFIN.md`](engine/PREPFIN.md): the fields). With `wflsame` on, a second
   华法琳 of one form is now linked to another operator, so a few matches of older nets differ from before.
 - Licences: code GPL-3.0-or-later (a derivative of the GPL remake); model weights and reports CC BY-NC 4.0; game data belongs to its

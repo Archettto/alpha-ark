@@ -55,7 +55,7 @@ pub fn plans<'d>(g: &mut Game<'d>, place: bool, decide: impl FnOnce(&mut Game<'d
 // ---------------------------------------------------------------------------------------------------------------------------------------------------
 // the whole prep end in one call, for a front end
 
-/// the switches a net with the layer-plan and swap inputs was trained with, beside those of econ-v0.3.x (README): what its inputs hold and which steps ask
+/// the switches a net with the layer-plan and swap inputs needs, beside those of econ-v0.3.x (README): what its inputs hold and which steps ask
 /// it. They are read once, so set them before anything of the engine runs (`setup`)
 pub const SWITCHES: [(&str, &str); 10] = [
     ("SH_POOL_FEAT", "1"),          // the shared pool's copies left, an input per operator
@@ -84,8 +84,8 @@ pub fn setup(net: &str, leader: &str, normal: &str, table: &str) {
 /// what is missing for a net with these inputs: a switch that is not set, a file that is not named, a placement model of the wrong kind (empty: nothing)
 pub fn missing(swap: bool, lay: bool) -> Vec<String> {
     let on = |k: &str| std::env::var(k).map(|v| !v.is_empty() && v != "0").unwrap_or(false);
-    let mut out: Vec<String> = INPUTS.iter().filter(|(k, _)| (swap || lay) && !on(k)).map(|(k, v)| format!("{k}={v} is not set: every net since econ-v0.3.0 was trained with it")).collect();
-    out.extend(SWITCHES.iter().filter(|(k, _)| match *k { "ECON_SWAP" => swap, _ => swap || lay } && !on(k)).map(|(k, v)| format!("{k}={v} is not set: the net was trained with it")));
+    let mut out: Vec<String> = INPUTS.iter().filter(|(k, _)| (swap || lay) && !on(k)).map(|(k, v)| format!("{k}={v} is not set: every net since econ-v0.3.0 needs it")).collect();
+    out.extend(SWITCHES.iter().filter(|(k, _)| match *k { "ECON_SWAP" => swap, _ => swap || lay } && !on(k)).map(|(k, v)| format!("{k}={v} is not set: the net needs it")));
     if swap || lay { if crate::theory::tab().is_none() { out.push("ECON_STAKE_TAB (the layer table) is not set".into()); } }
     match crate::gen::rs() {
         None => out.push("ECON_GEN_RS (the placement model) is not set".into()),
