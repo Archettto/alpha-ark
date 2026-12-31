@@ -1240,7 +1240,8 @@ fn update_stance(b: &mut Battle, e: UId, dt: f64, can_tick: bool) {
             b.emit("pushWind", &mut c);
         }
     }
-    let run_cd = !stunned;
+    // A frozen enemy does not attack, but its cooldown goes on (`freezeclock`). A plain stun stops it.
+    let run_cd = !stunned || (crate::realfix::on(crate::realfix::FREEZECLOCK) && b.units[e].s().flags.has("freeze"));
     if b.units[e].atk_cd > 0.0 && run_cd && !b.units[e].hidden && !hold { b.units[e].atk_cd = attack_countdown(b.units[e].atk_cd, dt); }
     if b.units[e].swing && (stunned || b.units[e].hidden || (unbalanced && !carry)) {
         if stunned && b.has_hook("controlBreak") {

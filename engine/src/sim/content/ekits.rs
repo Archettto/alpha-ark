@@ -685,13 +685,10 @@ fn face_crowd() -> Rc<dyn Fn(&mut Battle, UId, &Rc<Ability>)> {
         if r != l { a.set("facing", (if r > l { 1.0 } else { -1.0 }).into()); }
     })
 }
-/// targeting.js aggroCmp(a, b): higher taunt first, then the later deployment (aggroSeq || deploySeq)
+/// Use the same tie-breaker as regular attacks, without the blocker override.
 fn aggro_cmp(b: &mut Battle, x: UId, y: UId) -> f64 {
-    let (tx, ty) = (b.units[x].s().taunt, b.units[y].s().taunt);
-    let (tx, ty) = (if tx.is_nan() { 0.0 } else { tx }, if ty.is_nan() { 0.0 } else { ty });
-    if tx != ty { return ty - tx; }
-    let sq = |b: &Battle, u: UId| if b.units[u].aggro_seq != 0 { b.units[u].aggro_seq as f64 } else { b.units[u].deploy_seq as f64 };
-    sq(b, y) - sq(b, x)
+    use crate::sim::queries::aggro_key;
+    crate::sim::queries::aggro_cmp(aggro_key(b, x), aggro_key(b, y))
 }
 /// allTargets sorted by a key then aggroCmp (stable, as Array.prototype.sort with a consistent comparator)
 fn sort_by_then_aggro(b: &mut Battle, mut l: Vec<UId>, key: impl Fn(&mut Battle, UId, UId) -> f64) -> Vec<UId> {
@@ -4633,6 +4630,14 @@ pub fn field_allies(b: &mut Battle, src: UId) -> Vec<UId> {
 #[cfg(test)]
 mod tests {
     use crate::sim::ai::{Leg, RouteState};
+    #[test]
+    fn skill_priority_precedes_lethania_hatred() {
+        if !crate::realfix::on(crate::realfix::LETHHATE) { return; }   // an audit build without SH_REAL_FIXES
+        let (mut b, _, op, note, _) = super::super::lethania::targeting_fixture();
+        assert_eq!(super::sort_by_then_aggro(&mut b, vec![note, op], |_, _, _| 0.), [op, note]);
+        let ranked = super::sort_by_then_aggro(&mut b, vec![op, note], |b, x, y| b.units[x].x - b.units[y].x);
+        assert_eq!(ranked, [note, op]);
+    }
     #[test]
     fn phalanx_membership_excludes_other_refractors() {
         assert!(super::phalanx_member("enemy_1169_duphlx"));

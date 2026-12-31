@@ -223,6 +223,122 @@ fn bgsnow_block_reveals_but_does_not_override_ranged_selection() {
     assert!(stronghold_rs::sim::ai::acquire_targets(&mut b, u, &profile).is_empty());
 }
 
+// Ground lane, facing right. Block through the normal collision search so
+// range checks see the enemy's real body rather than the blocker's tile.
+fn ground_lane(chess: &str, teammate_col: Option<i32>, enemy_x: f64) -> (Battle, UId, Vec<UId>) {
+    let mut roster = vec![json!({"uid":1,"row":9,"col":4,"dir":"RIGHT",
+        "chessId":chess,"potential":1})];
+    if let Some(col) = teammate_col {
+        roster.push(json!({"uid":2,"row":9,"col":col,"dir":"RIGHT",
+            "chessId":"chess_char_1_20_a","potential":1}));
+    }
+    let (mut b, e, us) = battle_roster("enemy_1000_gopro_2", roster, json!({}));
+    b.units[e].x = enemy_x;
+    b.units[e].y = 9.;
+    b.build_enemy_index();
+    assert!(b.units[us[0]].ground);
+    assert!(b.check_block(e));
+    assert_eq!(b.units[e].blocked_by, us.last().copied());
+    b.refresh_range(us[0]);
+    (b, e, us)
+}
+
+fn acquire(b: &mut Battle, u: UId) -> Vec<UId> {
+    let profile = stronghold_rs::sim::ai::effective_profile(b, u);
+    stronghold_rs::sim::ai::acquire_targets(b, u, &profile)
+}
+
+#[test]
+fn ground_ranged_own_block_does_not_expand_the_attack_mask() {
+    // Greyy the Lightningbearer, Ho'olheyak and GreyThroat.
+    for chess in ["chess_char_2_14_b", "chess_char_4_18_b", "chess_char_1_07_a"] {
+        let (mut b, e, us) = ground_lane(chess, None, 3.30);
+        assert!(acquire(&mut b, us[0]).is_empty(), "{chess} hit behind its mask");
+        // The same enemy remains blocked but now overlaps the origin cell.
+        b.units[e].x = 3.55;
+        b.build_enemy_index();
+        assert_eq!(acquire(&mut b, us[0]), [e], "{chess}");
+    }
+    // A melee BlockedOrAdvancedSelector still includes its own blocked target.
+    let (mut b, e, us) = ground_lane("chess_char_1_20_a", None, 3.30);
+    assert_eq!(acquire(&mut b, us[0]), [e]);
+}
+
+#[test]
+fn ground_ranged_teammate_block_still_uses_enemy_position_and_facing() {
+    let (mut b, _, us) = ground_lane("chess_char_4_18_b", Some(3), 3.);
+    assert!(acquire(&mut b, us[0]).is_empty());
+    // A rear cell is in Istina's normal attack mask.
+    let (mut b, e, us) = ground_lane("chess_char_2_20_a", Some(3), 3.);
+    assert_eq!(acquire(&mut b, us[0]), [e]);
+    // A teammate between the caster and the enemy does not occlude the shot.
+    let (mut b, e, us) = ground_lane("chess_char_4_18_b", Some(5), 5.68);
+    assert_eq!(acquire(&mut b, us[0]), [e]);
+}
+
+#[test]
+fn ground_ranged_search_trigger_waits_for_the_enemy_to_enter_range() {
+    let (mut b, e, us) = ground_lane("chess_char_1_07_a", None, 3.30);
+    let u = us[0];
+    b.skill_set_trigger(u, "SEARCH", None);
+    b.time = b.units[u].skill.as_ref().unwrap().op_ready_at;
+    assert!(!b.skill_op_cooling(u));
+    let cost = b.skill_sp_cost(u);
+    b.skill_set_sp_total(u, cost);
+    assert!(b.units[u].skill.as_ref().unwrap().ready());
+    b.skill_tick(u, b.dt);
+    assert_eq!(b.units[u].skill.as_ref().unwrap().activations, 0);
+    b.units[e].x = 3.55;
+    b.build_enemy_index();
+    b.skill_tick(u, b.dt);
+    // Count cast starts even if GreyThroat is still playing the skill intro.
+    assert_eq!(b.units[u].skill.as_ref().unwrap().activations, 1);
+}
+
+#[test]
+fn ground_ranged_heal_uses_the_injured_blockers_own_tile() {
+    for col in [3, 5] {
+        let (mut b, _, us) = ground_lane("chess_char_4_26_a", Some(col), col as f64);
+        b.units[us[1]].hp *= 0.25;
+        let expected = if col == 5 { vec![us[1]] } else { vec![] };
+        assert_eq!(acquire(&mut b, us[0]), expected);
+    }
+}
+
+#[test]
+fn frozen_enemy_keeps_its_attack_cooldown_running_a_stunned_one_does_not() {
+    for (key, runs) in [("freeze", true), ("stun", false)] {
+        let (mut b, e, _) = battle("enemy_1000_gopro_2", 1);
+        assert!(b.apply_status(e, key, StatusOpts { duration: Some(1.), force: true, ..Default::default() }));
+        b.units[e].atk_cd = 3.;
+        let steps = 15;
+        for _ in 0..steps { b.step(); }
+        assert!(b.units[e].find_buff(key).is_some(), "{key} ended early");
+        let expected = if runs { 3. - steps as f64 * b.dt } else { 3. };
+        assert!((b.units[e].atk_cd - expected).abs() < 1e-6, "{key}: {} instead of {expected}", b.units[e].atk_cd);
+        // No attack during the control, even with the cooldown over.
+        b.units[e].atk_cd = 0.;
+        b.step();
+        assert!(!b.units[e].swing, "{key}");
+    }
+}
+
+#[test]
+fn sbell2_lures_to_the_four_tiles_beside_her() {
+    // Facing left, the tile diagonally below her is in range and passable.
+    let (mut b, e, us) = battle_roster("enemy_1000_gopro_2",
+        vec![json!({"uid":1,"row":9,"col":4,"dir":"LEFT","chessId":"chess_char_5_07_a","potential":1})], json!({}));
+    assert!(b.grid.ground_passable(10, 3, false));
+    b.units[e].x = 3.;
+    b.units[e].y = 10.;
+    b.build_enemy_index();
+    assert!(b.skill_activate(us[0], "DEFAULT", true));
+    let lure = b.units[e].buffs.iter().find(|x| x.borrow().status.as_deref() == Some("attract")).expect("not lured").clone();
+    let goal = lure.borrow().data["attract"].clone();
+    let (r, c) = (goal["r"].as_f64().unwrap() as i32, goal["c"].as_f64().unwrap() as i32);
+    assert_eq!((r - 9).abs() + (c - 4).abs(), 1, "lured to ({r}, {c})");
+}
+
 fn kit(b: &Battle, e: UId) -> Vec<Rc<Ability>> {
     ab_of_opt(b, e).unwrap().borrow().list.clone()
 }

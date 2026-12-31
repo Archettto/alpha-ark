@@ -134,10 +134,12 @@ pub fn sbell2(b: &mut Battle, u: UId) -> Kit {
     Kit { skill: select_spec(b, u, Some(sk), vec![]), talents, install: None, trait_: None, generic: false, from_tokens: false }
 }
 
-/// lureGoal(battle, unit, e): the nearest ground tile around `unit` to `e`
+/// lureGoal(battle, unit, e): the nearest ground tile around `unit` to `e`. `lure4`: only the four
+/// tiles beside her count as 「自身周围的可达地面」 (the remake takes all eight)
 fn lure_goal(b: &Battle, unit: UId, e: UId) -> Option<(i32, i32)> {
     let mut goal = None; let mut bd = f64::INFINITY;
     for (dr, dc) in AROUND8 {
+        if dr != 0 && dc != 0 && crate::realfix::on(crate::realfix::LURE4) { continue; }
         let (r, c) = (b.units[unit].tile_r + dr, b.units[unit].tile_c + dc);
         if !b.grid.ground_passable(r, c, false) { continue; }
         let d = crate::detmath::hypot(b.units[e].x - c as f64, b.units[e].y - r as f64);
