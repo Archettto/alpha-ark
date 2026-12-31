@@ -324,19 +324,25 @@ fn frozen_enemy_keeps_its_attack_cooldown_running_a_stunned_one_does_not() {
 }
 
 #[test]
-fn sbell2_lures_to_the_four_tiles_beside_her() {
-    // Facing left, the tile diagonally below her is in range and passable.
-    let (mut b, e, us) = battle_roster("enemy_1000_gopro_2",
-        vec![json!({"uid":1,"row":9,"col":4,"dir":"LEFT","chessId":"chess_char_5_07_a","potential":1})], json!({}));
-    assert!(b.grid.ground_passable(10, 3, false));
-    b.units[e].x = 3.;
-    b.units[e].y = 10.;
-    b.build_enemy_index();
-    assert!(b.skill_activate(us[0], "DEFAULT", true));
-    let lure = b.units[e].buffs.iter().find(|x| x.borrow().status.as_deref() == Some("attract")).expect("not lured").clone();
-    let goal = lure.borrow().data["attract"].clone();
-    let (r, c) = (goal["r"].as_f64().unwrap() as i32, goal["c"].as_f64().unwrap() as i32);
+fn sbell2_lures_to_her_own_tile_or_one_beside_it() {
+    let lured_from = |x: f64, y: f64| {
+        // On the ground, facing left: both starts are in range.
+        let (mut b, e, us) = battle_roster("enemy_1000_gopro_2",
+            vec![json!({"uid":1,"row":9,"col":4,"dir":"LEFT","chessId":"chess_char_5_07_a","potential":1})], json!({}));
+        assert!(b.grid.ground_passable(10, 3, false));
+        b.units[e].x = x;
+        b.units[e].y = y;
+        b.build_enemy_index();
+        assert!(b.skill_activate(us[0], "DEFAULT", true));
+        let lure = b.units[e].buffs.iter().find(|x| x.borrow().status.as_deref() == Some("attract")).expect("not lured").clone();
+        let goal = lure.borrow().data["attract"].clone();
+        (goal["r"].as_f64().unwrap() as i32, goal["c"].as_f64().unwrap() as i32)
+    };
+    // From the passable tile diagonally below her: not to that tile itself.
+    let (r, c) = lured_from(3., 10.);
     assert_eq!((r - 9).abs() + (c - 4).abs(), 1, "lured to ({r}, {c})");
+    // Almost on her tile: her own tile is the nearest.
+    assert_eq!(lured_from(3.8, 9.), (9, 4));
 }
 
 fn kit(b: &Battle, e: UId) -> Vec<Rc<Ability>> {
