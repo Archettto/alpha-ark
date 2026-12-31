@@ -1618,6 +1618,38 @@ fn regulation_phalanx_counts_other_grades_and_excludes_self() {
 }
 
 #[test]
+fn arcing_enemy_shells_fly_at_their_own_speed_even_at_contact() {
+    for (key, distance, speed) in [
+        ("enemy_10122_uacann_2", 5.0, 4.0),
+        ("enemy_10122_uacann_2", 0.6, 4.0),
+        ("enemy_1133_harchn", 1.5, 12.0),
+        ("enemy_1133_harchn_2", 0.6, 12.0),
+    ] {
+        let (mut b, e, us) = battle(key, 1);
+        let u = us[0];
+        b.units[e].x = b.units[u].x + distance;
+        b.units[e].y = b.units[u].y;
+        b.units[e].atk_cd = 0.;
+        let dt = b.dt;
+        let hp = b.units[u].hp;
+        for _ in 0..90 {
+            stronghold_rs::sim::ai::update_enemy(&mut b, e, dt);
+            if !b.projectiles.is_empty() { break; }
+        }
+        assert_eq!(b.units[u].hp, hp, "{key}: damage before impact");
+        assert_eq!(b.projectiles.len(), 1, "{key} at {distance}");
+        assert_eq!(b.projectiles[0].speed, speed, "{key}");
+        let frames = (distance / (speed * dt)).ceil() as usize;
+        for _ in 1..frames {
+            b.projectiles_update(dt);
+            assert_eq!(b.units[u].hp, hp, "{key}: early impact");
+        }
+        b.projectiles_update(dt);
+        assert!(b.units[u].hp < hp, "{key}: missing impact");
+    }
+}
+
+#[test]
 fn regulation_stealthed_ranged_enemies_skip_flyers_but_attack_ground() {
     for key in ["enemy_1283_sgkill", "enemy_1283_sgkill_2", "enemy_1019_jshoot",
                 "enemy_1019_jshoot_2", "enemy_1023_jmage"] {

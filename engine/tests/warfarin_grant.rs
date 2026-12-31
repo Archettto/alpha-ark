@@ -6,7 +6,13 @@ use stronghold_rs::sim::{content::garrisons, defs::SimData, Battle};
 
 fn op(id: &str, uid: i64, row: i32, col: i32, dir: &str) -> Value {
     // the trained loadouts: 华法琳 skill 0, the others 1; elites carry their module
-    let (skill, equip) = match id { "4_26_a" => (0, None), "4_26_b" => (0, Some("uniequip_002_bldsk")), "5_26_b" => (1, Some("uniequip_002_amiya3")), _ => (1, None) };
+    let (skill, equip) = match id {
+        "4_26_a" => (0, None),
+        "4_26_b" => (0, Some("uniequip_002_bldsk")),
+        "5_26_b" => (1, Some("uniequip_002_amiya3")),
+        "5_20_b" => (1, Some("uniequip_002_monstr")),
+        _ => (1, None),
+    };
     let mut x = json!({"kind":"chess","chessId":format!("chess_char_{id}"),"uid":uid,
         "row":row,"col":col,"abs":true,"dir":dir,"skillIndex":skill,"items":[]});
     if let Some(e) = equip { x["moduleId"] = e.into(); }
@@ -40,6 +46,38 @@ fn copies(granters: &[&str], gid: &str) -> Vec<(String, f64)> {
     out
 }
 fn w(form: &str) -> (String, f64) { (format!("garrison_143_{form}"), if form == "a" { 7.0 } else { 14.0 }) }
+
+#[test]
+fn mon3tr_raises_the_granted_cap_once_after_adding_rates() {
+    // Warfarin grants 7. Mon3tr supplies 30% / 60% in the surrounding tiles.
+    let cap = |lineup: &[&str]| copies(lineup, "garrison_143")[0].1;
+    assert_eq!(cap(&["4_26_a", "5_20_a"]), 10.);
+    assert_eq!(cap(&["5_20_b", "4_26_a", "5_20_a"]), 14.);
+    assert_eq!(cap(&["5_20_a", "4_26_a", "5_20_b"]), 14.);
+}
+
+#[test]
+fn skipped_battle_estimates_apply_the_same_cap_to_a_grant() {
+    use stronghold_rs::data::{Data, version_dir};
+    use stronghold_rs::econ::gains::{battle_gains, Gains, OpSnap, Traits};
+    let d = Data::load(&version_dir(), "mode_multi_abyss");
+    let mut gn = Gains::load(&d);
+    gn.rates.clear();
+    gn.user.clear();
+    let ops: Vec<_> = ["1_04_a", "4_26_a", "5_20_a", "5_20_b"].iter().enumerate().map(|(i, s)| {
+        let id = d.cid(&format!("chess_char_{s}")).unwrap();
+        OpSnap { uid: i as u32, id, key: (9, i as i32), elite: s.ends_with("_b"), bonds: vec!["test".into()] }
+    }).collect();
+    // Keep only the three links, and let the receiver cast often enough to hit the cap.
+    gn.traits[ops[0].id as usize] = Traits::default();
+    gn.skill.insert(d.ch(ops[0].id).id.clone(), 20.);
+    for op in &ops[1..] { gn.traits[op.id as usize].gain.clear(); }
+    let links = [(1, vec![0]), (2, vec![0]), (3, vec![0])];
+    for (n, cap) in [(1, 7.), (2, 10.), (3, 14.)] {
+        let result = battle_gains(&gn, &d, 7, &ops, &["test".into()], &links[..n], false, 0.);
+        assert_eq!(result, vec![("test".to_string(), cap)]);
+    }
+}
 
 #[test]
 fn two_warfarins_of_one_form_hand_over_one_copy() {

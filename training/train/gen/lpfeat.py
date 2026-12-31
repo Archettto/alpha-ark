@@ -50,10 +50,11 @@ class Op:
 
 
 class Inst:
-    __slots__ = ('g', 'rec', 'holder', 'granter', 'cap')
+    __slots__ = ('g', 'rec', 'holder', 'granter', 'cap', 'rate', 'flat')
     def __init__(s, gid, rec, holder, granter):
         s.g, s.rec, s.holder, s.granter = gid, rec, holder, granter
         s.cap = rec['cap'] if rec['cap'] is not None else math.inf
+        s.rate, s.flat = np.float32(0), 0.0
 
 
 def piece_bonds(tab, form, items, rec_bonds):
@@ -100,6 +101,11 @@ def cells(tab, rid, r, c, d):
         a, b = rotate(dr, dc, d)
         if (r + a, c + b) not in out: out.append((r + a, c + b))
     return out
+
+
+def raised_cap(base, rate, flat):
+    """engine/src/calibration.rs cap: the percentages added up in single precision, the base multiplied once, rounded up, then the fixed layers"""
+    return float(np.ceil(np.float32(base) * (np.float32(1) + rate))) + flat
 
 
 def build(tab, ops, active):
@@ -151,8 +157,8 @@ def build(tab, ops, active):
                 if cs is not None and (t.r, t.c) not in cs: continue
                 for inst in t.insts:
                     if not math.isfinite(inst.cap): continue
-                    if sm['flat'] is not None: inst.cap = inst.cap + sm['flat']
-                    elif sm['fac'] is not None: inst.cap = math.floor(inst.cap * (1.0 + sm['fac']))
+                    inst.rate, inst.flat = inst.rate + np.float32(sm['fac'] or 0), inst.flat + (sm['flat'] or 0)
+                    inst.cap = raised_cap(inst.rec['cap'], inst.rate, inst.flat)
 
 
 def targets(tab, inst, ops, active):

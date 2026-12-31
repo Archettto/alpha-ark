@@ -174,7 +174,8 @@ impl LpTab {
     }
 }
 
-struct Inst<'a> { gid: &'a str, g: &'a Gar, cap: f64 }
+/// `rate`, `flat`: the raises of the cap so far (percentages, fixed layers)
+struct Inst<'a> { gid: &'a str, g: &'a Gar, cap: f64, rate: f64, flat: f64 }
 struct Op<'a> {
     form: &'a str, r: i32, c: i32, dir: usize, tier: f64, gold: bool, g: Vec<(&'a str, &'a Gar)>,
     bonds: Vec<String>, active: Vec<String>, extra: f64, insts: Vec<Inst<'a>>,
@@ -191,7 +192,7 @@ fn build<'a>(tab: &'a LpTab, ops: &mut [Op<'a>], active: &HashSet<String>) {
     for o in ops.iter_mut() {
         let gs = o.g.clone();
         for (gid, g) in gs {
-            if g.ab { o.insts.push(Inst { gid, g, cap: g.cap }); } else if let Some(e) = g.ex { o.extra += e; }
+            if g.ab { o.insts.push(Inst { gid, g, cap: g.cap, rate: 0.0, flat: 0.0 }); } else if let Some(e) = g.ex { o.extra += e; }
         }
     }
     // grants: (target, inst or extra) in loop order, applied in that order
@@ -216,7 +217,7 @@ fn build<'a>(tab: &'a LpTab, ops: &mut [Op<'a>], active: &HashSet<String>) {
             for t in targets {
                 let key = (t, give, if t != oi && !crate::realfix::grants_once(from) { Some(oi) } else { None });   // two 华法琳 of one form: one copy
                 if !owned.insert(key) { continue; }
-                if g2.ab { adds.push((t, Add::I(Inst { gid: give, g: g2, cap: g2.cap }))); } else if let Some(e) = g2.ex { adds.push((t, Add::E(e))); }
+                if g2.ab { adds.push((t, Add::I(Inst { gid: give, g: g2, cap: g2.cap, rate: 0.0, flat: 0.0 }))); } else if let Some(e) = g2.ex { adds.push((t, Add::E(e))); }
             }
         }
     }
@@ -238,7 +239,13 @@ fn build<'a>(tab: &'a LpTab, ops: &mut [Op<'a>], active: &HashSet<String>) {
                 if let Some(cs) = &cs { if !cs.contains(&(ops[ti].r, ops[ti].c)) { continue; } }
                 for inst in ops[ti].insts.iter_mut() {
                     if !inst.cap.is_finite() { continue; }
-                    if let Some(f) = sm.flat { inst.cap = inst.cap + f; } else if let Some(f) = sm.fac { inst.cap = (inst.cap * (1.0 + f)).floor(); }
+                    if !crate::calibration::client_caps() {
+                        if let Some(f) = sm.flat { inst.cap = inst.cap + f; } else if let Some(f) = sm.fac { inst.cap = (inst.cap * (1.0 + f)).floor(); }
+                        continue;
+                    }
+                    inst.rate = crate::calibration::add_rate(inst.rate, sm.fac.unwrap_or(0.0));
+                    inst.flat += sm.flat.unwrap_or(0.0);
+                    inst.cap = crate::calibration::cap(inst.g.cap, inst.rate, inst.flat);
                 }
             }
         }

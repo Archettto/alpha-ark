@@ -125,7 +125,6 @@ fn apply_stack_max(b: &mut Battle, it: &It, all: &[Rc<It>]) {
     let need = ids(bs(it, "filter_bond_ids"));
     let by_self = num(it.bb.get("filter_bond_by_self"), 0.0) == 1.0;
     let mine = super::bonds::unit_bonds(b, it.unit);
-    let flat = it.bb.get("max_add").is_some(); let factor = it.bb.get("max_factor").is_some();
     let owner = b.units[it.unit].owner_id.clone();
     for i in 0..b.ally_units.len() {
         let t = b.ally_units[i];
@@ -138,16 +137,18 @@ fn apply_stack_max(b: &mut Battle, it: &It, all: &[Rc<It>]) {
         if !global && !on_keys(b, t, &keys) { continue; }
         for inst in all {
             if inst.unit != t || !inst.cap.get().is_finite() { continue; }
-            if crate::calibration::full() {
-                let rate = inst.cap_rate.get() + num(it.bb.get("max_factor"), 0.0);
-                let bonus = inst.cap_flat.get() + num(it.bb.get("max_add"), 0.0);
-                inst.cap_rate.set(rate);
-                inst.cap_flat.set(bonus);
-                let base = num(inst.bb.get("max_add_count_per_battle"), 0.0);
-                let command = num(b.units[t].mem.get("commandLayerCapBonus"), 0.0);
-                inst.cap.set(crate::calibration::cap(base, rate, bonus + command));
-            } else if flat { inst.cap.set(inst.cap.get() + num(it.bb.get("max_add"), 0.0)); }
-            else if factor { inst.cap.set((inst.cap.get() * (1.0 + num(it.bb.get("max_factor"), 0.0))).floor()); }
+            if !crate::calibration::client_caps() {
+                if it.bb.get("max_add").is_some() { inst.cap.set(inst.cap.get() + num(it.bb.get("max_add"), 0.0)); }
+                else if it.bb.get("max_factor").is_some() { inst.cap.set((inst.cap.get() * (1.0 + num(it.bb.get("max_factor"), 0.0))).floor()); }
+                continue;
+            }
+            let rate = crate::calibration::add_rate(inst.cap_rate.get(), num(it.bb.get("max_factor"), 0.0));
+            let bonus = inst.cap_flat.get() + num(it.bb.get("max_add"), 0.0);
+            inst.cap_rate.set(rate);
+            inst.cap_flat.set(bonus);
+            let base = num(inst.bb.get("max_add_count_per_battle"), 0.0);
+            let command = num(b.units[t].mem.get("commandLayerCapBonus"), 0.0);
+            inst.cap.set(crate::calibration::cap(base, rate, bonus + command));
         }
     }
 }

@@ -107,6 +107,7 @@ pub fn battle_gains(gn: &Gains, d: &Data, round: i64, ops: &[OpSnap], active: &[
     let is_active = |b: &str| active.iter().any(|x| x == b);
     let set = |m: &mut Vec<(String, f64)>, b: &str, v: f64| { if let Some(x) = m.iter_mut().find(|x| x.0 == b) { x.1 = v; } else { m.push((b.to_string(), v)); } };
     let get = |m: &Vec<(String, f64)>, b: &str| m.iter().find(|x| x.0 == b).map(|x| x.1);
+    let exact = crate::calibration::client_caps();
     let mut per_op: Vec<(u32, Vec<(String, f64)>)> = vec![];
     let mut potential: Vec<Vec<(String, f64)>> = vec![];
     let mut caps: Vec<Vec<(String, f64)>> = vec![];
@@ -118,7 +119,7 @@ pub fn battle_gains(gn: &Gains, d: &Data, round: i64, ops: &[OpSnap], active: &[
         for t in &tr.gain {
             let targets: Vec<String> = t.bonds.clone().unwrap_or_else(|| o.bonds.clone()).into_iter().filter(|b| is_active(b)).collect();
             for b in targets {
-                if let Some(c) = t.cap { let cur = get(&cp, &b).unwrap_or(0.0); set(&mut cp, &b, cur + c); }
+                if let Some(c) = t.cap { if exact { cp.push((b.clone(), c)); } else { let cur = get(&cp, &b).unwrap_or(0.0); set(&mut cp, &b, cur + c); } }
                 if t.ty == "deploy" { let v = t.add * deploys; set(&mut g, &b, crate::jsmath::min(t.cap.unwrap_or(f64::INFINITY), v)); set(&mut pot, &b, v); }
                 else if t.ty == "skill" && gn.skill_acts(d, o.id) > 0.0 { let v = t.add * gn.skill_acts(d, o.id); set(&mut g, &b, crate::jsmath::min(t.cap.unwrap_or(f64::INFINITY), v)); set(&mut pot, &b, v); }
             }
@@ -128,33 +129,76 @@ pub fn battle_gains(gn: &Gains, d: &Data, round: i64, ops: &[OpSnap], active: &[
     let idx_of = |uid: u32| ops.iter().position(|o| o.uid == uid);
     let links_of = |uid: u32| links.iter().find(|x| x.0 == uid).map(|x| x.1.clone()).unwrap_or_default();
     // 2. cap raisers
-    let mut cap_mul: Vec<(u32, Vec<(String, f64)>)> = vec![];
-    let mut cap_add: Vec<(u32, f64)> = vec![];
-    for o in ops {
-        let tr = &gn.traits[o.id as usize];
-        if let Some(Link::Cap { factor, bonds, .. }) = &tr.link {
-            for t in links_of(o.uid) {
-                if !cap_mul.iter().any(|x| x.0 == t) { cap_mul.push((t, vec![])); }
-                let ti = match idx_of(t) { Some(i) => i, None => continue };
-                let keys: Vec<String> = bonds.clone().unwrap_or_else(|| per_op[ti].1.iter().map(|x| x.0.clone()).collect());
-                let m = &mut cap_mul.iter_mut().find(|x| x.0 == t).unwrap().1;
-                for b in keys { let cur = m.iter().find(|x| x.0 == b).map(|x| x.1).unwrap_or(0.0); let nv = crate::jsmath::max(if cur != 0.0 { cur } else { 0.0 }, *factor); if let Some(x) = m.iter_mut().find(|x| x.0 == b) { x.1 = nv; } else { m.push((b, nv)); } }
+    // A bond filter selects the recipient. All qualifying garrisons on that
+    // recipient read the same modifiers, but each has its own rounded cap.
+    let mut modifiers = vec![(0.0, 0.0); ops.len()];
+    if exact {
+        for o in ops {
+            let tr = &gn.traits[o.id as usize];
+            if let Some(Link::Cap { factor, bonds, .. }) = &tr.link {
+                let reached = links_of(o.uid);
+                for (i, t) in ops.iter().enumerate() {
+                    if !reached.contains(&t.uid) { continue; }
+                    if let Some(groups) = bonds {
+                        if !t.bonds.iter().any(|b| groups.contains(b)) { continue; }
+                    }
+                    modifiers[i].0 = crate::calibration::add_rate(modifiers[i].0, *factor);
+                }
+            }
+            if tr.vivi != 0.0 && !tr.vivi.is_nan() {
+                for (i, t) in ops.iter().enumerate() {
+                    if t.uid != o.uid && t.bonds.iter().any(|b| o.bonds.contains(b)) {
+                        modifiers[i].1 += tr.vivi;
+                    }
+                }
             }
         }
-        if tr.vivi != 0.0 && !tr.vivi.is_nan() {
-            for t in ops { if t.uid != o.uid && t.bonds.iter().any(|b| o.bonds.contains(b)) { let cur = cap_add.iter().find(|x| x.0 == t.uid).map(|x| x.1).unwrap_or(0.0); let nv = crate::jsmath::max(cur, tr.vivi); if let Some(x) = cap_add.iter_mut().find(|x| x.0 == t.uid) { x.1 = nv; } else { cap_add.push((t.uid, nv)); } } }
-        }
     }
-    for (i, o) in ops.iter().enumerate() {
-        let mul = cap_mul.iter().find(|x| x.0 == o.uid).map(|x| x.1.clone()).unwrap_or_default();
-        let add = cap_add.iter().find(|x| x.0 == o.uid).map(|x| x.1).unwrap_or(0.0);
-        let keys: Vec<String> = per_op[i].1.iter().map(|x| x.0.clone()).collect();
-        for b in keys {
-            let c = match get(&caps[i], &b) { Some(c) => c, None => continue };
-            let mb = mul.iter().find(|x| x.0 == b).map(|x| x.1).unwrap_or(0.0);
-            if mb == 0.0 && add == 0.0 { continue; }
-            let gb = get(&per_op[i].1, &b).unwrap();
-            if gb >= 0.95 * c { let pv = get(&potential[i], &b).unwrap_or(gb); let nv = crate::jsmath::min(c * (1.0 + mb) + add, pv); set(&mut per_op[i].1, &b, nv); }
+    let raised = |i: usize, base: f64| crate::calibration::cap(base, modifiers[i].0, modifiers[i].1);
+    if exact {
+        for (i, (_, gains)) in per_op.iter_mut().enumerate() {
+            if modifiers[i] == (0.0, 0.0) { continue; }
+            for (b, gb) in gains.iter_mut() {
+                let mut limit = 0.0;
+                let mut adjusted = 0.0;
+                for (_, base) in caps[i].iter().filter(|(key, _)| key == b) {
+                    limit += base;
+                    adjusted += raised(i, *base);
+                }
+                if limit > 0.0 && *gb >= 0.95 * limit {
+                    *gb = crate::jsmath::min(adjusted, get(&potential[i], b).unwrap_or(*gb));
+                }
+            }
+        }
+    } else {
+        let mut cap_mul: Vec<(u32, Vec<(String, f64)>)> = vec![];
+        let mut cap_add: Vec<(u32, f64)> = vec![];
+        for o in ops {
+            let tr = &gn.traits[o.id as usize];
+            if let Some(Link::Cap { factor, bonds, .. }) = &tr.link {
+                for t in links_of(o.uid) {
+                    if !cap_mul.iter().any(|x| x.0 == t) { cap_mul.push((t, vec![])); }
+                    let ti = match idx_of(t) { Some(i) => i, None => continue };
+                    let keys: Vec<String> = bonds.clone().unwrap_or_else(|| per_op[ti].1.iter().map(|x| x.0.clone()).collect());
+                    let m = &mut cap_mul.iter_mut().find(|x| x.0 == t).unwrap().1;
+                    for b in keys { let cur = m.iter().find(|x| x.0 == b).map(|x| x.1).unwrap_or(0.0); let nv = crate::jsmath::max(if cur != 0.0 { cur } else { 0.0 }, *factor); if let Some(x) = m.iter_mut().find(|x| x.0 == b) { x.1 = nv; } else { m.push((b, nv)); } }
+                }
+            }
+            if tr.vivi != 0.0 && !tr.vivi.is_nan() {
+                for t in ops { if t.uid != o.uid && t.bonds.iter().any(|b| o.bonds.contains(b)) { let cur = cap_add.iter().find(|x| x.0 == t.uid).map(|x| x.1).unwrap_or(0.0); let nv = crate::jsmath::max(cur, tr.vivi); if let Some(x) = cap_add.iter_mut().find(|x| x.0 == t.uid) { x.1 = nv; } else { cap_add.push((t.uid, nv)); } } }
+            }
+        }
+        for (i, o) in ops.iter().enumerate() {
+            let mul = cap_mul.iter().find(|x| x.0 == o.uid).map(|x| x.1.clone()).unwrap_or_default();
+            let add = cap_add.iter().find(|x| x.0 == o.uid).map(|x| x.1).unwrap_or(0.0);
+            let keys: Vec<String> = per_op[i].1.iter().map(|x| x.0.clone()).collect();
+            for b in keys {
+                let c = match get(&caps[i], &b) { Some(c) => c, None => continue };
+                let mb = mul.iter().find(|x| x.0 == b).map(|x| x.1).unwrap_or(0.0);
+                if mb == 0.0 && add == 0.0 { continue; }
+                let gb = get(&per_op[i].1, &b).unwrap();
+                if gb >= 0.95 * c { let pv = get(&potential[i], &b).unwrap_or(gb); let nv = crate::jsmath::min(c * (1.0 + mb) + add, pv); set(&mut per_op[i].1, &b, nv); }
+            }
         }
     }
     // 3. gifts (two 华法琳 of one form on one target: one copy, realfix WFLSAME)
@@ -173,7 +217,7 @@ pub fn battle_gains(gn: &Gains, d: &Data, round: i64, ops: &[OpSnap], active: &[
                 }
                 Link::Grant { add, cap } => {
                     if crate::realfix::on(crate::realfix::WFLSAME) { if given.contains(&(o.id, t)) { continue; } given.push((o.id, t)); }
-                    let v = crate::jsmath::min(cap, add * gn.skill_acts(d, ops[ti].id));
+                    let v = crate::jsmath::min(raised(ti, cap), add * gn.skill_acts(d, ops[ti].id));
                     for b in &own { let cur = get(&per_op[ti].1, b).unwrap_or(0.0); set(&mut per_op[ti].1, b, cur + v); }
                 }
                 Link::Pepe { cap, .. } => {

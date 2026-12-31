@@ -306,7 +306,16 @@ pub fn analyze(b: &mut Battle, l: &Rc<dyn std::any::Any>, ticks: usize, pid: &st
             insts.iter().filter(|i| i["u"].as_u64() == Some(w as u64)).map(|i| {
                 let cap = i["cap"].as_f64().unwrap_or(f64::INFINITY); let held = i["heldByCap"].as_f64().unwrap_or(0.0);
                 if !cap.is_finite() || held <= 0.0 { return 0.0; }
-                let raised = match (fac, flat) { (Some(f), _) => (cap * (1.0 + f)).floor(), (None, Some(a)) => cap + a, _ => cap };
+                if !crate::calibration::client_caps() {
+                    let raised = match (fac, flat) { (Some(f), _) => (cap * (1.0 + f)).floor(), (None, Some(a)) => cap + a, _ => cap };
+                    return crate::jsmath::min(held, raised - cap) * i["targets"].as_array().map(|a| a.len().max(1)).unwrap_or(1) as f64;
+                }
+                let Some(inst) = views.iter().find(|g| Some(g.cap_key.as_str()) == i["capKey"].as_str()) else { return 0.0; };
+                let Some(base) = bb_num(&inst.bb, "max_add_count_per_battle") else { return 0.0; };
+                // Preserve fixed additions, including command bonuses, when considering another source.
+                let fixed = cap - crate::calibration::cap(base, inst.cap_rate, 0.0);
+                let rate = crate::calibration::add_rate(inst.cap_rate, fac.unwrap_or(0.0));
+                let raised = crate::calibration::cap(base, rate, fixed + flat.unwrap_or(0.0));
                 crate::jsmath::min(held, raised - cap) * i["targets"].as_array().map(|a| a.len().max(1)).unwrap_or(1) as f64
             }).sum()
         };
