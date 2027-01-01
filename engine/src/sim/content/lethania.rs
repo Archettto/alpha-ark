@@ -533,7 +533,7 @@ mod phase1_motion_tests {
         let data=Rc::new(crate::sim::combat_fixture());
         if !crate::realfix::on(crate::realfix::LETHHATE) { return; }
         for key in [NOTE,CHORUS] {
-            let spec=json!({"kind":"normal","stageId":"act3autochess_m02",
+            let spec=json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02",
                 "players":[{"playerId":"probe","coords":"field","units":[
                 {"uid":1,"kind":"chess","chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]}]}]});
             let mut b=Battle::new(data.clone(),&spec,1,"probe");
@@ -541,6 +541,7 @@ mod phase1_motion_tests {
             let a=b.ally_units[0];
             b.queue_spawn(&json!({"time":0,"enemyKey":"enemy_1005_yokai_2",
                 "route":{"motion":"FLY","start":[10,5],"end":[10,0]}}),true);
+            b.time = b.time.max(b.wave_dispatch_ticks as f64 * b.dt);
             b.process_spawns();
             let e=b.enemies[0];
             let t=spawn_note(&mut b,"probe",key,10,3).unwrap();
@@ -562,13 +563,14 @@ mod phase1_motion_tests {
     #[test]
     fn lethania_selectors_accept_walk_but_reject_flying_drones() {
         let data = Rc::new(SimData::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json")));
-        let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
+        let spec = json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02",
             "players":[{"playerId":"probe","coords":"field","units":[]} ]});
         let mut b = Battle::new(data, &spec, 1, "probe");
         b.start();
         for (key, motion) in [("enemy_1000_gopro_2", "WALK"), ("enemy_1005_yokai_3", "FLY")] {
             b.queue_spawn(&json!({"time":0,"enemyKey":key,
                 "route":{"motion":motion,"start":[10,5],"end":[10,0]}}),true);
+            b.time = b.time.max(b.wave_dispatch_ticks as f64 * b.dt);
             b.process_spawns();
         }
         let (walk, fly) = (b.enemies[0], b.enemies[1]);
@@ -590,7 +592,7 @@ fn phase1_lethania_owner_killed_requires_bond_recipient() {
     use serde_json::json;
     use crate::sim::defs::SimData;
     let data = Rc::new(SimData::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json")));
-    let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
+    let spec = json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02",
         "players":[{"playerId":"probe","coords":"field",
             "bonds":{"lethaniaShip":{"active":true,"tier":2,"count":6}},
             "units":[

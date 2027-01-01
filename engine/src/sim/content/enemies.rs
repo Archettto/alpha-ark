@@ -299,8 +299,8 @@ fn attack_group(list:&[Rc<Ability>], mut check:impl FnMut(&Rc<Ability>,bool)->bo
 }
 pub fn attack_turn_skill(b: &mut Battle, e: UId, own_only: bool) -> Option<Rc<Ability>> {
     let ab = ab_of_opt(b, e)?;
+    if !ab.borrow().skills.iter().any(|a| a.atk) { return None; }
     let list = ab.borrow().skills.clone();
-    if !list.iter().any(|a| a.atk) { return None; }
     let ready = attack_group(&list, |a,_force_refresh| {
         if a.fire.is_none() || a.cd.is_none() || !ready_now(a.getn("left"))
             || !super::ekits::can_cast(b,e,a.sil) { return false; }

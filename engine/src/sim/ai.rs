@@ -1591,7 +1591,10 @@ pub(super) fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
         lock_main_targets(b,e,&mut targets);
         if let Some(skill) = super::content::enemies::attack_turn_skill(b,e,targets.is_empty()) {
             // The selected ability has its own clip. Do not schedule the main hit as well.
-            b.units[e].atk_cd = b.units[e].s().interval.max(skill.clip);
+            // A replacement consumes this attack at windup start. atk_cd is
+            // measured to the next release, and unlocks selection at <= wind.
+            let iv = b.units[e].s().interval.max(skill.clip);
+            b.units[e].atk_cd = attack_period(b, iv) + wind;
             return false;
         }
         if targets.is_empty() { b.units[e].swing = false; b.units[e].swing_targets = None; return false; }
@@ -1663,7 +1666,9 @@ pub(super) fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
     let still = |b: &mut Battle, list: &[UId]| -> Vec<UId> {
         let mut out = vec![];
         for &t in list {
-            if deployment.is_some_and(|s| s != b.units[t].deploy_seq)
+            // A beforeAttack callback can append a new target (e.g. the horn's
+            // third shot). Only the locked target owns the deployment snapshot.
+            if (locked.first() == Some(&t) && deployment.is_some_and(|s| s != b.units[t].deploy_seq))
                 || group.iter().any(|&(id,seq)| id==t && seq!=b.units[t].deploy_seq) { continue; }
             if !b.units[t].alive { continue; }
             if b.units[e].blocked_by == Some(t) && !(radius > 0.0 && b.units[e].eprofile.block_free) { if b.units[t].deployed { out.push(t); } continue; }

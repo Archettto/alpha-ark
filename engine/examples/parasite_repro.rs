@@ -11,6 +11,7 @@ fn spawn(b: &mut Battle, key: &str, col: i32, destination: i32) -> usize {
         }),
         true,
     );
+    b.time = b.time.max(b.wave_dispatch_ticks as f64 * b.dt);
     b.process_spawns();
     let id = *b.enemies.last().unwrap();
     assert_eq!(b.units[id].def_id, key);

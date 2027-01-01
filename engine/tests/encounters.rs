@@ -144,12 +144,12 @@ fn arcane_res_reduction_does_not_create_vulnerability() {
     };
     for expected in [98., 99., 100., 100., 100.] {
         let amount = hit(&mut b);
-        assert!((amount - expected).abs() < 1e-6, "damage {amount}");
+        assert!((amount - expected * 100. * 0.01_f32 as f64).abs() < 1e-6, "damage {amount}");
     }
     // Extra stacks still offset later RES gains.
     b.units[e].base.res += 10.;
     b.units[e].mark_dirty();
-    assert!((hit(&mut b) - 93.).abs() < 1e-6);
+    assert!((hit(&mut b) - 9300. * 0.01_f32 as f64).abs() < 1e-6);
     assert_eq!(b.error_count, 0, "{:?}", b.errors);
 }
 
@@ -237,7 +237,11 @@ fn ground_lane(chess: &str, teammate_col: Option<i32>, enemy_x: f64) -> (Battle,
     b.units[e].y = 9.;
     b.build_enemy_index();
     assert!(b.units[us[0]].ground);
-    assert!(b.check_block(e));
+    // The owner scans for ground contacts after movement. Keep the
+    // collision point fixed across this step.
+    b.units[e].base.move_speed = 0.;
+    b.units[e].mark_dirty();
+    b.step();
     assert_eq!(b.units[e].blocked_by, us.last().copied());
     b.refresh_range(us[0]);
     (b, e, us)
@@ -282,6 +286,12 @@ fn ground_ranged_search_trigger_waits_for_the_enemy_to_enter_range() {
     let u = us[0];
     b.skill_set_trigger(u, "SEARCH", None);
     b.time = b.units[u].skill.as_ref().unwrap().op_ready_at;
+    // Full calibration checks manual triggers once every six ticks.
+    for _ in 0..6 {
+        if !b.skill_op_cooling(u) { break; }
+        b.tick_count += 1;
+        b.time += b.dt;
+    }
     assert!(!b.skill_op_cooling(u));
     let cost = b.skill_sp_cost(u);
     b.skill_set_sp_total(u, cost);
@@ -426,6 +436,7 @@ fn both_slugs_fire_at_close_range_and_burn_on_impact() {
         block(&mut b, e, u);
         let dt = b.dt;
         let atk = b.units[e].s().atk;
+        let pct = 0.01_f32 as f64;
         b.units[u].base.res = 30.;
         b.units[u].mark_dirty();
         for _ in 0..60 {
@@ -442,17 +453,17 @@ fn both_slugs_fire_at_close_range_and_burn_on_impact() {
             b.projectiles_update(dt);
         }
         assert_eq!(b.units[u].elem[0], atk);
-        assert!((1e6 - b.units[u].hp - atk * 0.7).abs() < 1e-5);
+        assert!((1e6 - b.units[u].hp - atk * 70. * pct).abs() < 1e-5);
         b.units[u].elem[0] = 1000. - atk;
         let hit = DmgOpts { amount: atk, typ: "arts".into(), is_attack: true, ..Default::default() };
         let hp = b.units[u].hp;
         b.deal_damage(Some(e), u, hit.clone());
-        assert!((hp - b.units[u].hp - atk * 0.7 - 1200. * 0.9).abs() < 1e-5);
+        assert!((hp - b.units[u].hp - atk * 70. * pct - 1200. * 90. * pct).abs() < 1e-5);
         assert_eq!(b.units[u].s().res, 10.);
         assert_eq!(b.units[u].find_buff("burnBurst").unwrap().borrow().time_left, 10.);
         let hp = b.units[u].hp;
         b.deal_damage(Some(e), u, hit);
-        assert!((hp - b.units[u].hp - atk * 0.9).abs() < 1e-5);
+        assert!((hp - b.units[u].hp - atk * 90. * pct).abs() < 1e-5);
         assert_eq!(b.error_count, 0);
     }
 }
@@ -685,7 +696,7 @@ fn mapped_immunities_and_force_override() {
 #[test]
 fn skill_priority_filters_before_breaking_ties_and_replaces_basic_attack() {
     use stronghold_rs::sim::content::enemies::attach;
-    let (mut b, e, us) = battle(TERMINAL, 1);
+    let (mut b, e, us) = battle("enemy_1005_yokai_2", 1);
     let make = |pr, valid| Ability {
         cd: Some(5.),
         icd: 0.,
@@ -707,20 +718,31 @@ fn skill_priority_filters_before_breaking_ties_and_replaces_basic_attack() {
         ],
     );
     let list = kit(&b, e);
-    let mut c = Ctx {
-        attacker: Some(e),
-        targets: vec![us[0]],
-        ..Default::default()
-    };
+    let list = &list[list.len() - 4..];
     assert!(attack_turn_skill(&mut b, e, true).is_none());
-    b.emit("beforeAttack", &mut c);
-    assert!(c.targets.is_empty());
-    assert_eq!(list[1].getn("casts") + list[2].getn("casts"), 0.);
-    assert_eq!(list[3].getn("casts") + list[4].getn("casts"), 1.);
-    assert!(b.units[e].atk_cd > 0.);
+    // Exercise the real AttackWrapper selection before the ordinary windup.
+    b.units[e].x = b.units[us[0]].x + 1.;
+    b.units[e].y = b.units[us[0]].y;
+    b.units[e].atk_cd = 0.;
+    let dt = b.dt;
+    stronghold_rs::sim::ai::update_enemy(&mut b, e, dt);
+    assert!(!b.units[e].swing);
+    assert_eq!(b.units[e].ustats.attacks, 0.);
+    assert_eq!(list[0].getn("casts") + list[1].getn("casts"), 0.);
+    assert_eq!(list[2].getn("casts") + list[3].getn("casts"), 1.);
+    // Even with the other peer ready, a replacement cannot steal the
+    // next ordinary windup and start another attack one windup early.
+    let interval = b.units[e].s().interval;
+    assert!(b.units[e].atk_cd > interval);
+    for _ in 1..(interval / dt).round() as usize {
+        b.time += dt;
+        b.tick_count += 1;
+        stronghold_rs::sim::ai::update_enemy(&mut b, e, dt);
+    }
+    assert_eq!(list[2].getn("casts") + list[3].getn("casts"), 1.);
     assert!(attack_turn_skill(&mut b, e, false).is_some());
+    assert_eq!(list[2].getn("casts"), 1.);
     assert_eq!(list[3].getn("casts"), 1.);
-    assert_eq!(list[4].getn("casts"), 1.);
     assert_eq!(b.error_count, 0, "{:?}", b.errors);
 }
 #[test]

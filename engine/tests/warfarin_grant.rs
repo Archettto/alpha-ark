@@ -31,7 +31,7 @@ fn copies(granters: &[&str], gid: &str) -> Vec<(String, f64)> {
     for (i, (id, (r, c, dir))) in granters.iter().zip([(9, 3, "RIGHT"), (9, 5, "LEFT"), (10, 4, "DOWN")]).enumerate() {
         units.push(op(id, 2 + i as i64, r, c, dir));
     }
-    let mut b = Battle::new(d, &json!({"kind":"normal","stageId":"act3autochess_m02","round":7,
+    let mut b = Battle::new(d, &json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02","round":7,
         "players":[{"playerId":"p","side":"L","seat":0,"units":units,"bonds":{},"coords":"field"}],
         "spawns":[{"time":120,"enemyKey":"enemy_1000_gopro_2","route":{"motion":"WALK","start":[9,0],"end":[9,9]}}]}), 1, "test");
     b.start();

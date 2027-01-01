@@ -629,7 +629,7 @@ fn phase1_pasngr_charges_storm_and_interrupt() {
     use serde_json::json;
     let data = Rc::new(crate::sim::combat_fixture());
     for (chess,module) in [("chess_char_4_24_a",""),("chess_char_4_24_b","uniequip_002_pasngr")] {
-        let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
+        let spec = json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02",
             "players":[{"playerId":"probe","coords":"field","units":[
                 {"uid":1,"kind":"chess","chessId":chess,"skillIndex":2,"moduleId":module,
                  "row":10,"col":4,"dir":"RIGHT","items":[]}
@@ -646,6 +646,7 @@ fn phase1_pasngr_charges_storm_and_interrupt() {
         for col in [1,5,5,5,5,5] {
             b.queue_spawn(&json!({"time":0,"enemyKey":"enemy_1000_gopro_2",
                 "route":{"motion":"WALK","start":[10,col],"end":[10,0]}}), true);
+            b.time = b.time.max(b.wave_dispatch_ticks as f64 * b.dt);
             b.process_spawns();
         }
         b.build_enemy_index();

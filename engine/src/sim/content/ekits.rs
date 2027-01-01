@@ -4737,7 +4737,7 @@ mod combat_tests {
     use super::*;
     fn field() -> Battle {
         let data=Rc::new(crate::sim::defs::SimData::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json")));
-        let mut b=Battle::new(data,&json!({"kind":"normal","stageId":"act3autochess_m02",
+        let mut b=Battle::new(data,&json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02",
             "players":[{"playerId":"probe","coords":"field","units":[]}]}),1,"probe");
         b.start();
         b
@@ -4748,6 +4748,7 @@ mod combat_tests {
     fn add_to(b:&mut Battle,key:&str,col:i32,dest:i32)->UId {
         b.queue_spawn(&json!({"time":0,"enemyKey":key,
             "route":{"motion":"WALK","start":[10,col],"end":[10,dest]}}),true);
+        b.time = b.time.max(b.wave_dispatch_ticks as f64 * b.dt);
         b.process_spawns();
         let u=*b.enemies.last().unwrap();
         assert_eq!(b.units[u].def_id,key);
@@ -4761,7 +4762,7 @@ mod combat_tests {
         for (amount,restore,hp) in [(39.,None,1.),(40.,None,0.),(50.,None,0.),(50.,Some(0.),1.),(50.,Some(25.),25.),(40.,Some(40.),40.)] {
         use crate::sim::attack::{DmgOpts,make_damage_info};
         let data=Rc::new(crate::sim::combat_fixture());
-        let mut b=Battle::new(data,&json!({"kind":"normal","stageId":"act3autochess_m02",
+        let mut b=Battle::new(data,&json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02",
             "players":[{"playerId":"probe","coords":"field","units":[{"uid":1,"kind":"chess",
             "chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]}]}]}),1,"probe");
         b.start();
@@ -4794,7 +4795,7 @@ mod combat_tests {
     fn zero_modifier_does_not_credit_hurt_or_publish_damage() {
         use crate::sim::attack::{DmgOpts,make_damage_info};
         let data=Rc::new(crate::sim::combat_fixture());
-        let mut b=Battle::new(data,&json!({"kind":"normal","stageId":"act3autochess_m02",
+        let mut b=Battle::new(data,&json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02",
             "players":[{"playerId":"probe","coords":"field","units":[{"uid":1,"kind":"chess",
             "chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]}]}]}),1,"probe");
         b.start();
@@ -4821,7 +4822,7 @@ mod combat_tests {
     fn hurt_sp_precedes_hp_notification_and_is_not_duplicated() {
         use crate::sim::attack::{DmgOpts,make_damage_info};
         let data=Rc::new(crate::sim::combat_fixture());
-        let mut b=Battle::new(data,&json!({"kind":"normal","stageId":"act3autochess_m02",
+        let mut b=Battle::new(data,&json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02",
             "players":[{"playerId":"probe","coords":"field","units":[{"uid":1,"kind":"chess",
             "chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]}]}]}),1,"probe");
         b.start();
@@ -4889,7 +4890,7 @@ fn reset_is_local_and_first_scan_is_ready() {
     fn cast_rate_is_locked_before_launch_and_not_rerolled_at_impact() {
         for miss in [true,false] {
         let data=Rc::new(crate::sim::combat_fixture());
-        let mut b=Battle::new(data,&json!({"kind":"normal","stageId":"act3autochess_m02","players":[{
+        let mut b=Battle::new(data,&json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02","players":[{
             "playerId":"probe","coords":"field","units":[
               {"uid":1,"kind":"chess","chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]},
               {"uid":2,"kind":"chess","chessId":"chess_char_3_26_a","skillIndex":1,"row":10,"col":6,"dir":"RIGHT","items":[]}
@@ -4926,7 +4927,7 @@ fn reset_is_local_and_first_scan_is_ready() {
     #[test]
     fn yokai_does_not_redirect_a_committed_shot() {
         let data=Rc::new(crate::sim::combat_fixture());
-        let mut b=Battle::new(data,&json!({"kind":"normal","stageId":"act3autochess_m02","players":[{
+        let mut b=Battle::new(data,&json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02","players":[{
             "playerId":"probe","coords":"field","units":[
               {"uid":1,"kind":"chess","chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]},
               {"uid":2,"kind":"chess","chessId":"chess_char_3_26_a","skillIndex":1,"row":10,"col":6,"dir":"RIGHT","items":[]}
