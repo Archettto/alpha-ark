@@ -213,6 +213,10 @@ impl Battle {
         }
         self.compact_enemies();
         if contacts_after_move && self.phase_ok() { self.scan_ground_contacts(); }
+        // Resolve parasite contacts after movement and before the first allied attacks.
+        if self.phase_ok() && self.has_hook("acparaContact") {
+            self.emit("acparaContact", &mut Ctx { dt, ..Default::default() });
+        }
         if self.phase_ok() { self.build_enemy_index(); }
         if self.phase_ok() { self.step_allies(dt); }
 

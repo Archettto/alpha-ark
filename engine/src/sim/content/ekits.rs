@@ -1782,16 +1782,87 @@ fn dfat(ab: &EnemyAb) -> Vec<Ability> {
 }
 fn acpara(ab: &EnemyAb) -> Ability {
     let key = rsv(ab, "Aura.enemy_key"); let radius = rtv(ab, "Aura.range_radius", 1.5);
-    Ability { sil: true, spawn: spawn_fn(|bt, e, _a| watch_deaths(bt, e)),
-        other_death: ab_fn(move |c, bt, e, _a| {
+    let active = Rc::new(RefCell::new(AcparaContacts::default()));
+    let members = active.clone();
+    Ability { sil: true, spawn: spawn_fn(move |bt, e, _a| {
+        watch_deaths(bt,e);
+        let active=active.clone();
+        bt.on("acparaContact",Rc::new(move |b: &mut Battle, _: &mut Ctx| {
+            let mut state = active.borrow_mut();
+            if !b.units[e].alive || b.units[e].hidden || b.units[e].s().flags.has("silence") {
+                state.detach();
+                return;
+            }
+            let (x,y)=(b.units[e].x,b.units[e].y);
+            let mut touching = std::mem::take(&mut state.scratch);
+            touching.clear();
+            for &v in &b.enemies {
+                let t = &b.units[v];
+                if v != e && t.alive && t.deployed && !t.hidden && t.kind == Kind::Enemy &&
+                    crate::detmath::hypot(t.x-x,t.y-y) <= radius {
+                    touching.push((v,t.deploy_seq));
+                }
+            }
+            state.tick(&touching, |v| {
+                let t = &mut b.units[v];
+                // The reversed SingleIdTargetValidator is independent of the child key.
+                t.side == Side::Enemy && t.def_id != "enemy_1220_dzoms" && !t.s().flags.has("untargetable")
+            });
+            state.scratch = touching;
+        }),0.,crate::sim::hooks::Owner::Unit(e),false);
+    }),
+        other_death: ab_fn(move |c, bt, _e, _a| {
             let v = match c.unit { Some(v) => v, None => return false };
-            if c.reason.as_deref() != Some("killed") || v == e || bt.units[v].side != Side::Enemy || key.is_empty() { return false; }
-            if bt.units[v].def_id == key { return false; }
-            if crate::detmath::hypot(bt.units[v].x - bt.units[e].x, bt.units[v].y - bt.units[e].y) > radius + 1e-9 { return false; }
-            let o = ChildOpts { pos: Some((bt.units[v].y, bt.units[v].x)), route: Some(remaining_route(bt, e)), count_in_total: child_cit(), mods: None };
-            spawn_children(bt, e, &key, 1.0, o);
+            if c.reason.as_deref()!=Some("killed") || key.is_empty() || bt.units[v].def_id==key ||
+                !members.borrow().accepted.contains(&(v,bt.units[v].deploy_seq)) { return false; }
+            // acpara[core] stacks on its owner. Overlapping aura sources share a single death action.
+            let stamp = serde_json::json!([bt.tick_count,bt.units[v].deploy_seq]);
+            if bt.units[v].mem.get("acpara:death")==Some(&stamp) { return false; }
+            bt.units[v].mem.insert("acpara:death".into(),stamp);
+            let o = ChildOpts { pos: Some((bt.units[v].y, bt.units[v].x)), route: Some(remaining_route(bt, v)), count_in_total: child_cit(), mods: None };
+            spawn_children(bt, v, &key, 1.0, o);
             false
         }), ..Default::default() }
+}
+
+// One handler per source, with ObjectPtr identity represented by the deployment sequence.
+#[derive(Default)]
+struct AcparaContacts {
+    accepted: Vec<(UId,u64)>,
+    invalid: Vec<(UId,u64)>,
+    remaining: u8,
+    scratch: Vec<(UId,u64)>,
+}
+impl AcparaContacts {
+    const PERIOD: u8 = 10; // AuraAbility.get_eeHandler -> Options.periodTick
+    fn detach(&mut self) {
+        self.accepted.clear();
+        self.invalid.clear();
+        self.remaining = Self::PERIOD; // Clear -> Reset(waitFirstPeriod: true)
+    }
+    fn tick(&mut self, touching: &[(UId,u64)], mut enter: impl FnMut(UId)->bool) {
+        // OnRealExit releases both the accepted effect and any pending check.
+        self.accepted.retain(|k| touching.contains(k));
+        self.invalid.retain(|k| touching.contains(k));
+        // The ticker advances even when there is nothing to retry. A fresh
+        // PeriodicTicker(period) starts ready, unlike one reset by Clear.
+        self.remaining = self.remaining.saturating_sub(1);
+        if self.remaining == 0 {
+            self.remaining = Self::PERIOD;
+            for i in (0..self.invalid.len()).rev() {
+                let key = self.invalid[i];
+                if enter(key.0) {
+                    self.invalid.remove(i);
+                    self.accepted.push(key);
+                }
+            }
+        }
+        // A new contact gets its first check immediately, independent of the ticker.
+        for &key in touching {
+            if self.accepted.contains(&key) || self.invalid.contains(&key) { continue; }
+            if enter(key.0) { self.accepted.push(key); } else { self.invalid.push(key); }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- regulation.js, 0.4.1: the 规程 special enemies' own abilities
@@ -4658,5 +4729,124 @@ mod tests {
         assert_eq!((st.leg_idx, st.wait_left), (0, Some(900.0)));
         // the same wait away from that tile goes on
         assert!(super::skip_wait_checkpoint(&mut st, 4.0, 6.0));
+    }
+}
+
+#[cfg(test)]
+mod parasite_tests {
+    use super::*;
+    fn field() -> Battle {
+        let data=Rc::new(crate::sim::defs::SimData::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json")));
+        let mut b=Battle::new(data,&json!({"kind":"normal","stageId":"act3autochess_m02",
+            "players":[{"playerId":"probe","coords":"field","units":[]}]}),1,"probe");
+        b.start();
+        b
+    }
+    fn add(b:&mut Battle,key:&str,col:i32)->UId {
+        add_to(b,key,col,0)
+    }
+    fn add_to(b:&mut Battle,key:&str,col:i32,dest:i32)->UId {
+        b.queue_spawn(&json!({"time":0,"enemyKey":key,
+            "route":{"motion":"WALK","start":[10,col],"end":[10,dest]}}),true);
+        b.process_spawns();
+        let u=*b.enemies.last().unwrap();
+        assert_eq!(b.units[u].def_id,key);
+        b.units[u].x=col as f64;
+        b.units[u].y=10.;
+        u
+    }
+    fn scan(b:&mut Battle){b.emit("acparaContact",&mut Ctx::default());}
+    fn children(b:&Battle)->usize {b.units.iter().filter(|u|u.def_id=="enemy_1221_dzomg" && u.alive).count()}
+
+    #[test]
+    fn acpara_retry_clock_and_exit_are_distinct() {
+        let mut s = AcparaContacts::default();
+        let contacts = [(1,4), (2,5), (3,6)];
+        s.tick(&contacts, |v| v == 2);
+        assert_eq!(s.accepted, vec![(2,5)]);
+        for _ in 0..9 { s.tick(&contacts, |_| panic!("early retry")); }
+        let mut retries = Vec::new();
+        s.tick(&contacts, |v| { retries.push(v); v == 3 });
+        assert_eq!(retries, vec![3,1]);
+        assert_eq!(s.invalid, vec![(1,4)]);
+        assert_eq!(s.accepted, vec![(2,5),(3,6)]);
+        s.tick(&[(1,7),(2,5)], |v| { assert_eq!(v,1); true });
+        assert!(s.invalid.is_empty());
+        assert_eq!(s.accepted, vec![(2,5),(1,7)]);
+        s.detach();
+        assert!(s.accepted.is_empty());
+        s.tick(&contacts, |_| false);
+        for _ in 0..8 { s.tick(&contacts, |_| panic!("early retry after reset")); }
+        s.tick(&contacts, |_| true);
+        assert_eq!(s.accepted.len(),3);
+    }
+
+    #[test]
+    fn acpara_recovers_from_target_free_only_on_retry() {
+        for (ticks, expected) in [(9,0),(10,1)] {
+            let mut b=field();
+            add(&mut b,"enemy_9030_acpara",4);
+            let u=add(&mut b,"enemy_1000_gopro_2",5);
+            let mut f=BuffSpec::new("test:temporary_free");
+            f.flags=Some(Flags::of(&["untargetable"]));
+            b.add_buff(u,f);
+            scan(&mut b);
+            b.remove_buff_key(u,"test:temporary_free");
+            for _ in 0..ticks { scan(&mut b); }
+            b.kill(u,None);
+            assert_eq!(children(&b),expected);
+            assert_eq!(b.error_count,0,"{:?}",b.errors);
+        }
+    }
+    #[test]
+    fn aura_obeys_enter_exit_detach_and_overlapping_sources() {
+        let mut b=field();
+        let a=add(&mut b,"enemy_9030_acpara",4);
+        let c=add(&mut b,"enemy_9030_acpara",6);
+        let u=add(&mut b,"enemy_1000_gopro_2",5);
+        let v=add(&mut b,"enemy_1000_gopro_2",5);
+        let w=add(&mut b,"enemy_1000_gopro_2",5);
+        scan(&mut b);
+        b.kill(u,None);
+        assert_eq!(children(&b),1);
+        b.units[v].x=8.;
+        scan(&mut b);
+        b.kill(v,None);
+        assert_eq!(children(&b),1);
+        b.kill(a,None);
+        b.kill(c,None);
+        b.kill(w,None);
+        assert_eq!(children(&b),1);
+        assert_eq!(b.error_count,0,"{:?}",b.errors);
+    }
+    #[test]
+    fn aura_obeys_target_free_and_both_id_filters() {
+        let mut b=field();
+        add(&mut b,"enemy_9030_acpara",4);
+        for id in ["enemy_1220_dzoms","enemy_1221_dzomg","enemy_1000_gopro_2"] {
+            let v=add(&mut b,id,5);
+            if id=="enemy_1000_gopro_2" {
+                let mut f=BuffSpec::new("test:free");
+                f.flags=Some(Flags::of(&["untargetable"])); b.add_buff(v,f);
+            }
+            scan(&mut b);
+            b.kill(v,None);
+            assert_eq!(children(&b),0,"{}",id);
+        }
+        assert_eq!(b.error_count,0,"{:?}",b.errors);
+    }
+    #[test]
+    fn child_keeps_the_dead_units_destination() {
+        let mut b = field();
+        let caster = add_to(&mut b, "enemy_9030_acpara", 4, 0);
+        let victim = add_to(&mut b, "enemy_1000_gopro_2", 5, 2);
+        let end = remaining_route(&b, victim)["end"].clone();
+        assert_ne!(remaining_route(&b, caster)["end"], end);
+        scan(&mut b);
+        b.kill(victim, None);
+        assert_eq!(children(&b), 1);
+        let child = b.units.iter().position(|u| u.def_id == "enemy_1221_dzomg").unwrap();
+        assert_eq!(remaining_route(&b, child)["end"], end);
+        assert_eq!(b.error_count, 0, "{:?}", b.errors);
     }
 }
