@@ -48,7 +48,8 @@ fn mark(b: &mut Battle, unit: UId, e: UId, marks: &Marks, dmg: f64) {
 pub fn hodrer(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some(S3) { todo!("hodrer skill {:?}", sid); }
+    const S1:&str="skchr_hodrer_1";
+    if !matches!(sid.as_deref(),Some(S1 | S3)) { todo!("hodrer skill {:?}", sid); }
     let (t0, t1) = (talent_bb(&chess, 0), talent_bb(&chess, 1));
     let hidden = module_bb(&chess);
     let tb = trait_bb(&chess);
@@ -82,7 +83,16 @@ pub fn hodrer(b: &mut Battle, u: UId) -> Kit {
         }) }),
         ..Default::default()
     };
-    let skill = crate::sim::content::kits::select_spec(b, u, None, vec![(S3, s3)]);
+    let rec=rec_bb(skill_rec(&chess,S1).as_ref());
+    let ratio=num(rec.get("hp_ratio"),0.);
+    let s1=SkillSpec {
+        kind: Some("instant".into()),
+        attack: Some(crate::sim::content::ProfileOv { atk_scale: Some(num(rec.get("atk_scale"),1.)), ..Default::default() }),
+        // hodrer_s[heal] is triggered on spell start, once even on a multi-target attack.
+        on_start: Some(Rc::new(move |bt,c| self_heal(bt,c.unit,ratio))),
+        ..Default::default()
+    };
+    let skill = crate::sim::content::kits::select_spec(b, u, None, vec![(S1,s1),(S3,s3)]);
     let first_stun = num(hidden.get("stun"), 0.0);
     let (s2_stun, s3_prob, s3_stun) = (num(b2.get("attack@stun"), 0.0), num(b3.get("attack@buff_prob"), 0.0), num(b3.get("attack@stun"), 0.0));
     let (as1, as2) = (num(t0.get("atk_scale"), 1.0), num(t0.get("atk_scale_2"), 1.0));

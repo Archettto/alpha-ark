@@ -478,7 +478,8 @@ pub fn pasngr(b: &mut Battle, u: UId) -> Kit {
     let tb = serde_json::Value::Object(d.trait_bb.clone());
     let sid = d.skill.as_ref().map(|s| s.id.clone());
     let second = sid.as_deref() == Some("skchr_pasngr_2");
-    if !second && sid.as_deref() != Some("skchr_pasngr_1") { todo!("pasngr skill {:?}", sid); }
+    let third = sid.as_deref() == Some("skchr_pasngr_3");
+    if !second && !third && sid.as_deref() != Some("skchr_pasngr_1") { todo!("pasngr skill {:?}", sid); }
     let cnt = crate::jsmath::max(1.0, bv(&bb, "max_target", 4.0).floor()); let slug = bv(&bb, "sluggish", 0.5);
     let falloff = tb.get("skill@pasngr_s_1.chain.atk_scale").filter(|x| !x.is_null()).map(|x| 1.0 - num(Some(x), 0.0));
     let sk = SkillSpec { kind: Some("instant".into()), attack: Some(ProfileOv { atk_scale: Some(bv(&bb, "atk_scale", 1.0)), ..Default::default() }),
@@ -490,7 +491,9 @@ pub fn pasngr(b: &mut Battle, u: UId) -> Kit {
             if let Some(a) = spec.attack.as_mut() { a.chain = Some(ch); }
             sr.spec = Some(Rc::new(spec));
         })), ..Default::default() };
-    let skill = if second {
+    let skill = if third {
+        Some(Rc::new(pasngr_s3(d.skill.as_ref().unwrap(), &tb, b.dt)))
+    } else if second {
         let count = num(bb.get("attack@max_target"), 5.0);
         Some(Rc::new(SkillSpec {
             kind: Some("duration".into()),
@@ -536,5 +539,142 @@ pub fn pasngr(b: &mut Battle, u: UId) -> Kit {
             }),
         ],
         ..Default::default()
+    }
+}
+
+
+
+fn pasngr_center(b: &Battle, t: UId) -> (i32, i32) {
+    (crate::jsmath::round(b.units[t].y) as i32, crate::jsmath::round(b.units[t].x) as i32)
+}
+
+fn pasngr_s3(s: &crate::sim::defs::SkillDef, tb: &serde_json::Value, dt: f64) -> SkillSpec {
+    use crate::sim::queries::{absolute_range_keys, TargetRule};
+    use crate::sim::ai::{HitInfo, resolve_hit_with_atk};
+    let grid = s.range_grid.clone().expect("Passenger S3 x-3");
+    let scale = s.bb["atk_scale"].as_f64().unwrap();
+    let interval = s.bb["interval"].as_f64().unwrap();
+    let lifetime = s.bb["projectile_delay_time"].as_f64().unwrap();
+    let count = s.bb["chain.max_target"].as_f64().unwrap();
+    let sluggish = num(tb.get("skill@sluggish"), s.bb["sluggish"].as_f64().unwrap());
+    let jump = num(tb.get("skill@chain.atk_scale"), 0.85);
+    let locked = Rc::new(std::cell::Cell::new(None));
+    let pending = locked.clone();
+    // Convert animation frames to whole simulation ticks (normal fixed dt is < 1/30).
+    let frame = |n: f64| (n * dt.recip().round() / 30.).ceil() * dt;
+    SkillSpec {
+        kind: Some("charges".into()), charges: Some(s.max_charges),
+        // The autochess controller may poll at SP_FULL, but the native skill requires a
+        // valid target, and recovers its SP if there is none.
+        trigger_rule: Some("CUSTOM_RANGE".into()), trigger_grid: Some(grid.clone()),
+        // Default front Skill3, 30 fps. An interrupt before OnAttack loses the shot.
+        cast: Some((frame(36.), frame(8.))),
+        on_start: Some(Rc::new(move |b, c| {
+            let u = c.unit;
+            let keys = absolute_range_keys(&grid, b.units[u].tile_r, b.units[u].tile_c, b.units[u].dir, 0.);
+            let mut targets = b.enemies_in_keys(&keys, Some(u), Some(TargetRule { can_hit_fly: true, ..Default::default() }));
+            // FilterUtil.HP_DES is current absolute HP, not max HP or a percentage.
+            targets.sort_by(|&a,&z| b.units[z].hp.total_cmp(&b.units[a].hp));
+            pending.set(targets.first().map(|&t| (t, pasngr_center(b,t))));
+        })),
+        on_cast: Some(Rc::new(move |b, c| {
+            let u = c.unit;
+            let Some((target, input)) = locked.take() else { return };
+            // TARGET_ROOT_TILE. The initial input point survives an invalidated target.
+            let (r, col) = if live(b, target) { pasngr_center(b, target) } else { input };
+            // range_table x-1, the thirteen tiles at Manhattan distance <= 2.
+            let mut area = Vec::new();
+            for dr in -2i32..=2 {
+                for dc in -2i32..=2 {
+                    if dr.abs() + dc.abs() <= 2 { area.push((dr as f64, dc as f64)); }
+                }
+            }
+            let area = Rc::new(absolute_range_keys(&area, r, col, crate::game::Dir::Right, 0.));
+            let atk = b.units[u].s().atk;
+            let mut prof = (**b.units[u].profile.as_ref().unwrap()).clone();
+            prof.atk_scale = Some(scale);
+            prof.dmg_type = "arts".into();
+            prof.tags.push("pasngr:s3".into());
+            let chain = prof.chain.as_mut().expect("Passenger chain caster profile");
+            chain.count = count;
+            chain.falloff = 1. - jump;
+            chain.sluggish = sluggish;
+            let prof = Rc::new(prof);
+            // waitFirstPeriod is true. Each storm owns independent pulses after cast end.
+            for n in 1..=(lifetime / interval).floor() as usize {
+                let (keys,p) = (area.clone(),prof.clone());
+                let due = (n as f64 * interval * b.dt.recip().round() - 1e-9).ceil() * b.dt;
+                b.after(due, Rc::new(move |bt,_| {
+                    if !live(bt,u) { return; }
+                    let list = bt.enemies_in_keys(&keys, Some(u), Some(p.rule()));
+                    if list.is_empty() { return; }
+                    let t = list[bt.rng.int(list.len() as f64) as usize];
+                    bt.attack_seq += 1;
+                    let info = HitInfo { attack_id: bt.attack_seq, is_skill: true, index: 0,
+                        fortress_melee: false, energy: 0. };
+                    let (x,y) = (bt.units[t].x,bt.units[t].y);
+                    resolve_hit_with_atk(bt,u,&p,Some(t),&info,x,y,atk);
+                }), Owner::Unit(u), false);
+            }
+        })),
+        ..Default::default()
+    }
+}
+
+
+#[cfg(test)]
+#[test]
+fn phase1_pasngr_charges_storm_and_interrupt() {
+    use crate::sim::defs::SimData;
+    use serde_json::json;
+    let data = Rc::new(crate::sim::combat_fixture());
+    for (chess,module) in [("chess_char_4_24_a",""),("chess_char_4_24_b","uniequip_002_pasngr")] {
+        let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
+            "players":[{"playerId":"probe","coords":"field","units":[
+                {"uid":1,"kind":"chess","chessId":chess,"skillIndex":2,"moduleId":module,
+                 "row":10,"col":4,"dir":"RIGHT","items":[]}
+            ]}]});
+        let mut b = Battle::new(data.clone(), &spec, 1, "probe");
+        b.start();
+        let u = b.ally_units[0];
+        assert_eq!(b.units[u].skill.as_ref().unwrap().id, "skchr_pasngr_3");
+        let cost = b.skill_sp_cost(u);
+        b.skill_set_sp_total(u, 2.*cost);
+        b.skill_tick(u,b.dt);
+        assert_eq!(b.units[u].skill.as_ref().unwrap().charges, 2.);
+        // One isolated weak target, then a group of five at the opposite side.
+        for col in [1,5,5,5,5,5] {
+            b.queue_spawn(&json!({"time":0,"enemyKey":"enemy_1000_gopro_2",
+                "route":{"motion":"WALK","start":[10,col],"end":[10,0]}}), true);
+            b.process_spawns();
+        }
+        b.build_enemy_index();
+        let es = b.enemies.clone();
+        for &e in &es[1..] { b.units[e].hp = 100000.; }
+        let weak = b.units[es[0]].hp;
+        assert!(b.skill_activate(u,"CUSTOM_RANGE",false));
+        assert_eq!(b.units[u].skill.as_ref().unwrap().charges, 1.);
+        let start = b.time;
+        b.time = start + 8.*b.dt;
+        b.skill_tick(u,b.dt);
+        let seq = b.attack_seq;
+        b.time = start + 22.*b.dt;
+        b.run_scheduled();
+        assert_eq!(b.attack_seq,seq);
+        b.time = start + 23.*b.dt;
+        b.run_scheduled();
+        assert_eq!(b.attack_seq,seq+1);
+        assert_eq!(b.units[es[0]].hp,weak);
+        assert_eq!(es[1..].iter().filter(|&&e| b.units[e].hp < 100000.).count(),4);
+        // Finish only the cast; the projectile must keep ticking after the cast ends.
+        b.time = start + 36.*b.dt;
+        b.skill_end(u,"instant");
+        assert!(b.skill_activate(u,"CUSTOM_RANGE",false));
+        b.skill_end(u,"interrupt");
+        b.time = start + 6.;
+        b.run_scheduled();
+        assert_eq!(b.attack_seq,seq+8);
+        assert_eq!(b.units[es[0]].hp,weak);
+        assert_eq!(b.error_count, 0, "{:?}", b.errors);
     }
 }

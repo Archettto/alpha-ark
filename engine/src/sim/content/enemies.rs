@@ -39,7 +39,7 @@ impl Ability {
 }
 /// e.mem.ab: { key, t (talent bb), tS (talent bbStr), sk, list, times, atkType, immune, origMaxHp }
 pub struct EnemyAb { /// kit state the JS keeps on e.mem.ab (form, strikes, pulses, dash, shell …)
-    pub mem: crate::sim::mem::Mem, pub key: String, pub t: Map<String, Value>, pub t_s: Map<String, Value>, pub sk: Map<String, Value>, pub list: Vec<Rc<Ability>>, pub atk_type: Option<String>, pub immune: Option<Vec<String>>, pub orig_max_hp: f64, pub own_turn: bool }
+    pub mem: crate::sim::mem::Mem, pub key: String, pub t: Map<String, Value>, pub t_s: Map<String, Value>, pub sk: Map<String, Value>, pub list: Vec<Rc<Ability>>, pub skills: Vec<Rc<Ability>>, pub atk_type: Option<String>, pub immune: Option<Vec<String>>, pub orig_max_hp: f64, pub own_turn: bool }
 impl EnemyAb {
     /// T(ab, ...keys): the first finite talent value
     pub fn t(&self, keys: &[&str]) -> Option<f64> { keys.iter().find_map(|k| self.t.get(*k).and_then(|x| x.as_f64()).filter(|x| x.is_finite())) }
@@ -75,7 +75,7 @@ pub fn ab_of(b: &mut Battle, e: UId) -> Rc<RefCell<EnemyAb>> {
                 "bb": s.get("bb").cloned().unwrap_or(serde_json::json!({})), "bs": s.get("bbStr").cloned().unwrap_or(serde_json::json!({})), "slot": at }));
         }
     }
-    let ab = Rc::new(RefCell::new(EnemyAb { mem: crate::sim::mem::Mem::new(), key, t, t_s, sk, list: vec![], atk_type: None, immune: None, orig_max_hp: b.units[e].base.max_hp, own_turn: false }));
+    let ab = Rc::new(RefCell::new(EnemyAb { mem: crate::sim::mem::Mem::new(), key, t, t_s, sk, list: vec![], skills: vec![], atk_type: None, immune: None, orig_max_hp: b.units[e].base.max_hp, own_turn: false }));
     m.borrow_mut().insert(e, ab.clone());
     ab
 }
@@ -113,6 +113,12 @@ pub fn attach(b: &mut Battle, e: UId, list: Vec<Ability>) {
         if a.atk && a.own { ab.borrow_mut().own_turn = true; }
         let a = Rc::new(std::mem::take(&mut a));
         ab.borrow_mut().list.push(a.clone());
+        if a.fire.is_some() && a.cd.is_some() {
+            // Enemy._AssignSkill AF17D0. Keep spawn/dispatch indices separate.
+            let mut owner=ab.borrow_mut();
+            let i=owner.skills.partition_point(|s| s.pr>=a.pr);
+            owner.skills.insert(i,a.clone());
+        }
         if let Some(f) = a.spawn.clone() { b.safe("enemies:spawn", |bt| f(bt, e, &a)); }
     }
 }
@@ -163,8 +169,7 @@ pub fn install(b: &mut Battle) {
         let a = match c.attacker { Some(a) => a, None => return };
         let ab = match ab_of_opt(bt, a) { Some(x) => x, None => return };
         if bt.units[a].side != Side::Enemy { return; }
-        // attackSlotSkill: a ready attack-class skill takes the attack's turn
-        if !c.is_skill { if let Some(x) = attack_turn_skill(bt, a, false) { c.targets.clear(); let iv = bt.units[a].s().interval; bt.units[a].atk_cd = crate::jsmath::max(iv, if x.clip > 0.0 { x.clip } else { 0.0 }); return; } }
+        // Attack skill was selected during SearchTarget, never again at impact.
         dispatch(bt, a, "before", c);
     }), 50.0, Owner::None, false);
     b.on("attack", h(|bt, c| { if let Some(a) = c.attacker { if bt.units[a].side == Side::Enemy { dispatch(bt, a, "attack", c); } } }), 50.0, Owner::None, false);
@@ -255,7 +260,10 @@ fn on_tick(b: &mut Battle, dt: f64) {
             }
         }
         let own = ab.borrow().own_turn;
-        if own && b.units[e].alive && !b.units[e].swing && !(b.units[e].atk_cd > 0.0) {
+        // Profiles without an ordinary attack do not enter the main swing path.
+        if own && b.units[e].alive && !b.units[e].swing && !(b.units[e].atk_cd > 0.0)
+            && (b.units[e].eprofile.no_attack || b.units[e].s().atk <= 0.
+                || b.units[e].eprofile.dmg_type.as_deref().unwrap_or(&b.units[e].def.enemy().dmg_type)=="none") {
             let f = b.units[e].s().flags;
             if !f.has("fear") && !f.has("disarm") && !(f.has("tremble") && b.units[e].blocked_by.is_some()) {
                 if let Some(x) = attack_turn_skill(b, e, true) { let iv = b.units[e].s().interval; b.units[e].atk_cd = crate::jsmath::max(iv, if x.clip > 0.0 { x.clip } else { 0.0 }); }
@@ -279,17 +287,29 @@ fn cast_now(b: &mut Battle, e: UId, a: &Rc<Ability>) {
     }
     b.safe("enemies:cast", |bt| f(bt, e, a));
 }
-/// enemies.js attackTurnSkill(b, e, ownOnly): cast the ready attack-class skill of the highest priority (ties at random)
+// AttackWrapper.SearchTarget B00C98. Only actual cooldown skills belong to
+// the skill list. Exclude passive listeners and synthetic tick callbacks.
+fn attack_group(list:&[Rc<Ability>], mut check:impl FnMut(&Rc<Ability>,bool)->bool) -> Vec<Rc<Ability>> {
+    let Some(first)=list.iter().find(|a| a.atk && check(a,false)) else { return Vec::new() };
+    let mut group=vec![first.clone()];
+    for a in list {
+        if !Rc::ptr_eq(first,a) && a.pr==first.pr && check(a,true) { group.push(a.clone()); }
+    }
+    group
+}
 pub fn attack_turn_skill(b: &mut Battle, e: UId, own_only: bool) -> Option<Rc<Ability>> {
     let ab = ab_of_opt(b, e)?;
-    let list = ab.borrow().list.clone();
-    let mut ready: Vec<Rc<Ability>> = vec![]; let mut top = f64::NEG_INFINITY;
-    for a in list {
-        if !a.atk || a.fire.is_none() || a.cd.is_none() || !ready_now(a.getn("left")) || (own_only && !a.own) { continue; }
-        if !super::ekits::can_cast(b, e, a.sil) { continue; }
-        if let Some(f) = a.cond.clone() { if !f(b, e, &a) { continue; } }
-        if a.pr > top { top = a.pr; ready = vec![a]; } else if a.pr == top { ready.push(a); }
-    }
+    let list = ab.borrow().skills.clone();
+    if !list.iter().any(|a| a.atk) { return None; }
+    let ready = attack_group(&list, |a,_force_refresh| {
+        if a.fire.is_none() || a.cd.is_none() || !ready_now(a.getn("left"))
+            || !super::ekits::can_cast(b,e,a.sil) { return false; }
+        // CheckTrigger 72FD87: only a skill without an independent trigger needs main success.
+        if own_only && !a.own { return false; }
+        // Rust cond callbacks have no cache. Always evaluate on the peer pass,
+        // including earlier failures, so peers perform a fresh search.
+        a.cond.as_ref().map_or(true,|f| f(b,e,a))
+    });
     if ready.is_empty() { return None; }
     let a = if ready.len() > 1 { let i = b.rng.pick_idx(ready.len()).unwrap(); ready[i].clone() } else { ready[0].clone() };
     cast_now(b, e, &a);
@@ -315,4 +335,20 @@ fn chalice_share(b: &mut Battle, c: &mut Ctx) {
         b.deal_damage(src, o, crate::sim::attack::DmgOpts { amount: part, typ: "true".into(), can_dodge: Some(false), sourceless, tags: tg, ..Default::default() });
         break;
     }
+}
+
+#[test]
+fn attack_first_group_and_second_search() {
+    let make=|atk,pr| Rc::new(Ability {atk,pr,..Default::default()});
+    let list=[make(true,2.),make(true,2.),make(true,5.),make(false,2.)];
+    let mut calls=vec![];
+    let group=attack_group(&list,|a,force|{
+        let i=list.iter().position(|x| Rc::ptr_eq(x,a)).unwrap();
+        calls.push((i,force));
+        i!=0 || force
+    });
+    assert_eq!(calls,[(0,false),(1,false),(0,true),(3,true)]);
+    assert_eq!(group.len(),3);
+    assert!(Rc::ptr_eq(&group[0],&list[1]));
+    assert!(attack_group(&list,|_,_|false).is_empty());
 }

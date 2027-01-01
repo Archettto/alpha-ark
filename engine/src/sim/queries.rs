@@ -15,7 +15,11 @@ pub const BLOCK_RADIUS_SQ_FLY: f64 = 0.79995137;
 pub(crate) fn aggro_key(b: &mut Battle, u: UId) -> (f64, f64) {
     let taunt = b.units[u].s().taunt;
     let unit = &b.units[u];
-    let order = if crate::realfix::on(crate::realfix::LETHHATE) && lethania::is_allied_enemy(unit) {
+    // Compare the two native taunt coefficients in units of 100 million.
+    // Keep the upstream cursor distance and tie-breaking for allied enemies.
+    let allied_enemy = crate::realfix::on(crate::realfix::LETHHATE) && lethania::is_allied_enemy(unit);
+    let taunt = if allied_enemy { taunt / 3.0 } else { taunt };
+    let order = if allied_enemy {
         -lethania::pursuit_distance(b, u)
     } else if unit.aggro_seq != 0 {
         unit.aggro_seq as f64
@@ -432,7 +436,7 @@ impl Battle {
     // ------------------------------------------------------------------ blocking.js
     // Only a field with a post-movement scan can defer stationary ground contacts.
     pub(super) fn ground_contacts_after_move(&self) -> bool {
-        self.kind == "normal" && crate::calibration::full()
+        self.kind == "normal"
     }
 
     /// _checkBlock(e)
@@ -560,7 +564,7 @@ impl Battle {
                 (c as f64, r as f64)
             };
             let birth = (op.deployed_at / self.dt).round().max(0.) as u64;
-            if self.tick_count.saturating_sub(birth) % 3 != 0 { continue; }
+            if !self.units[u].next_block_search() { continue; }
             if !self.blocker_for(u, u, 0., false) { continue; }
             let limit = if self.units[u].kind == Kind::Device { BLOCK_RADIUS_SQ_DEVICE } else { BLOCK_RADIUS_SQ_GROUND };
             let mut near = Vec::new();
@@ -648,13 +652,23 @@ impl Battle {
     }
     /// releaseBlocked(u)
     pub fn release_blocked(&mut self, u: UId) {
-        if self.units[u].blocking.is_empty() { return; }
-        let was = std::mem::take(&mut self.units[u].blocking);
-        for e in was { if self.units[e].blocked_by == Some(u) { self.units[e].blocked_by = None; self.block_ended(e, u); } }
+        // ClearAllBlockees B1B000: unregister in reverse order before Clear.
+        // Capacity is derived from blocking, so clearing it also clears total volume.
+        for index in (0..self.units[u].blocking.len()).rev() {
+            let Some(&e) = self.units[u].blocking.get(index) else { continue };
+            if self.units[e].blocked_by == Some(u) {
+                self.units[e].blocked_by = None;
+                self.block_ended(e, u);
+            }
+        }
+        self.units[u].blocking.clear();
+        if self.has_hook("blockeeChanged") {
+            self.emit("blockeeChanged", &mut Ctx {unit:Some(u),..Default::default()});
+        }
     }
     /// _blockEnded(e, blocker) (upstream 260a5a2b, r112): a block on enemy `e` by `blocker` just ended — every release goes
     /// through here (unblock: displacement, hiding, the enemy's removal; release_blocked: the blocker's death, retreat or
-    /// substitution; ai.rs enforce_block_capacity: a block count drop), `e.blocked_by` already cleared and `e` already out of
+    /// substitution; ai.rs enforce_block_capacity: a block count drop), `e.blocked_by` already cleared and `e` during bulk release still in
     /// `blocker.blocking`: the enemy's 隐匿 switch-off (stealth_switch, as 0.4.1) and an 'unblocked' { unit: blocker, enemy }
     /// event in the phase that ended the block, before the allies' swings that tick. Only SH_DEV_FIXES=tumor listens
     /// (content/enemies.rs), so with it off no event is built and this is 0.4.1's stealth_switch.

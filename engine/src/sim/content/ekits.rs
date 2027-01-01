@@ -2009,12 +2009,12 @@ fn dthrow(ab: &EnemyAb) -> Vec<Ability> {
             false
         }), ..Default::default() }]
 }
-/// kitSpnshdDeath: Summon.cnt × Summon.enemy_key (血珀) where it fell, staying there
+/// Both dfello and spnshd_2 use SummonEnemiesFollowMyRoute. The seed itself cannot move.
 fn spnshd_death(ab: &EnemyAb) -> Ability {
     let (k, n) = (rsv(ab, "Summon.enemy_key"), rtv(ab, "Summon.cnt", 0.0));
     on_killed(move |bt, e| {
         if k.is_empty() || !(n > 0.0) { return; }
-        let r = stay_route(bt, e);
+        let r = remaining_route(bt, e);
         spawn_children(bt, e, &k, n, ChildOpts { route: Some(r), count_in_total: Some(false), ..Default::default() });
     }, false)
 }
@@ -3364,7 +3364,7 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
         "enemy_10067_ftsjc" => vec![flame_vine(&ab)],
         "enemy_1203_sfhu" | "enemy_1203_sfhu_2" => teapot(&ab),
         "enemy_1367_dseed" => { let r = ab.t(&["Passive.hp_ratio"]).unwrap_or(0.0); vec![Ability {
-            spawn: spawn_fn(|bt, e, _a| { bt.units[e].eprofile.no_attack = true; let mut bs = BuffSpec::new("ab:dseed"); bs.persist = true; bs.flags = Some(Flags::of(&["selfBound", "noMove", "unblockable", "noDisplace"])); bt.add_buff(e, bs); }),
+            spawn: spawn_fn(|bt, e, _a| { bt.units[e].eprofile.no_attack = true; let mut bs = BuffSpec::new("ab:dseed"); bs.persist = true; bs.flags = Some(Flags::of(&["selfBound", "noMove", "noDisplace"])); bt.add_buff(e, bs); }),
             iv: 1.0,
             tick: tick_fn(move |bt, e, _a, _dt| { if r > 0.0 { let mh = bt.units[e].s().max_hp; bt.deal_hp_lose(e, mh * r, None, vec![], false); } }),
             ..Default::default() }] }
@@ -4733,7 +4733,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod parasite_tests {
+mod combat_tests {
     use super::*;
     fn field() -> Battle {
         let data=Rc::new(crate::sim::defs::SimData::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json")));
@@ -4756,6 +4756,268 @@ mod parasite_tests {
         u
     }
     fn scan(b:&mut Battle){b.emit("acparaContact",&mut Ctx::default());}
+    #[test]
+    fn fatal_sees_pre_hit_hp_and_preserves_explicit_revives() {
+        for (amount,restore,hp) in [(39.,None,1.),(40.,None,0.),(50.,None,0.),(50.,Some(0.),1.),(50.,Some(25.),25.),(40.,Some(40.),40.)] {
+        use crate::sim::attack::{DmgOpts,make_damage_info};
+        let data=Rc::new(crate::sim::combat_fixture());
+        let mut b=Battle::new(data,&json!({"kind":"normal","stageId":"act3autochess_m02",
+            "players":[{"playerId":"probe","coords":"field","units":[{"uid":1,"kind":"chess",
+            "chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]}]}]}),1,"probe");
+        b.start();
+        let u=b.ally_units[0];
+
+        b.units[u].hp=40.;
+        let calls=Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log=calls.clone();
+        b.on("fatal",Rc::new(move |bt:&mut Battle,c:&mut Ctx| {
+            if c.unit!=Some(u) {return;}
+            log.borrow_mut().push(bt.units[u].hp);
+            if let Some(value)=restore {
+                c.extra.insert("prevented".into(), true.into());
+                if value>0. {
+                    bt.units[u].hp=value;
+                    c.extra.insert("restoredHp".into(), true.into());
+                }
+            }
+        }),0.,crate::sim::hooks::Owner::None,false);
+        let info=make_damage_info(&DmgOpts{typ:"true".into(),..Default::default()});
+        let dealt=b.apply_hp_decrease(None,None,u,Rc::new(std::cell::RefCell::new(info)),amount,true);
+        assert_eq!(*calls.borrow(),if amount>=40. {vec![40.]} else {vec![]});
+        assert_eq!(b.units[u].hp,hp);
+        assert_eq!(b.units[u].alive,hp>0.);
+        assert_eq!(dealt,40.-hp);
+        assert_eq!(b.error_count,0);
+        }
+    }
+    #[test]
+    fn zero_modifier_does_not_credit_hurt_or_publish_damage() {
+        use crate::sim::attack::{DmgOpts,make_damage_info};
+        let data=Rc::new(crate::sim::combat_fixture());
+        let mut b=Battle::new(data,&json!({"kind":"normal","stageId":"act3autochess_m02",
+            "players":[{"playerId":"probe","coords":"field","units":[{"uid":1,"kind":"chess",
+            "chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]}]}]}),1,"probe");
+        b.start();
+        let u=b.ally_units[0];
+        let sk=b.units[u].skill.as_mut().unwrap();
+        sk.sp_type="hurt".into(); sk.sp=0.; sk.charges=0.; sk.base_sp_cost=30.;
+
+        let n=Rc::new(std::cell::Cell::new(0));
+        let record=n.clone();
+        b.on("damaged",Rc::new(move |_:&mut Battle,ctx:&mut Ctx| {
+            if ctx.target==Some(u) {record.set(record.get()+1);}
+        }),0.,crate::sim::hooks::Owner::None,false);
+        let before=b.units[u].hp;
+        for amount in [0.,1.] {
+            let dealt=b.deal_damage(None,u,DmgOpts{typ:"true".into(),amount,..Default::default()});
+            assert_eq!(dealt,amount);
+            assert_eq!(n.get(),amount as usize);
+            assert_eq!(b.units[u].hp,before-amount);
+            assert_eq!(b.units[u].skill.as_ref().unwrap().sp,amount);
+        }
+        assert_eq!(b.error_count,0);
+    }
+    #[test]
+    fn hurt_sp_precedes_hp_notification_and_is_not_duplicated() {
+        use crate::sim::attack::{DmgOpts,make_damage_info};
+        let data=Rc::new(crate::sim::combat_fixture());
+        let mut b=Battle::new(data,&json!({"kind":"normal","stageId":"act3autochess_m02",
+            "players":[{"playerId":"probe","coords":"field","units":[{"uid":1,"kind":"chess",
+            "chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]}]}]}),1,"probe");
+        b.start();
+        let u=b.ally_units[0];
+        let sk=b.units[u].skill.as_mut().unwrap();
+        sk.sp_type="hurt".into(); sk.sp=0.; sk.charges=0.; sk.base_sp_cost=30.;
+        let events=Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log=events.clone();
+        b.on("hpChanged",Rc::new(move |bt:&mut Battle,ctx:&mut Ctx| {
+            if ctx.target==Some(u) {log.borrow_mut().push(bt.units[u].skill.as_ref().unwrap().sp);}
+        }),0.,crate::sim::hooks::Owner::None,false);
+        b.deal_hp_lose(u,1.,None,vec![],true);
+        for ignore in [true,false] {
+            let info=make_damage_info(&DmgOpts{typ:"true".into(),no_sp:ignore,..Default::default()});
+            b.apply_hp_decrease(None,None,u,Rc::new(std::cell::RefCell::new(info)),1.,true);
+        }
+        assert_eq!(*events.borrow(),[0.,0.,1.]);
+        assert_eq!(b.units[u].skill.as_ref().unwrap().sp,1.);
+        assert_eq!(b.error_count,0);
+    }
+    #[test]
+    fn attack_speed_uses_native_clamps_and_two_divisions() {
+        let mut b=field();
+        let e=add(&mut b,"enemy_1000_gopro_2",4);
+        for (speed,expected) in [(0.,10.),(10.,10.),(15.,15.),(601.,600.)] {
+            let u=&mut b.units[e];
+            u.base.aspd=speed;
+            u.base.bat=1.;
+            u.mark_dirty();
+            let st=u.s();
+            assert_eq!(st.aspd,expected);
+            assert!((st.interval-100./expected).abs()<1e-6);
+        }
+    }
+    #[test]
+fn reset_is_local_and_first_scan_is_ready() {
+        let mut b=field();
+        let e=add(&mut b,"enemy_1000_gopro_2",4);
+        let u=&mut b.units[e];
+        assert!(u.next_block_search());
+        assert!(!u.next_block_search());
+        assert!(!u.next_block_search());
+        assert!(u.next_block_search());
+        u.blocking.push(e);
+        u.reset_block_manager();
+        assert!(u.blocking.is_empty());
+        assert!(u.next_block_search());
+        u.deploy_seq+=1;
+        assert!(u.next_block_search());
+    }
+    #[test]
+    fn skill_assignment_sorts_without_moving_dispatch_slots() {
+        use crate::sim::content::enemies::{attach,ab_of,attack_turn_skill};
+        let mut b=field();
+        let e=add(&mut b,"enemy_1000_gopro_2",4);
+        let skill=|pr,own| Ability {pr,own,atk:true,cd:Some(3.),fire:Some(Rc::new(|_,_,_|{})),..Default::default()};
+        attach(&mut b,e,vec![skill(0.,true),skill(2.,false),skill(1.,true)]);
+        let ab=ab_of(&mut b,e);
+        assert_eq!(ab.borrow().skills.iter().map(|x|x.pr).collect::<Vec<_>>(),[2.,1.,0.]);
+        assert_eq!(ab.borrow().list.last().unwrap().pr,1.);
+        assert_eq!(attack_turn_skill(&mut b,e,true).unwrap().pr,1.);
+        assert_eq!(attack_turn_skill(&mut b,e,false).unwrap().pr,2.);
+    }
+    #[test]
+    fn cast_rate_is_locked_before_launch_and_not_rerolled_at_impact() {
+        for miss in [true,false] {
+        let data=Rc::new(crate::sim::combat_fixture());
+        let mut b=Battle::new(data,&json!({"kind":"normal","stageId":"act3autochess_m02","players":[{
+            "playerId":"probe","coords":"field","units":[
+              {"uid":1,"kind":"chess","chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]},
+              {"uid":2,"kind":"chess","chessId":"chess_char_3_26_a","skillIndex":1,"row":10,"col":6,"dir":"RIGHT","items":[]}
+            ]}]}),1,"probe");
+        b.start();
+        let e=add(&mut b,"enemy_1005_yokai_2",5);
+        let a=b.ally_units[0];
+        let c=b.ally_units[1];
+        b.units[e].atk_cd=0.;
+        b.units[a].aggro_seq=1;
+        b.units[c].aggro_seq=2;
+
+        let rate=Rc::new(std::cell::Cell::new(miss));
+        let calls=Rc::new(std::cell::Cell::new(0));
+        let (flag,n)=(rate.clone(),calls.clone());
+        b.on("enemyHitRate",Rc::new(move |_:&mut Battle,ctx:&mut Ctx| {
+            n.set(n.get()+1);
+            ctx.info.as_ref().unwrap().borrow_mut().missed=flag.get();
+        }),0.,crate::sim::hooks::Owner::None,false);
+        let hp=b.units[c].hp;
+        crate::sim::ai::enemy_attack(&mut b,e,0.);
+        assert_eq!(b.units[e].cast_miss,Some(miss));
+        rate.set(!miss);
+        b.units[e].atk_cd=0.;
+        crate::sim::ai::enemy_attack(&mut b,e,0.);
+        assert_eq!(b.units[e].cast_miss,None);
+        b.units[e].cast_miss=Some(!miss);
+        for _ in 0..60 { b.tick_count+=1; b.time+=b.dt; b.projectiles_update(b.dt); }
+        assert_eq!(calls.get(),1);
+        assert_eq!(b.units[c].hp==hp,miss);
+        assert_eq!(b.error_count,0);
+        }
+    }
+    #[test]
+    fn yokai_does_not_redirect_a_committed_shot() {
+        let data=Rc::new(crate::sim::combat_fixture());
+        let mut b=Battle::new(data,&json!({"kind":"normal","stageId":"act3autochess_m02","players":[{
+            "playerId":"probe","coords":"field","units":[
+              {"uid":1,"kind":"chess","chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]},
+              {"uid":2,"kind":"chess","chessId":"chess_char_3_26_a","skillIndex":1,"row":10,"col":6,"dir":"RIGHT","items":[]}
+            ]}]}),1,"probe");
+        b.start();
+        let e=add(&mut b,"enemy_1005_yokai_2",5);
+        let a=b.ally_units[0];
+        let c=b.ally_units[1];
+        b.units[e].atk_cd=0.;
+        b.units[a].aggro_seq=1;
+        b.units[c].aggro_seq=2;
+        crate::sim::ai::enemy_attack(&mut b,e,0.);
+        assert_eq!(b.units[e].swing_targets.as_deref(),Some(&[c][..]));
+        let seen=Rc::new(std::cell::RefCell::new(Vec::new()));
+        let results=seen.clone();
+        b.on("enemyAttackStart",Rc::new(move |_:&mut Battle,ctx:&mut Ctx| {
+            results.borrow_mut().push(ctx.targets.clone());
+        }),0.,crate::sim::hooks::Owner::None,false);
+        b.units[a].aggro_seq=3;
+        b.units[c].deploy_seq+=1;
+        b.units[e].atk_cd=0.;
+        crate::sim::ai::enemy_attack(&mut b,e,0.);
+        assert_eq!(*seen.borrow(),[Vec::<UId>::new()]);
+        assert_eq!(b.error_count,0,"{:?}",b.errors);
+    }
+
+    #[test]
+    fn bulk_unblock_reverses_before_one_owner_notification() {
+        let mut b=field();
+        let u=add(&mut b,"enemy_1000_gopro_2",5);
+        let a=add(&mut b,"enemy_1000_gopro_2",5);
+        let c=add(&mut b,"enemy_1000_gopro_2",5);
+        b.units[u].blocking=vec![a,c];
+        b.units[a].blocked_by=Some(u);
+        b.units[c].blocked_by=Some(u);
+        let events=Rc::new(std::cell::RefCell::new(Vec::new()));
+        for name in ["unblocked","blockeeChanged"] {
+            let events=events.clone();
+            b.on(name,Rc::new(move |b:&mut Battle,ctx:&mut Ctx| {
+                if ctx.unit==Some(u) {
+                    events.borrow_mut().push((ctx.enemy,b.units[u].blocking.len(),
+                        ctx.enemy.and_then(|e| b.units[e].blocked_by)));
+                }
+            }),0.,crate::sim::hooks::Owner::None,false);
+        }
+        b.release_blocked(u);
+        b.release_blocked(u);
+        assert_eq!(*events.borrow(),[(Some(c),2,None),(Some(a),2,None),(None,0,None),(None,0,None)]);
+        assert_eq!(b.error_count,0);
+    }
+    #[test]
+    fn main_target_snapshot_keeps_only_selected_deployments() {
+        let mut b=field();
+        let e=add(&mut b,"enemy_1000_gopro_2",5);
+        let a=add(&mut b,"enemy_1000_gopro_2",5);
+        let c=add(&mut b,"enemy_1000_gopro_2",5);
+        b.units[a].aggro_seq=1;
+        b.units[c].aggro_seq=2;
+        b.units[c].deploy_seq=10;
+        let mut chosen=vec![a,c];
+        crate::sim::ai::lock_main_targets(&mut b,e,&mut chosen);
+        b.units[a].aggro_seq=3;
+        b.units[c].deploy_seq+=1;
+        assert_eq!(chosen,[c]);
+        assert_eq!(b.units[e].swing_deployment,Some(10));
+        b.units[e].eprofile.max_targets=2.;
+        chosen=vec![a,c];
+        crate::sim::ai::lock_main_targets(&mut b,e,&mut chosen);
+        assert_eq!(chosen,[a,c]);
+        assert_eq!(b.units[e].swing_deployment,None);
+        assert_eq!(b.units[e].swing_group,[(a,b.units[a].deploy_seq),(c,11)]);
+    }
+
+    #[test]
+    fn seeds_are_immobile_and_inherit_destination() {
+        let mut b=field();
+        for (key,n) in [("enemy_1360_dfello",1),("enemy_1363_spnshd_2",2)] {
+            let u=add(&mut b,key,5);
+            let end=remaining_route(&b,u)["end"].clone();
+            let first=b.units.len();
+            b.kill(u,None);
+            assert_eq!(b.units.len(),first+n);
+            for v in first..first+n {
+                assert_eq!(b.units[v].def_id,"enemy_1367_dseed");
+                let flags=b.units[v].s().flags;
+                assert!(flags.has("noMove") && !flags.has("unblockable"));
+                assert_eq!(remaining_route(&b,v)["end"],end);
+            }
+        }
+        assert_eq!(b.error_count,0,"{:?}",b.errors);
+    }
     fn children(b:&Battle)->usize {b.units.iter().filter(|u|u.def_id=="enemy_1221_dzomg" && u.alive).count()}
 
     #[test]

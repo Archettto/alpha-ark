@@ -798,9 +798,13 @@ impl Battle {
         r
     }
     /// onDamaged()
-    pub fn skill_on_damaged(&mut self, u: UId) {
+    pub(super) fn credit_damage_sp(&mut self, u: UId) {
         if self.units[u].skill.as_ref().map(|s| s.no_skill).unwrap_or(true) { return; }
         { let s = sk(self, u); if s.sp_type == "hurt" && !(s.active && s.is_timed()) { self.skill_gain_sp(u, 1.0, "hurt", false, false); } }
+    }
+    pub fn skill_on_damaged(&mut self, u: UId) {
+        if self.units[u].skill.as_ref().map(|s| s.no_skill).unwrap_or(true) { return; }
+
         let s = sk(self, u);
         if s.rule == "TAKE_DAMAGE" && s.ready() && !s.pending && !(s.active && s.is_timed()) && self.units[u].can_act() && !self.units[u].s().flags.has("silence") && !self.skill_op_cooling(u) {
             self.skill_activate(u, "TAKE_DAMAGE", false);

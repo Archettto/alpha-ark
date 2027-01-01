@@ -268,9 +268,9 @@ fn caledo_dev(b: &mut Battle, u: UId) -> Kit {
                     if c.source != Some(unit) { return; }
                     let d = match &c.info { Some(d) => d.clone(), None => return };
                     if d.borrow().typ != "element" { return; }
-                    let t = match c.target { Some(t) => t, None => return };
+                    // equip_ep_damage_scale[block] checks the owner, not the victim's side.
+                    // S2 damage_convert also uses BUFF_OWNER as the elemental source.
                     if b2.units[unit].blocking.is_empty() { return; }
-                    if b2.units[t].side != Side::Enemy && !(convert && t == unit) { return; }
                     d.borrow_mut().mul *= ep_scale;
                 }), 0.0, Owner::Unit(unit), false);
             }
@@ -485,4 +485,60 @@ fn bdhkgt_dev(b: &mut Battle, u: UId) -> Kit {
         })),
         ..Default::default()
     }
+}
+
+
+
+#[cfg(all(test, not(feature = "audit-switches")))]
+#[test]
+fn phase1_mirror_conversion() {
+    use crate::sim::{attack::elem_idx, defs::SimData};
+    use serde_json::json;
+    assert!(crate::devfix::on(crate::devfix::MIRROR));
+    assert!(crate::realfix::on(crate::realfix::MIRRORTARGET));
+    let data = Rc::new(SimData::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json")));
+    let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
+        "players":[{"playerId":"probe","coords":"field","units":[
+          {"uid":1,"kind":"chess","chessId":"chess_char_1_20_b","skillIndex":1,"moduleId":"uniequip_002_caledo",
+           "row":10,"col":4,"dir":"RIGHT","items":[]}
+        ]}]});
+    let mut b = Battle::new(data, &spec, 1, "probe");
+    b.start();
+    b.dt = 1. / 30.;
+    b.queue_spawn(&json!({"time":0,"enemyKey":"enemy_1000_gopro_2",
+        "route":{"motion":"WALK","start":[10,5],"end":[10,0]}}),true);
+    b.process_spawns();
+    let (u, e) = (b.ally_units[0], b.enemies[0]);
+    let gauge = elem_idx(RAMPAGE).unwrap();
+    assert_eq!(b.units[u].skill.as_ref().unwrap().id, CALEDO_S2);
+    assert!(b.skill_activate(u, "DEFAULT", true));
+    // Allow the measured opening animation to finish, without running the enemy AI.
+    for _ in 0..30 {
+        if b.units[u].skill.as_ref().unwrap().active { break; }
+        b.time += b.dt;
+        b.skill_tick(u, b.dt);
+    }
+    assert!(b.units[u].find_buff(MIRROR_KEY).is_some());
+    // The input is post-DEF/RES. Only the injury rules and the equipment act on it.
+    for (blocked, src, typ, hp, ep) in [
+        (false, Some(e), "phys", 70., 15.),
+        (true, Some(e), "arts", 70., 17.25),
+        (true, None, "phys", 70., 17.25),
+        (true, Some(e), "true", 100., 0.),
+    ] {
+        if blocked && b.units[u].blocking.is_empty() {
+            b.units[e].blocked_by = Some(u);
+            b.units[u].blocking.push(e);
+        }
+        let before = b.units[u].elem[gauge];
+        let dealt = b.deal_damage_req(src, src, u, DmgOpts {
+            amount: 100., typ: typ.into(), can_dodge: Some(false),
+            calculation: Some("resolved".into()), ..Default::default()
+        }, None);
+        let gained = b.units[u].elem[gauge] - before;
+        assert!((dealt-hp).abs() < 0.001, "{} hp {}", typ, dealt);
+        assert!((gained-ep).abs() < 0.001, "{} ep {}", typ, gained);
+        assert_eq!(b.units[e].elem[gauge], 0.);
+    }
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
 }

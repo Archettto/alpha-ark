@@ -1,0 +1,138 @@
+{
+  "chess_char_4_21_a|0|": {
+    "index": 0,
+    "skillType": "AUTO",
+    "durationType": "NONE",
+    "duration": -1,
+    "spCost": 3,
+    "initSp": 0,
+    "bb": {
+      "atk_scale": 1.8,
+      "hp_ratio": 0.15
+    },
+    "id": "skchr_hodrer_1",
+    "spType": "attack",
+    "maxCharges": 1,
+    "trigger": {
+      "rule": "DEFAULT",
+      "grid": null
+    }
+  },
+  "chess_char_3_26_a|1|": {
+    "index": 1,
+    "skillType": "MANUAL",
+    "durationType": "NONE",
+    "duration": 15,
+    "spCost": 47,
+    "initSp": 25,
+    "bb": {
+      "cost": 10,
+      "duration": 15,
+      "atk": 0.1,
+      "def": 0.4,
+      "buildr_s_2[b].duration": -1,
+      "buildr_s_2[b].atk": 0.1,
+      "buildr_s_2[b].def": 0.4,
+      "buildr_s_2[b].cost": 1,
+      "buildr_s_2[b].interval": 4.5
+    },
+    "id": "skchr_buildr_2",
+    "spType": "time",
+    "maxCharges": 1,
+    "trigger": {
+      "rule": "DEFAULT",
+      "grid": null
+    }
+  },
+  "chess_char_6_15_a|1|": {
+    "index": 1,
+    "skillType": "MANUAL",
+    "durationType": "AMMO",
+    "duration": -1,
+    "spCost": 60,
+    "initSp": 30,
+    "bb": {
+      "atk": 0.9,
+      "hp_ratio": 0.1,
+      "trigger_time": 6,
+      "range_radius": 1.5,
+      "atk_scale": 2,
+      "not_combat": 2
+    },
+    "id": "skchr_mcnist_2",
+    "spType": "time",
+    "maxCharges": 1,
+    "trigger": {
+      "rule": "TAKE_DAMAGE",
+      "grid": null
+    }
+  },
+  "chess_char_4_24_a|2|": {
+    "index": 2,
+    "skillType": "MANUAL",
+    "durationType": "NONE",
+    "duration": -1,
+    "spCost": 35,
+    "initSp": 0,
+    "bb": {
+      "atk_scale": 1.15,
+      "duration": 4,
+      "ct": 2,
+      "projectile_delay_time": 4,
+      "interval": 0.5,
+      "chain.max_target": 4,
+      "sluggish": 0.5
+    },
+    "id": "skchr_pasngr_3",
+    "spType": "time",
+    "maxCharges": 2,
+    "trigger": {
+      "rule": "SP_FULL",
+      "grid": null
+    },
+    "rangeGrid": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        -3
+      ]
+    ]
+  },
+  "chess_char_4_24_b|2|uniequip_002_pasngr": {
+    "index": 2,
+    "skillType": "MANUAL",
+    "durationType": "NONE",
+    "duration": -1,
+    "spCost": 34,
+    "initSp": 0,
+    "bb": {
+      "atk_scale": 1.3,
+      "duration": 4,
+      "ct": 2,
+      "projectile_delay_time": 4,
+      "interval": 0.5,
+      "chain.max_target": 4,
+      "sluggish": 0.5
+    },
+    "id": "skchr_pasngr_3",
+    "spType": "time",
+    "maxCharges": 2,
+    "trigger": {
+      "rule": "SP_FULL",
+      "grid": null
+    },
+    "rangeGrid": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        -3
+      ]
+    ]
+  }
+}

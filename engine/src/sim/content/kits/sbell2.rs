@@ -97,7 +97,7 @@ pub fn sbell2(b: &mut Battle, u: UId) -> Kit {
             }), 0.0, Owner::Unit(unit), false);
             bt.on("fatal", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
                 if c.unit != Some(unit) || c.extra.get("prevented").and_then(|x| x.as_bool()) == Some(true) || crate::jsv::truthy(b2.units[unit].mem.get("blessUsed")) { return; }
-                c.extra.insert("prevented".into(), json!(true));
+                c.extra.insert("prevented".into(), json!(true)); c.extra.insert("restoredHp".into(), true.into());
                 b2.units[unit].mem.insert("blessUsed".into(), json!(true));
                 let mh = b2.units[unit].s().max_hp;
                 b2.units[unit].hp = crate::jsmath::max(1.0, mh * hr);

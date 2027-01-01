@@ -58,7 +58,7 @@ pub fn skadi(b: &mut Battle, u: UId) -> Kit {
                 let prevented = c.extra.get("prevented").map(|x| crate::jsv::truthy(Some(x))).unwrap_or(false);
                 if c.unit != Some(unit) || prevented || crate::jsv::truthy(b2.units[unit].mem.get("tideUsed")) { return; }
                 b2.units[unit].mem.insert("tideUsed".into(), true.into());
-                c.extra.insert("prevented".into(), true.into());
+                c.extra.insert("prevented".into(), true.into()); c.extra.insert("restoredHp".into(), true.into());
                 let mut bs = BuffSpec::new("trait:skadi_tide"); bs.mods = Some(vec![("hpMul".into(), crate::jsmath::max(0.05, hp_mul)), ("aspd".into(), t_aspd)]); bs.visible = true;
                 b2.add_buff(unit, bs);
                 let mh = b2.units[unit].s().max_hp;

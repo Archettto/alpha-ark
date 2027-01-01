@@ -572,7 +572,7 @@ fn install_dollkeeper(b: &mut Battle, u: UId) {
         if mem_flag(bt, u, TRAIT_DOLL_SWITCHING) { c.extra.insert("prevented".into(), true.into()); return; }
         if mem_flag(bt, u, TRAIT_DOLL) { return; }
         let r = doll_enter(bt, u);
-        c.extra.insert("prevented".into(), r.into());
+        c.extra.insert("prevented".into(), r.into()); c.extra.insert("restoredHp".into(), true.into());
     }), -100.0, Owner::Unit(u), false);
     b.on("dollSwitch", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
         if c.unit == Some(u) && !c.extra.get("done").map(|x| crate::jsv::truthy(Some(x))).unwrap_or(false) { let r = doll_enter(bt, u); c.extra.insert("done".into(), r.into()); }

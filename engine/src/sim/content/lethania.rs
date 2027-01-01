@@ -299,7 +299,8 @@ fn spawn_note(b: &mut Battle, pid: &str, id: &str, row: i32, col: i32) -> Option
         Some(Rc::new(move |_b: &mut Battle, _u: UId, info: &crate::sim::ai::HitInfo| if ids.borrow().contains(&info.attack_id) { 2.0 } else { 1.0 }))
     } else { None };
     let kit = super::Kit { trait_: Some(super::ProfileOv { attack: Some(if ranged { "ranged" } else { "melee" }.into()), dmg_type: Some("arts".into()), projectile: Some(if ranged { "bolt" } else { "none" }.into()),
-        can_hit_fly: Some(ranged), attack_range_radius: Some(radius), strict_attack_range: if ranged { Some(true) } else { None }, hits_fn, ..Default::default() }),
+        // Both aclts and acltm Attack/Combat selectors use WALK_ONLY.
+        can_hit_fly: Some(false), attack_range_radius: Some(radius), strict_attack_range: if ranged { Some(true) } else { None }, hits_fn, ..Default::default() }),
         install: Some(Rc::new(move |bt: &mut Battle, unit: UId| {
             bt.units[unit].mem.insert("lethaniaPursuit".into(), true.into()); bt.units[unit].leth_pursuit = true;
             bt.mem.insert("_lethaniaPursuers".into(), true.into()); bt.mem_bits |= 2;
@@ -384,7 +385,7 @@ pub fn install(b: &mut Battle, pid: &str, members: Vec<UId>) {
         if id == CHORUS { ca2(bt); }
         let (ratio, iv) = (num(tb.get("Bleeding.hp_ratio"), 0.0), num(tb.get("Bleeding.interval"), 1.0));
         if ratio > 0.0 && iv > 0.0 {
-            bt.every(iv, Rc::new(move |b2: &mut Battle, _s| { if !b2.units[u].alive { return; } let mh = b2.units[u].s().max_hp; b2.deal_hp_lose(u, ratio * mh, Some(u), vec!["bond:lethania:bleed".into()], false); }), Owner::Unit(u), false);
+            bt.every(iv, Rc::new(move |b2: &mut Battle, _s| { if !b2.units[u].alive { return; } let mh = b2.units[u].s().max_hp; b2.deal_hp_lose(u, ratio * mh, None, vec!["bond:lethania:bleed".into()], true); }), Owner::Unit(u), false);
         }
         apply2(bt);
     });
@@ -396,7 +397,9 @@ pub fn install(b: &mut Battle, pid: &str, members: Vec<UId>) {
         // HP_ZERO and HP_ZERO_WITH_NO_SOURCE both arrive as 'killed'; FALLDOWN is 'falldown' (nothing emits it yet)
         if c.reason.as_deref() != Some("killed") && c.reason.as_deref() != Some("falldown") { return; }
         if bt.units[u].side == Side::Enemy { summon_one(bt, u); return; }
-        if power && bt.units[u].side == Side::Ally && bt.units[u].kind == Kind::Op && bt.units[u].owner_id.as_deref() == Some(pid_d.as_str()) { summon_one(bt, u); }
+        // Only matching operators receive lethania_power on buff start.
+        // members already includes active maniShip and is scoped to this player.
+        if power && members.contains(&u) { summon_one(bt, u); }
     }), 0.0, Owner::None, false);
 }
 /// regulation.js nearestWalkTile(battle, fromR, fromC): the death tile when it is WALK (`pass === 'ALL'`, obstacles
@@ -514,4 +517,99 @@ mod tests {
         }
         assert_eq!(b.error_count, 0, "{:?}", b.errors);
     }
+}
+
+
+
+#[cfg(test)]
+mod phase1_motion_tests {
+    use super::{spawn_note, NOTE, CHORUS};
+    use crate::sim::{Battle, defs::SimData};
+    use serde_json::json;
+    use std::rc::Rc;
+
+    #[test]
+    fn runtime_enemy_and_character_use_distinct_hatred_but_preserve_blocker() {
+        let data=Rc::new(crate::sim::combat_fixture());
+        if !crate::realfix::on(crate::realfix::LETHHATE) { return; }
+        for key in [NOTE,CHORUS] {
+            let spec=json!({"kind":"normal","stageId":"act3autochess_m02",
+                "players":[{"playerId":"probe","coords":"field","units":[
+                {"uid":1,"kind":"chess","chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]}]}]});
+            let mut b=Battle::new(data.clone(),&spec,1,"probe");
+            b.start();
+            let a=b.ally_units[0];
+            b.queue_spawn(&json!({"time":0,"enemyKey":"enemy_1005_yokai_2",
+                "route":{"motion":"FLY","start":[10,5],"end":[10,0]}}),true);
+            b.process_spawns();
+            let e=b.enemies[0];
+            let t=spawn_note(&mut b,"probe",key,10,3).unwrap();
+            assert_eq!(b.units[t].def_id,key);
+            b.units[a].base.taunt_level=0.;b.units[a].mark_dirty();
+            let mut v=vec![t,a];
+            for (taunt,first) in [(0.,a),(1.,t),(-1.,a)] {
+                b.units[t].base.taunt_level=taunt;b.units[t].mark_dirty();
+                b.sort_ally_targets(e,&mut v);
+                assert_eq!(v[0],first);
+            }
+            b.units[e].eprofile.block_free=false;
+            b.units[e].blocked_by=Some(t);
+            b.sort_ally_targets(e,&mut v);
+            assert_eq!(v[0],t);
+            assert_eq!(b.error_count,0);
+        }
+    }
+    #[test]
+    fn lethania_selectors_accept_walk_but_reject_flying_drones() {
+        let data = Rc::new(SimData::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json")));
+        let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
+            "players":[{"playerId":"probe","coords":"field","units":[]} ]});
+        let mut b = Battle::new(data, &spec, 1, "probe");
+        b.start();
+        for (key, motion) in [("enemy_1000_gopro_2", "WALK"), ("enemy_1005_yokai_3", "FLY")] {
+            b.queue_spawn(&json!({"time":0,"enemyKey":key,
+                "route":{"motion":motion,"start":[10,5],"end":[10,0]}}),true);
+            b.process_spawns();
+        }
+        let (walk, fly) = (b.enemies[0], b.enemies[1]);
+        assert!(!b.units[walk].is_flying() && b.units[fly].is_flying());
+        for key in [NOTE, CHORUS] {
+            let u = spawn_note(&mut b, "probe", key, 10, 3).unwrap();
+            let rule = b.units[u].profile.as_ref().unwrap().rule();
+            assert!(b.can_target_enemy(Some(u), walk, Some(rule)), "{}", key);
+            assert!(!b.can_target_enemy(Some(u), fly, Some(rule)), "{}", key);
+        }
+        assert_eq!(b.error_count, 0, "{:?}", b.errors);
+    }
+}
+
+
+#[cfg(test)]
+#[test]
+fn phase1_lethania_owner_killed_requires_bond_recipient() {
+    use serde_json::json;
+    use crate::sim::defs::SimData;
+    let data = Rc::new(SimData::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json")));
+    let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
+        "players":[{"playerId":"probe","coords":"field",
+            "bonds":{"lethaniaShip":{"active":true,"tier":2,"count":6}},
+            "units":[
+                {"uid":1,"kind":"chess","chessId":"chess_char_1_19_a","row":10,"col":4,"dir":"RIGHT"},
+                {"uid":2,"kind":"chess","chessId":"chess_char_1_20_a","row":10,"col":3,"dir":"RIGHT"}
+            ]}]});
+    let mut b = Battle::new(data, &spec, 1, "probe");
+    b.start();
+    let member = b.ally_units.iter().copied().find(|&u|
+        super::bonds::is_member(&b, u, "lethaniaShip")).unwrap();
+    let other = b.ally_units.iter().copied().find(|&u|
+        b.units[u].kind == Kind::Op && u != member).unwrap();
+    let notes = |b: &Battle| b.units.iter().filter(|u|
+        u.alive && (u.def_id == NOTE || u.def_id == CHORUS)).count();
+    b.units[other].hp = 0.;
+    b.kill(other, None);
+    assert_eq!(notes(&b), 0);
+    b.units[member].hp = 0.;
+    b.kill(member, None);
+    assert_eq!(notes(&b), 1);
+    assert_eq!(b.error_count, 0, "{:?}", b.errors);
 }
