@@ -59,12 +59,27 @@ fn spawn_from(b: &mut Battle, parent: UId, key: &str, pos: (f64, f64), route: Va
 fn living_of(b: &Battle, key: &str, boss_id: Option<u32>) -> Vec<UId> {
     alive_enemies(b).into_iter().filter(|&u| b.units[u].def_id == key && boss_id.map(|id| mem_f(b, u, "regBossId") == Some(id as f64)).unwrap_or(true)).collect()
 }
+#[test]
+fn squad_prefers_block_count_then_hatred() {
+    if !crate::realfix::on(crate::realfix::LETHHATE) { return; }   // an audit build without SH_REAL_FIXES
+    let (mut b, _, op, note, chorus) = super::lethania::targeting_fixture();
+    for u in [op, note, chorus] {
+        b.units[u].base.block_cnt = 2.;
+        b.units[u].mark_dirty();
+    }
+    assert_eq!(squad_targets(&mut b, 1.), [op]);
+    b.units[chorus].base.block_cnt = 3.;
+    b.units[chorus].mark_dirty();
+    assert_eq!(squad_targets(&mut b, 1.), [chorus]);
+}
+
 /// squadTargets(b, cap): 【洪流攻势】 targets (PRTS 假想敌：械): on each player's field the ally with the most block, ties to the
-/// highest 仇恨 (the later deployed: targeting.js aggro), then the lower id; at most `cap` fields (SommonSquad batch_max_target 2,
+/// highest 仇恨, then the lower id; at most `cap` fields (SommonSquad batch_max_target 2,
 /// max_target 1 per field), in player order
 fn squad_targets(b: &mut Battle, cap: f64) -> Vec<UId> {
     let mut best: Vec<(String, UId, f64)> = vec![];
-    let aggro = |b: &Battle, u: UId| { let x = &b.units[u]; if x.aggro_seq != 0 { x.aggro_seq as f64 } else { x.deploy_seq as f64 } };
+    // before `lethhate` the taunt level did not count here
+    let aggro = |b: &mut Battle, u: UId| { let k = crate::sim::queries::aggro_key(b, u); if crate::realfix::on(crate::realfix::LETHHATE) { k } else { (0., k.1) } };
     for u in allies_all(b) {
         let k = b.units[u].owner_id.clone().unwrap_or_default();
         let blk = b.units[u].s().block_cnt;

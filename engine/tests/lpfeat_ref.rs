@@ -1,12 +1,19 @@
 // The layer-potential pair tables (crate::lpfeat) against stronghold-rl train/gen/lpfeat.py: tests/data/lpfeat_ref.json, written
 // by `lp_test.py fixture` from 320 sh_env states with a position-dependent trait holder (277 with two or more): the frozen table
 // cut to what they read, and per state the fielded units, the active bonds, round, kind, the holder kinds and the non-zero pair
-// values V (f64, which lpfeat.py computes like layerpot.potential). Rust must give the same V exactly (and so the same lpv).
+// values V (f64, which lpfeat.py computes like layerpot.potential). Rust must give the same V exactly (and so the same lpv). Layer caps rise as in the battle (realfix `capround`).
 use serde_json::Value;
 use stronghold_rs::lpfeat::{pair_table, scaled, LpTab, LpUnit};
 
+/// The switch build reads its rules once, on first use.
+fn rules() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::env::set_var("SH_REAL_FIXES", "all"));
+}
+
 #[test]
 fn pair_tables_match_python() {
+    rules();
     let r: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/lpfeat_ref.json")).unwrap()).unwrap();
     let tab = LpTab::from_json(&r["tab"]).unwrap();
     let strs = |v: &Value| -> Vec<String> { v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect() };
@@ -31,6 +38,7 @@ fn pair_tables_match_python() {
 
 #[test]
 fn front_grant_by_hand() {
+    rules();
     // 华法琳 (garrison_122_a: the operator in front gets garrison_143_a, +1 to its active bonds per skill cast, at most 7 per
     // bond and battle) facing a unit with one active bond and 10 casts in the fight: V = min(7, 1 × 10) = 7
     let tab = LpTab::from_json(&serde_json::json!({
@@ -74,6 +82,7 @@ fn one(f: &str) -> LpUnit { LpUnit { form: f.into(), t: None, items: vec![], rec
 /// two 华法琳 of one form facing one operator give one copy of the trait; a normal and an elite one two; the net's holder kinds mark the twins
 #[test]
 fn two_warfarins_of_one_form_are_twins() {
+    rules();
     let tab = LpTab::from_json(&grant_tab()).unwrap();
     let bonds = serde_json::json!({"y": [2, 1, 0]});
     let sum = |a: &str, b: &str| {   // both face x at (0, 0): from the left and from the right
@@ -90,6 +99,7 @@ fn two_warfarins_of_one_form_are_twins() {
 /// a layer plan's relations (the placement net keeps them): the second 华法琳 of one form on the same operator is not one of them
 #[test]
 fn a_plan_keeps_one_relation_per_twin_target() {
+    rules();
     let tab = stronghold_rs::theory::Tab::from_json(&serde_json::json!({"lp": grant_tab(), "prep": {"gar": {}, "chess": {}, "posk": []}, "place": {"chess": {}, "tokens": {}}})).unwrap();
     let st = |a: &str, b: &str| serde_json::json!({"round": 5, "bonds": {"y": [2, 1, 0]}, "pieces": [{"uid": 1, "id": a, "at": "5,4", "d": "RIGHT"}, {"uid": 2, "id": b, "at": "5,6", "d": "LEFT"}, {"uid": 3, "id": "x", "at": "5,5", "d": "UP"}]});
     let l = |a: &str, b: &str| stronghold_rs::theory::links(&tab, &st(a, b)).into_iter().map(|x| (x.0, x.1)).collect::<Vec<_>>();
@@ -100,6 +110,7 @@ fn a_plan_keeps_one_relation_per_twin_target() {
 /// crate::exact: the solved layout is the best of all there are, the list falls, and every layout is legal
 #[test]
 fn the_solved_layout_is_the_best_there_is() {
+    rules();
     use stronghold_rs::{exact, theory::Tab};
     let tab = Tab::from_json(&serde_json::json!({"lp": grant_tab(), "prep": {"gar": {}, "chess": {}, "posk": []}, "place": {"chess": {}, "tokens": {}}})).unwrap();
     let dm: Vec<_> = ["5,4", "5,5", "5,6", "6,4", "6,5", "6,6"].iter().map(|t| serde_json::json!([t, "melee"])).collect();

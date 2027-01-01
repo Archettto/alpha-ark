@@ -23,6 +23,32 @@ fn num(v: Option<&Value>, d: f64) -> f64 { super::kits::num(v, d) }
 fn rad(b: &Battle, u: UId) -> f64 { b.units[u].profile.as_ref().and_then(|p| p.attack_range_radius).unwrap_or(f64::NAN) }
 fn st(b: &mut Battle, u: UId) -> &mut LethState { b.units[u].leth.get_or_insert_with(Default::default) }
 
+/// These are allied Enemy instances. Other mobile tokens also use pursuit.
+pub(crate) fn is_allied_enemy(unit: &Unit) -> bool {
+    unit.leth_pursuit && matches!(unit.def_id.as_str(), NOTE | CHORUS)
+}
+
+/// Proxy for the client's moveCursor.distToExit on a runtime pursuit route.
+/// Count the unfinished step, then one tile per remaining four-way edge.
+pub(crate) fn pursuit_distance(b: &Battle, u: UId) -> f64 {
+    let unit = &b.units[u];
+    let Some(route) = unit.leth.as_ref().and_then(|s| s.route.as_ref()) else { return 0.0 };
+    if route.version != b.grid.version { return 0.0; }
+    if let Some(t) = route.target {
+        if !b.units[t].alive || in_attack_range(b, u, t, unit.x, unit.y) { return 0.0; }
+    }
+    if let Some(&(r, c)) = route.path.get(route.index) {
+        return (unit.x - c as f64).abs() + (unit.y - r as f64).abs()
+            + (route.path.len() - route.index - 1) as f64;
+    }
+    // walk_path can still be approaching the attack point inside the last tile.
+    if let (Some(t), Some(&(r, c))) = (route.target, route.path.last()) {
+        let (x, y) = attack_point_in_tile(b, t, r, c);
+        return hypot(x - unit.x, y - unit.y);
+    }
+    0.0
+}
+
 /// Battle.foesInColliderRadius(x, y, r)
 pub fn foes_in_collider_radius(b: &mut Battle, x: f64, y: f64, r: f64) -> Vec<UId> {
     let out = b.foes_in_radius(x, y, r + crate::sim::ENEMY_COLLIDER_RADIUS, false);
@@ -389,26 +415,91 @@ fn nearest_walk_tile(b: &Battle, fr: i32, fc: i32) -> Option<(i32, i32)> {
 fn pid_of(members: &[UId], b: &Battle) -> String { members.first().and_then(|&m| b.units[m].owner_id.clone()).unwrap_or_default() }
 
 #[cfg(test)]
-mod tests {
-    use super::spawn_note;
-    use crate::sim::{ai::HitInfo, defs::SimData, hooks::Ctx, Battle, Kind, Side};
+pub(super) fn targeting_fixture() -> (Battle, UId, UId, UId, UId) {
+    use crate::sim::defs::SimData;
     use serde_json::json;
-    use std::rc::Rc;
+    let data = Rc::new(SimData::load(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json"
+    )));
+    let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
+        "players":[{"playerId":"probe","coords":"field","units":[
+            {"uid":1,"row":10,"col":2,"chessId":"chess_char_1_01_a","skillIndex":1,"potential":1}
+        ]}]});
+    let mut b = Battle::new(data, &spec, 1, "probe");
+    b.start();
+    b.queue_spawn(&json!({"time":0,"enemyKey":"enemy_1000_gopro_2",
+        "route":{"motion":"WALK","start":[10,5],"end":[10,0]}}),true);
+    b.process_spawns();
+    let enemy = b.enemies[0];
+    let op = b.ally_units[0];
+    let note = spawn_note(&mut b, "probe", NOTE, 10, 1).unwrap();
+    let chorus = spawn_note(&mut b, "probe", CHORUS, 10, 3).unwrap();
+    (b, enemy, op, note, chorus)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{st, targeting_fixture, LRoute};
+    use crate::sim::{ai::HitInfo, hooks::Ctx, queries::aggro_key, Kind, Side};
+
+    #[test]
+    fn allied_enemies_keep_normal_taunt_but_not_late_deployment_priority() {
+        if !crate::realfix::on(crate::realfix::LETHHATE) { return; }   // an audit build without SH_REAL_FIXES
+        let (mut b, e, op, note, chorus) = targeting_fixture();
+        assert!(b.units[op].deploy_seq > 0 && b.units[op].deploy_seq < b.units[note].deploy_seq);
+        assert_eq!(b.units[op].s().taunt, 0.);
+        for token in [note, chorus] {
+            assert_eq!(aggro_key(&mut b, token), (0., 0.));
+            let mut list = vec![token, op];
+            b.sort_ally_targets(e, &mut list);
+            assert_eq!(list, [op, token]);
+            b.units[e].blocked_by = Some(token);
+            b.sort_ally_targets(e, &mut list);
+            assert_eq!(list, [token, op]);
+            b.units[e].eprofile.block_free = true;
+            b.sort_ally_targets(e, &mut list);
+            assert_eq!(list, [op, token]);
+            b.units[e].blocked_by = None;
+            b.units[e].eprofile.block_free = false;
+        }
+        b.units[op].base.taunt_level = -1.;
+        b.units[op].mark_dirty();
+        let mut list = vec![op, note, chorus];
+        b.sort_ally_targets(e, &mut list);
+        assert_eq!(list, [note, chorus, op]);
+        b.units[chorus].base.taunt_level = 1.;
+        b.units[chorus].mark_dirty();
+        b.sort_ally_targets(e, &mut list);
+        assert_eq!(list, [chorus, note, op]);
+    }
+
+    #[test]
+    fn pursuit_distance_only_breaks_ties_for_lethania() {
+        if !crate::realfix::on(crate::realfix::LETHHATE) { return; }   // an audit build without SH_REAL_FIXES
+        let (mut b, e, op, note, chorus) = targeting_fixture();
+        let mut list = vec![chorus, note];
+        b.sort_ally_targets(e, &mut list);
+        assert_eq!(list, [chorus, note]); // stable at equal distance
+        let version = b.grid.version;
+        st(&mut b, chorus).route = Some(LRoute {
+            path: vec![(10, 3), (10, 4), (9, 4)], index: 1, version,
+            target: None, goal_key: 0, idle: true, first_axis: None,
+        });
+        b.units[chorus].x = 3.25;
+        assert_eq!(aggro_key(&mut b, chorus), (0., -1.75));
+        b.sort_ally_targets(e, &mut list);
+        assert_eq!(list, [note, chorus]);
+        // A different mobile token using the same movement routine keeps its own sequence.
+        b.units[chorus].def_id = "other_token".into();
+        b.units[chorus].aggro_seq = 0;
+        list = vec![op, chorus];
+        b.sort_ally_targets(e, &mut list);
+        assert_eq!(list, [chorus, op]);
+    }
 
     #[test]
     fn chorus_is_an_ally_and_doubles_the_attack_after_three_valid_attacks() {
-        let data = Rc::new(SimData::load(concat!(
-            env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json"
-        )));
-        let spec = json!({"kind":"normal","stageId":"act3autochess_m02",
-            "players":[{"playerId":"probe","coords":"field","units":[]}]});
-        let mut b = Battle::new(data, &spec, 1, "probe");
-        b.start();
-        b.queue_spawn(&json!({"time":0,"enemyKey":"enemy_1000_gopro_2",
-            "route":{"motion":"WALK","start":[10,5],"end":[10,0]}}),true);
-        b.process_spawns();
-        let e = b.enemies[0];
-        let u = spawn_note(&mut b, "probe", "enemy_9026_acltm", 10, 3).unwrap();
+        let (mut b, e, _, _, u) = targeting_fixture();
         assert!(b.units[u].kind == Kind::Token && b.units[u].side == Side::Ally);
         let hits = b.units[u].profile.as_ref().unwrap().hits_fn.clone().unwrap();
         b.emit("beforeAttack", &mut Ctx { attacker: Some(u), ..Default::default() });

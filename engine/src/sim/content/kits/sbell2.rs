@@ -2,6 +2,7 @@
 //! range, slow + arts on entering snow), T2 圣山的祝福, module 千分之一的心. S1 / S2 (霜涛覆岭's spread / freeze) are todo.
 use super::chess3::{aura6, live, t6_pub};
 use super::{module_bb, num, select_spec};
+use crate::grid::Grid;
 use crate::sim::attack::DmgOpts;
 use crate::sim::content::{Kit, ProfileOv};
 use crate::sim::hooks::{Ctx, Owner};
@@ -134,8 +135,37 @@ pub fn sbell2(b: &mut Battle, u: UId) -> Kit {
     Kit { skill: select_spec(b, u, Some(sk), vec![]), talents, install: None, trait_: None, generic: false, from_tokens: false }
 }
 
-/// lureGoal(battle, unit, e): the nearest ground tile around `unit` to `e`
+/// `lurecross`: the client's range for the pull (x-5) is her own tile and the four beside it, occupied or not. The target is the nearest one,
+/// by squared distance, that the enemy can walk to; without one there is no pull. Equal distances keep the order of the range here.
+fn attract_goal(grid: &Grid, row: i32, col: i32, x: f64, y: f64) -> Option<(i32, i32)> {
+    const CROSS: [(i32, i32); 5] = [(1, 0), (0, -1), (0, 0), (0, 1), (-1, 0)];
+    let (sr, sc) = (crate::jsmath::round(y) as i32, crate::jsmath::round(x) as i32);
+    if !grid.in_rect(sr, sc) || !Grid::in_bounds(sr, sc) { return None; }
+    let mut candidates = CROSS.map(|(dr, dc)| {
+        let (r, c) = (row + dr, col + dc);
+        let (dx, dy) = (x as f32 - c as f32, y as f32 - r as f32);
+        (dx * dx + dy * dy, r, c)
+    });
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    candidates.into_iter().find_map(|(_, r, c)| {
+        if !grid.ground_passable(r, c, false) || !grid.is_low(r, c) { return None; }
+        let tile = grid.tile(r, c);
+        if matches!(tile.key.as_str(), "tile_hole" | "tile_end") || tile.special.as_deref() == Some("end") {
+            return None;
+        }
+        // The client leaves out the cost of the starting tile. This field counts
+        // it, but not the destination. Crates cost 1000 in this grid.
+        let cost = grid.flow_field(r, c, false).dist[(sr * COLS + sc) as usize];
+        let start_cost = if grid.is_crate(sr, sc) { 1000 } else { 1 };
+        (cost >= 0 && cost - start_cost < 1000).then_some((r, c))
+    })
+}
+
+/// lureGoal(battle, unit, e): where the skill pulls `e` to. The remake takes the nearest ground tile of the eight around her.
 fn lure_goal(b: &Battle, unit: UId, e: UId) -> Option<(i32, i32)> {
+    if crate::realfix::on(crate::realfix::LURECROSS) {
+        return attract_goal(&b.grid, b.units[unit].tile_r, b.units[unit].tile_c, b.units[e].x, b.units[e].y);
+    }
     let mut goal = None; let mut bd = f64::INFINITY;
     for (dr, dc) in AROUND8 {
         let (r, c) = (b.units[unit].tile_r + dr, b.units[unit].tile_c + dc);
@@ -144,4 +174,49 @@ fn lure_goal(b: &Battle, unit: UId, e: UId) -> Option<(i32, i32)> {
         if d < bd - 1e-9 { bd = d; goal = Some((r, c)); }
     }
     goal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn board(rows: &[&str]) -> Grid {
+        Grid::new(&json!({"rows":rows}), (0, rows.len() as i32 - 1, 0, rows[0].len() as i32 - 1))
+    }
+
+    #[test]
+    fn center_is_eligible_only_on_valid_ground() {
+        let mut grid = board(&["rrr", "rrr", "rrr"]);
+        assert_eq!(attract_goal(&grid, 1, 1, 1.2, 1.0), Some((1, 1)));
+        grid.tiles[(COLS + 1) as usize].height_low = false;
+        assert_eq!(attract_goal(&grid, 1, 1, 1.2, 1.0), Some((1, 2)));
+        assert_eq!(attract_goal(&board(&["rXr", "XhX", "rXr"]), 1, 1, 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn nearest_is_measured_from_enemy_position_before_checking_routes() {
+        let grid = board(&["rrrr", "rrhr", "rrrr"]);
+        // Both positions round to (0, 1), on the same diagonal.
+        assert_eq!(attract_goal(&grid, 1, 2, 1.4, 0.0), Some((0, 2)));
+        assert_eq!(attract_goal(&grid, 1, 2, 1.0, 0.4), Some((1, 1)));
+    }
+
+    #[test]
+    fn unreachable_nearest_falls_back_then_exhausts_the_list() {
+        let mut grid = board(&["rrXrr", "rXrXr", "rXhrr", "rrrrr"]);
+        // (1, 2) is isolated. (2, 3) is closer by squared distance (8 vs 10)
+        // even though its route actually passes through (3, 2).
+        assert_eq!(attract_goal(&grid, 2, 2, 1.0, 0.0), Some((2, 3)));
+        grid.set_obstacle(2, 0, true);
+        assert_eq!(attract_goal(&grid, 2, 2, 1.0, 0.0), None);
+        grid.set_obstacle_on(2, 0, false, true);
+        assert_eq!(attract_goal(&grid, 2, 2, 1.0, 0.0), Some((2, 3)));
+    }
+
+    #[test]
+    fn hole_and_end_are_excluded_even_when_passable() {
+        let mut grid = board(&["rEr", "rhr", "rrr"]);
+        grid.tiles[COLS as usize].key = "tile_hole".into();
+        assert_eq!(attract_goal(&grid, 1, 1, 0.8, 0.0), Some((1, 2)));
+    }
 }

@@ -1,5 +1,6 @@
 //! server/sim/targeting.js + battle/queries.js + battle/blocking.js + body.js (point bodies; huge hit areas: todo).
 use super::hooks::Ctx;
+use super::content::lethania;
 use super::unit::*;
 use super::{Battle, COLS, ENEMY_COLLIDER_RADIUS, ROWS};
 use crate::detmath::{round_half_even};
@@ -8,6 +9,25 @@ use std::cmp::Ordering;
 
 pub const BLOCK_RADIUS_SQ_GROUND: f64 = 0.49999037;
 pub const BLOCK_RADIUS_SQ_FLY: f64 = 0.79995137;
+
+/// Higher taunt wins. At equal taunt, Character.UpdateHatred uses deployment
+/// order, while Enemy.get_hatred uses negative cursor distance (zero if absent).
+pub(crate) fn aggro_key(b: &mut Battle, u: UId) -> (f64, f64) {
+    let taunt = b.units[u].s().taunt;
+    let unit = &b.units[u];
+    let order = if crate::realfix::on(crate::realfix::LETHHATE) && lethania::is_allied_enemy(unit) {
+        -lethania::pursuit_distance(b, u)
+    } else if unit.aggro_seq != 0 {
+        unit.aggro_seq as f64
+    } else {
+        unit.deploy_seq as f64
+    };
+    (if taunt.is_nan() { 0.0 } else { taunt }, order)
+}
+
+pub(crate) fn aggro_cmp(a: (f64, f64), b: (f64, f64)) -> f64 {
+    if a.0 != b.0 { b.0 - a.0 } else { b.1 - a.1 }
+}
 pub const BLOCK_RADIUS_SQ_DEVICE: f64 = 0.4472 * 0.4472;
 pub const STEALTH_RESTORE: f64 = 3.0;
 
@@ -199,9 +219,8 @@ impl Battle {
     pub fn sort_ally_targets(&mut self, enemy: UId, cands: &mut Vec<UId>) {
         if cands.len() <= 1 { return; }
         let bl = if self.units[enemy].eprofile.block_free { None } else { self.units[enemy].blocked_by };
-        let keys: Vec<(UId, f64, f64, f64)> = cands.iter().map(|&a| { let t = self.units[a].s().taunt; let u = &self.units[a]; (a, if bl == Some(a) { 0.0 } else { 1.0 }, t, if u.aggro_seq != 0 { u.aggro_seq as f64 } else { u.deploy_seq as f64 }) }).collect();
-        let mut ks = keys.clone();
-        ks.sort_by(|a, b| { let c = js_chain(&[a.1 - b.1]); if c != Ordering::Equal { return c; } if a.2 != b.2 { return js_chain(&[b.2 - a.2]); } js_chain(&[b.3 - a.3]) });
+        let mut ks: Vec<_> = cands.iter().map(|&a| (a, bl != Some(a), aggro_key(self, a))).collect();
+        ks.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| js_chain(&[aggro_cmp(a.2, b.2)])));
         for (i, k) in ks.iter().enumerate() { cands[i] = k.0; }
     }
     /// body.js colliderKeys(u): an enemy's ENEMY_COLLIDER_RADIUS circle over the tiles (an ally: its position tile)
@@ -599,7 +618,10 @@ impl Battle {
         }
     }
     /// blockedTargets(u, profile)
+    /// `blockrange`: an operator of a ranged position picks its targets by its attack range alone, so blocking adds none. The remake lets
+    /// every blocker hit what it blocks, whatever its facing.
     pub fn blocked_targets(&mut self, u: UId, p: Option<TargetRule>) -> Vec<UId> {
+        if crate::realfix::on(crate::realfix::BLOCKRANGE) && self.units[u].kind == Kind::Op && self.units[u].def.op().position == "RANGED" { return vec![]; }
         let list = self.units[u].blocking.clone();
         let mut out = vec![];
         for e in list { if self.units[e].blocked_by == Some(u) && self.can_target_enemy(Some(u), e, p) { out.push(e); } }

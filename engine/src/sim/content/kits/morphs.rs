@@ -52,10 +52,9 @@ fn tile_key(r: i32, c: i32) -> i32 { r * COLS + c }
 fn skill_on(b: &Battle, u: UId, id: &str) -> bool { b.units[u].skill.as_ref().map(|s| s.id == id && s.active).unwrap_or(false) }
 /// list.sort((a, b) => a.hp - b.hp || aggroCmp(a, b)) (stable)
 fn sort_hp_aggro(b: &mut Battle, list: &mut Vec<UId>) {
-    let keys: Vec<(UId, f64, f64, f64)> = list.iter().map(|&u| { let t = b.units[u].s().taunt; let x = &b.units[u];
-        (u, x.hp, if t.is_nan() { 0.0 } else { t }, if x.aggro_seq != 0 { x.aggro_seq as f64 } else { x.deploy_seq as f64 }) }).collect();
-    let mut k = keys;
-    k.sort_by(|p, q| crate::sim::queries::js_chain(&[p.1 - q.1, if p.2 != q.2 { q.2 - p.2 } else { q.3 - p.3 }]));
+    use crate::sim::queries::{aggro_cmp, aggro_key, js_chain};
+    let mut k: Vec<_> = list.iter().map(|&u| (u, b.units[u].hp, aggro_key(b, u))).collect();
+    k.sort_by(|p, q| js_chain(&[p.1 - q.1, aggro_cmp(p.2, q.2)]));
     *list = k.into_iter().map(|x| x.0).collect();
 }
 /// Her own attack range (no extra keys): the live grid behind her rangeKeys (queries.js _refreshRange liveRangeGrid: the

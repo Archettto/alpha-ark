@@ -4,6 +4,7 @@
 use super::ekits::{ab_fn, all_targets, allies_all, area_allies, can_cast, elem, hurt, hurt_with, set_hits, hit_count, sknum, skb, spawn_fn, step_toward, targets_near, tick_fn, unbalanced_now};
 use super::enemies::{ab_of, ab_of_opt, attach, attack_turn_skill, AbUnitFn, Ability, EnemyAb};
 use crate::sim::hooks::{Ctx, Owner};
+use crate::sim::queries::{aggro_cmp, aggro_key};
 use crate::sim::unit::*;
 use crate::sim::{Battle, Pending};
 use serde_json::{json, Map, Value};
@@ -340,6 +341,19 @@ fn by_atk(b: &mut Battle, l: Vec<UId>, desc: bool) -> Option<UId> {
     let mut k: Vec<(UId, f64, (f64, f64))> = l.into_iter().map(|u| { let a = b.units[u].s().atk; (u, a, aggro_key(b, u)) }).collect();
     k.sort_by(|p, q| crate::sim::queries::js_chain(&[if desc { q.1 - p.1 } else { p.1 - q.1 }, aggro_cmp(p.2, q.2)]));
     k.first().map(|x| x.0)
+}
+#[test]
+fn boss_prefers_higher_attack_then_hatred() {
+    if !crate::realfix::on(crate::realfix::LETHHATE) { return; }   // an audit build without SH_REAL_FIXES
+    let (mut b, _, op, note, _) = super::lethania::targeting_fixture();
+    let atk = b.units[op].s().atk;
+    b.units[note].base.atk = atk;
+    b.units[note].mark_dirty();
+    assert_eq!(b.units[note].s().atk, atk);
+    assert_eq!(by_atk(&mut b, vec![note, op], true), Some(op));
+    b.units[note].base.atk += 1.;
+    b.units[note].mark_dirty();
+    assert_eq!(by_atk(&mut b, vec![op, note], true), Some(note));
 }
 
 /// fireShell(b, boss, target): a 刺胄之弹 from `boss` to the target's tile
@@ -809,7 +823,7 @@ fn kit_equip() -> Vec<Ability> {
 struct DeerP { low: bool, acc: f64, held_until: f64, turn: i64 }
 
 /// fairOrder(b, e, list, P): the engine priority (one player: byPriority)
-/// fairOrder(b, e, list, P): the engine's priority (blocker → taunt → latest deployed), and on a pair field the top tier taken
+/// fairOrder(b, e, list, P): the engine's priority (blocker → taunt → hatred), and on a pair field the top tier taken
 /// in turns between the players' units, starting with the next player each call (`turn` = P.turn) [ASSUMED fairness rule]
 fn fair_order(b: &mut Battle, e: UId, l: Vec<UId>, turn: &mut i64) -> Vec<UId> {
     let l = super::ekits::by_priority(b, e, l);
@@ -1230,9 +1244,6 @@ fn kit_string(b: &Battle, e: UId, ab: &Rc<RefCell<EnemyAb>>, tpl: &Tpl) -> Vec<A
 fn is_gun(b: &Battle, o: UId) -> bool { b.units[o].def_id.contains("enemy_9017_achunt") }
 fn is_spring(b: &Battle, o: UId) -> bool { let k = &b.units[o].def_id; k.contains("enemy_9018_actrp") || k.contains("enemy_9019_actrp") || k.contains("enemy_9020_actrp") }
 
-/// targeting.js aggroCmp(a, b): taunt (higher first), then the latest arrival
-fn aggro_key(b: &mut Battle, u: UId) -> (f64, f64) { let t = b.units[u].s().taunt; let x = &b.units[u]; (if t == 0.0 { 0.0 } else { t }, if x.aggro_seq != 0 { x.aggro_seq as f64 } else { x.deploy_seq as f64 }) }
-fn aggro_cmp(a: (f64, f64), c: (f64, f64)) -> f64 { if a.0 != c.0 { return c.0 - a.0; } c.1 - a.1 }
 /// list.sort((p, q) => q.s.def - p.s.def || aggroCmp(p, q))[0]
 fn highest_def(b: &mut Battle, l: Vec<UId>) -> Option<UId> {
     let mut k: Vec<(UId, f64, (f64, f64))> = l.into_iter().map(|u| { let d = b.units[u].s().def; (u, d, aggro_key(b, u)) }).collect();

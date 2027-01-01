@@ -1240,7 +1240,8 @@ fn update_stance(b: &mut Battle, e: UId, dt: f64, can_tick: bool) {
             b.emit("pushWind", &mut c);
         }
     }
-    let run_cd = !stunned;
+    // A frozen enemy does not attack, but its cooldown goes on (`freezeclock`). A plain stun stops it.
+    let run_cd = !stunned || (crate::realfix::on(crate::realfix::FREEZECLOCK) && b.units[e].s().flags.has("freeze"));
     if b.units[e].atk_cd > 0.0 && run_cd && !b.units[e].hidden && !hold { b.units[e].atk_cd = attack_countdown(b.units[e].atk_cd, dt); }
     if b.units[e].swing && (stunned || b.units[e].hidden || (unbalanced && !carry)) {
         if stunned && b.has_hook("controlBreak") {
@@ -1667,23 +1668,30 @@ fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
     let deferred = b.units[e].mem.contains_key("_deferHit");
     // targetDeployments: a lethal strike may redeploy its target; post-attack effects belong to the struck deployment
     let tdep: Vec<Value> = targets.iter().map(|&t| serde_json::json!([t, b.units[t].deploy_seq])).collect();
+    // `arcspeed`: these shells fly in an arc at their own speed, also at
+    // contact. The wind-up stays separate.
+    let arc_speed = match b.units[e].def_id.as_str() {
+        _ if !crate::realfix::on(crate::realfix::ARCSPEED) => None,
+        "enemy_10122_uacann_2" => Some(4.0),
+        "enemy_1133_harchn" | "enemy_1133_harchn_2" => Some(12.0),
+        _ => None,
+    };
     for &t in &targets.clone() {
         if deferred { continue; }
         let atk_scale = b.units[e].eprofile.atk_scale;
         let apply_way = b.units[e].eprofile.attack_apply_way;
         let slug = matches!(b.units[e].def_id.as_str(), "enemy_1305_mhslim" | "enemy_1305_mhslim_2")
             && crate::realfix::on(crate::realfix::MHSLIM);
-        // Isolate the old 0.75-tile shortcut. Launch an ordinary ranged
-        // projectile at contact distance too, using its existing speed.
-
-        if ranged_shot && (slug || dual || hypot(b.units[t].x - b.units[e].x, b.units[t].y - b.units[e].y) > 0.75) {
+        // Retain the old contact shortcut only for unclassified ranged attacks.
+        if ranged_shot && (arc_speed.is_some() || slug || dual || hypot(b.units[t].x - b.units[e].x, b.units[t].y - b.units[e].y) > 0.75) {
             let cached = dual.then(|| b.units[e].s().atk);
             let tt = typ.clone();
             let from_xy = false.then(||
                 muzzle_xy((b.units[e].x, b.units[e].y), (b.units[t].x, b.units[t].y)));
-            // Approximate speed from horizontal travel. Do not change
-            // wind-up, contact, melee resolution or projectile ownership.
-            let speed = if slug || (crate::calibration::full() && b.units[e].mem.contains_key("splashArc")) {
+            // Approximate flight time using the horizontal distance.
+            let speed = if let Some(speed) = arc_speed {
+                speed
+            } else if slug || (crate::calibration::full() && b.units[e].mem.contains_key("splashArc")) {
                 5.0
             } else { super::projectiles::speed_of("enemy") };
             b.add_projectile(super::projectiles::ProjSpec { from: e, target: t, speed, source: Some(e), hit_dead: false, from_xy, visual: "enemy",
