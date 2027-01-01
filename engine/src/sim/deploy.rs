@@ -29,7 +29,7 @@ impl Battle {
         {
             let un = &mut self.units[u];
             un.alive = true; un.deployed = true; un.removed = false; un.hidden = false; un.body = None; un.countdown = None; un.down_at_home = false;
-            un.x = if mobile { o.mobile_position.unwrap().0 } else { c0 as f64 }; un.y = if mobile { o.mobile_position.unwrap().1 } else { r0 as f64 }; un.tile_r = r0; un.tile_c = c0; un.blocking = vec![];
+            un.x = if mobile { o.mobile_position.unwrap().0 } else { c0 as f64 }; un.y = if mobile { o.mobile_position.unwrap().1 } else { r0 as f64 }; un.tile_r = r0; un.tile_c = c0; un.reset_block_manager();
             un.deploy_seq = ds; un.aggro_seq = o.pre_battle_aggro_seq.unwrap_or(ds as i64); un.deployed_at = time; un.atk_cd = 0.0; un.ally_swing = None;
             // Experimental opening recovery. A move, return or redeploy
             // must not inherit a timer from an earlier deployment.

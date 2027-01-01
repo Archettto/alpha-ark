@@ -1782,16 +1782,87 @@ fn dfat(ab: &EnemyAb) -> Vec<Ability> {
 }
 fn acpara(ab: &EnemyAb) -> Ability {
     let key = rsv(ab, "Aura.enemy_key"); let radius = rtv(ab, "Aura.range_radius", 1.5);
-    Ability { sil: true, spawn: spawn_fn(|bt, e, _a| watch_deaths(bt, e)),
-        other_death: ab_fn(move |c, bt, e, _a| {
+    let active = Rc::new(RefCell::new(AcparaContacts::default()));
+    let members = active.clone();
+    Ability { sil: true, spawn: spawn_fn(move |bt, e, _a| {
+        watch_deaths(bt,e);
+        let active=active.clone();
+        bt.on("acparaContact",Rc::new(move |b: &mut Battle, _: &mut Ctx| {
+            let mut state = active.borrow_mut();
+            if !b.units[e].alive || b.units[e].hidden || b.units[e].s().flags.has("silence") {
+                state.detach();
+                return;
+            }
+            let (x,y)=(b.units[e].x,b.units[e].y);
+            let mut touching = std::mem::take(&mut state.scratch);
+            touching.clear();
+            for &v in &b.enemies {
+                let t = &b.units[v];
+                if v != e && t.alive && t.deployed && !t.hidden && t.kind == Kind::Enemy &&
+                    crate::detmath::hypot(t.x-x,t.y-y) <= radius {
+                    touching.push((v,t.deploy_seq));
+                }
+            }
+            state.tick(&touching, |v| {
+                let t = &mut b.units[v];
+                // The reversed SingleIdTargetValidator is independent of the child key.
+                t.side == Side::Enemy && t.def_id != "enemy_1220_dzoms" && !t.s().flags.has("untargetable")
+            });
+            state.scratch = touching;
+        }),0.,crate::sim::hooks::Owner::Unit(e),false);
+    }),
+        other_death: ab_fn(move |c, bt, _e, _a| {
             let v = match c.unit { Some(v) => v, None => return false };
-            if c.reason.as_deref() != Some("killed") || v == e || bt.units[v].side != Side::Enemy || key.is_empty() { return false; }
-            if bt.units[v].def_id == key { return false; }
-            if crate::detmath::hypot(bt.units[v].x - bt.units[e].x, bt.units[v].y - bt.units[e].y) > radius + 1e-9 { return false; }
-            let o = ChildOpts { pos: Some((bt.units[v].y, bt.units[v].x)), route: Some(remaining_route(bt, e)), count_in_total: child_cit(), mods: None };
-            spawn_children(bt, e, &key, 1.0, o);
+            if c.reason.as_deref()!=Some("killed") || key.is_empty() || bt.units[v].def_id==key ||
+                !members.borrow().accepted.contains(&(v,bt.units[v].deploy_seq)) { return false; }
+            // acpara[core] stacks on its owner. Overlapping aura sources share a single death action.
+            let stamp = serde_json::json!([bt.tick_count,bt.units[v].deploy_seq]);
+            if bt.units[v].mem.get("acpara:death")==Some(&stamp) { return false; }
+            bt.units[v].mem.insert("acpara:death".into(),stamp);
+            let o = ChildOpts { pos: Some((bt.units[v].y, bt.units[v].x)), route: Some(remaining_route(bt, v)), count_in_total: child_cit(), mods: None };
+            spawn_children(bt, v, &key, 1.0, o);
             false
         }), ..Default::default() }
+}
+
+// One handler per source, with ObjectPtr identity represented by the deployment sequence.
+#[derive(Default)]
+struct AcparaContacts {
+    accepted: Vec<(UId,u64)>,
+    invalid: Vec<(UId,u64)>,
+    remaining: u8,
+    scratch: Vec<(UId,u64)>,
+}
+impl AcparaContacts {
+    const PERIOD: u8 = 10; // AuraAbility.get_eeHandler -> Options.periodTick
+    fn detach(&mut self) {
+        self.accepted.clear();
+        self.invalid.clear();
+        self.remaining = Self::PERIOD; // Clear -> Reset(waitFirstPeriod: true)
+    }
+    fn tick(&mut self, touching: &[(UId,u64)], mut enter: impl FnMut(UId)->bool) {
+        // OnRealExit releases both the accepted effect and any pending check.
+        self.accepted.retain(|k| touching.contains(k));
+        self.invalid.retain(|k| touching.contains(k));
+        // The ticker advances even when there is nothing to retry. A fresh
+        // PeriodicTicker(period) starts ready, unlike one reset by Clear.
+        self.remaining = self.remaining.saturating_sub(1);
+        if self.remaining == 0 {
+            self.remaining = Self::PERIOD;
+            for i in (0..self.invalid.len()).rev() {
+                let key = self.invalid[i];
+                if enter(key.0) {
+                    self.invalid.remove(i);
+                    self.accepted.push(key);
+                }
+            }
+        }
+        // A new contact gets its first check immediately, independent of the ticker.
+        for &key in touching {
+            if self.accepted.contains(&key) || self.invalid.contains(&key) { continue; }
+            if enter(key.0) { self.accepted.push(key); } else { self.invalid.push(key); }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- regulation.js, 0.4.1: the 规程 special enemies' own abilities
@@ -1938,12 +2009,12 @@ fn dthrow(ab: &EnemyAb) -> Vec<Ability> {
             false
         }), ..Default::default() }]
 }
-/// kitSpnshdDeath: Summon.cnt × Summon.enemy_key (血珀) where it fell, staying there
+/// Both dfello and spnshd_2 use SummonEnemiesFollowMyRoute. The seed itself cannot move.
 fn spnshd_death(ab: &EnemyAb) -> Ability {
     let (k, n) = (rsv(ab, "Summon.enemy_key"), rtv(ab, "Summon.cnt", 0.0));
     on_killed(move |bt, e| {
         if k.is_empty() || !(n > 0.0) { return; }
-        let r = stay_route(bt, e);
+        let r = remaining_route(bt, e);
         spawn_children(bt, e, &k, n, ChildOpts { route: Some(r), count_in_total: Some(false), ..Default::default() });
     }, false)
 }
@@ -3293,7 +3364,7 @@ pub fn kit_for(_b: &mut Battle, _e: UId, key: &str, ab: &Rc<RefCell<EnemyAb>>) -
         "enemy_10067_ftsjc" => vec![flame_vine(&ab)],
         "enemy_1203_sfhu" | "enemy_1203_sfhu_2" => teapot(&ab),
         "enemy_1367_dseed" => { let r = ab.t(&["Passive.hp_ratio"]).unwrap_or(0.0); vec![Ability {
-            spawn: spawn_fn(|bt, e, _a| { bt.units[e].eprofile.no_attack = true; let mut bs = BuffSpec::new("ab:dseed"); bs.persist = true; bs.flags = Some(Flags::of(&["selfBound", "noMove", "unblockable", "noDisplace"])); bt.add_buff(e, bs); }),
+            spawn: spawn_fn(|bt, e, _a| { bt.units[e].eprofile.no_attack = true; let mut bs = BuffSpec::new("ab:dseed"); bs.persist = true; bs.flags = Some(Flags::of(&["selfBound", "noMove", "noDisplace"])); bt.add_buff(e, bs); }),
             iv: 1.0,
             tick: tick_fn(move |bt, e, _a, _dt| { if r > 0.0 { let mh = bt.units[e].s().max_hp; bt.deal_hp_lose(e, mh * r, None, vec![], false); } }),
             ..Default::default() }] }
@@ -4658,5 +4729,387 @@ mod tests {
         assert_eq!((st.leg_idx, st.wait_left), (0, Some(900.0)));
         // the same wait away from that tile goes on
         assert!(super::skip_wait_checkpoint(&mut st, 4.0, 6.0));
+    }
+}
+
+#[cfg(test)]
+mod combat_tests {
+    use super::*;
+    fn field() -> Battle {
+        let data=Rc::new(crate::sim::defs::SimData::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json")));
+        let mut b=Battle::new(data,&json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02",
+            "players":[{"playerId":"probe","coords":"field","units":[]}]}),1,"probe");
+        b.start();
+        b
+    }
+    fn add(b:&mut Battle,key:&str,col:i32)->UId {
+        add_to(b,key,col,0)
+    }
+    fn add_to(b:&mut Battle,key:&str,col:i32,dest:i32)->UId {
+        b.queue_spawn(&json!({"time":0,"enemyKey":key,
+            "route":{"motion":"WALK","start":[10,col],"end":[10,dest]}}),true);
+        b.time = b.time.max(b.wave_dispatch_ticks as f64 * b.dt);
+        b.process_spawns();
+        let u=*b.enemies.last().unwrap();
+        assert_eq!(b.units[u].def_id,key);
+        b.units[u].x=col as f64;
+        b.units[u].y=10.;
+        u
+    }
+    fn scan(b:&mut Battle){b.emit("acparaContact",&mut Ctx::default());}
+    #[test]
+    fn fatal_sees_pre_hit_hp_and_preserves_explicit_revives() {
+        for (amount,restore,hp) in [(39.,None,1.),(40.,None,0.),(50.,None,0.),(50.,Some(0.),1.),(50.,Some(25.),25.),(40.,Some(40.),40.)] {
+        use crate::sim::attack::{DmgOpts,make_damage_info};
+        let data=Rc::new(crate::sim::combat_fixture());
+        let mut b=Battle::new(data,&json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02",
+            "players":[{"playerId":"probe","coords":"field","units":[{"uid":1,"kind":"chess",
+            "chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]}]}]}),1,"probe");
+        b.start();
+        let u=b.ally_units[0];
+
+        b.units[u].hp=40.;
+        let calls=Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log=calls.clone();
+        b.on("fatal",Rc::new(move |bt:&mut Battle,c:&mut Ctx| {
+            if c.unit!=Some(u) {return;}
+            log.borrow_mut().push(bt.units[u].hp);
+            if let Some(value)=restore {
+                c.extra.insert("prevented".into(), true.into());
+                if value>0. {
+                    bt.units[u].hp=value;
+                    c.extra.insert("restoredHp".into(), true.into());
+                }
+            }
+        }),0.,crate::sim::hooks::Owner::None,false);
+        let info=make_damage_info(&DmgOpts{typ:"true".into(),..Default::default()});
+        let dealt=b.apply_hp_decrease(None,None,u,Rc::new(std::cell::RefCell::new(info)),amount,true);
+        assert_eq!(*calls.borrow(),if amount>=40. {vec![40.]} else {vec![]});
+        assert_eq!(b.units[u].hp,hp);
+        assert_eq!(b.units[u].alive,hp>0.);
+        assert_eq!(dealt,40.-hp);
+        assert_eq!(b.error_count,0);
+        }
+    }
+    #[test]
+    fn zero_modifier_does_not_credit_hurt_or_publish_damage() {
+        use crate::sim::attack::{DmgOpts,make_damage_info};
+        let data=Rc::new(crate::sim::combat_fixture());
+        let mut b=Battle::new(data,&json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02",
+            "players":[{"playerId":"probe","coords":"field","units":[{"uid":1,"kind":"chess",
+            "chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]}]}]}),1,"probe");
+        b.start();
+        let u=b.ally_units[0];
+        let sk=b.units[u].skill.as_mut().unwrap();
+        sk.sp_type="hurt".into(); sk.sp=0.; sk.charges=0.; sk.base_sp_cost=30.;
+
+        let n=Rc::new(std::cell::Cell::new(0));
+        let record=n.clone();
+        b.on("damaged",Rc::new(move |_:&mut Battle,ctx:&mut Ctx| {
+            if ctx.target==Some(u) {record.set(record.get()+1);}
+        }),0.,crate::sim::hooks::Owner::None,false);
+        let before=b.units[u].hp;
+        for amount in [0.,1.] {
+            let dealt=b.deal_damage(None,u,DmgOpts{typ:"true".into(),amount,..Default::default()});
+            assert_eq!(dealt,amount);
+            assert_eq!(n.get(),amount as usize);
+            assert_eq!(b.units[u].hp,before-amount);
+            assert_eq!(b.units[u].skill.as_ref().unwrap().sp,amount);
+        }
+        assert_eq!(b.error_count,0);
+    }
+    #[test]
+    fn hurt_sp_precedes_hp_notification_and_is_not_duplicated() {
+        use crate::sim::attack::{DmgOpts,make_damage_info};
+        let data=Rc::new(crate::sim::combat_fixture());
+        let mut b=Battle::new(data,&json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02",
+            "players":[{"playerId":"probe","coords":"field","units":[{"uid":1,"kind":"chess",
+            "chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]}]}]}),1,"probe");
+        b.start();
+        let u=b.ally_units[0];
+        let sk=b.units[u].skill.as_mut().unwrap();
+        sk.sp_type="hurt".into(); sk.sp=0.; sk.charges=0.; sk.base_sp_cost=30.;
+        let events=Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log=events.clone();
+        b.on("hpChanged",Rc::new(move |bt:&mut Battle,ctx:&mut Ctx| {
+            if ctx.target==Some(u) {log.borrow_mut().push(bt.units[u].skill.as_ref().unwrap().sp);}
+        }),0.,crate::sim::hooks::Owner::None,false);
+        b.deal_hp_lose(u,1.,None,vec![],true);
+        for ignore in [true,false] {
+            let info=make_damage_info(&DmgOpts{typ:"true".into(),no_sp:ignore,..Default::default()});
+            b.apply_hp_decrease(None,None,u,Rc::new(std::cell::RefCell::new(info)),1.,true);
+        }
+        assert_eq!(*events.borrow(),[0.,0.,1.]);
+        assert_eq!(b.units[u].skill.as_ref().unwrap().sp,1.);
+        assert_eq!(b.error_count,0);
+    }
+    #[test]
+    fn attack_speed_uses_native_clamps_and_two_divisions() {
+        let mut b=field();
+        let e=add(&mut b,"enemy_1000_gopro_2",4);
+        for (speed,expected) in [(0.,10.),(10.,10.),(15.,15.),(601.,600.)] {
+            let u=&mut b.units[e];
+            u.base.aspd=speed;
+            u.base.bat=1.;
+            u.mark_dirty();
+            let st=u.s();
+            assert_eq!(st.aspd,expected);
+            assert!((st.interval-100./expected).abs()<1e-6);
+        }
+    }
+    #[test]
+fn reset_is_local_and_first_scan_is_ready() {
+        let mut b=field();
+        let e=add(&mut b,"enemy_1000_gopro_2",4);
+        let u=&mut b.units[e];
+        assert!(u.next_block_search());
+        assert!(!u.next_block_search());
+        assert!(!u.next_block_search());
+        assert!(u.next_block_search());
+        u.blocking.push(e);
+        u.reset_block_manager();
+        assert!(u.blocking.is_empty());
+        assert!(u.next_block_search());
+        u.deploy_seq+=1;
+        assert!(u.next_block_search());
+    }
+    #[test]
+    fn skill_assignment_sorts_without_moving_dispatch_slots() {
+        use crate::sim::content::enemies::{attach,ab_of,attack_turn_skill};
+        let mut b=field();
+        let e=add(&mut b,"enemy_1000_gopro_2",4);
+        let skill=|pr,own| Ability {pr,own,atk:true,cd:Some(3.),fire:Some(Rc::new(|_,_,_|{})),..Default::default()};
+        attach(&mut b,e,vec![skill(0.,true),skill(2.,false),skill(1.,true)]);
+        let ab=ab_of(&mut b,e);
+        assert_eq!(ab.borrow().skills.iter().map(|x|x.pr).collect::<Vec<_>>(),[2.,1.,0.]);
+        assert_eq!(ab.borrow().list.last().unwrap().pr,1.);
+        assert_eq!(attack_turn_skill(&mut b,e,true).unwrap().pr,1.);
+        assert_eq!(attack_turn_skill(&mut b,e,false).unwrap().pr,2.);
+    }
+    #[test]
+    fn cast_rate_is_locked_before_launch_and_not_rerolled_at_impact() {
+        for miss in [true,false] {
+        let data=Rc::new(crate::sim::combat_fixture());
+        let mut b=Battle::new(data,&json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02","players":[{
+            "playerId":"probe","coords":"field","units":[
+              {"uid":1,"kind":"chess","chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]},
+              {"uid":2,"kind":"chess","chessId":"chess_char_3_26_a","skillIndex":1,"row":10,"col":6,"dir":"RIGHT","items":[]}
+            ]}]}),1,"probe");
+        b.start();
+        let e=add(&mut b,"enemy_1005_yokai_2",5);
+        let a=b.ally_units[0];
+        let c=b.ally_units[1];
+        b.units[e].atk_cd=0.;
+        b.units[a].aggro_seq=1;
+        b.units[c].aggro_seq=2;
+
+        let rate=Rc::new(std::cell::Cell::new(miss));
+        let calls=Rc::new(std::cell::Cell::new(0));
+        let (flag,n)=(rate.clone(),calls.clone());
+        b.on("enemyHitRate",Rc::new(move |_:&mut Battle,ctx:&mut Ctx| {
+            n.set(n.get()+1);
+            ctx.info.as_ref().unwrap().borrow_mut().missed=flag.get();
+        }),0.,crate::sim::hooks::Owner::None,false);
+        let hp=b.units[c].hp;
+        crate::sim::ai::enemy_attack(&mut b,e,0.);
+        assert_eq!(b.units[e].cast_miss,Some(miss));
+        rate.set(!miss);
+        b.units[e].atk_cd=0.;
+        crate::sim::ai::enemy_attack(&mut b,e,0.);
+        assert_eq!(b.units[e].cast_miss,None);
+        b.units[e].cast_miss=Some(!miss);
+        for _ in 0..60 { b.tick_count+=1; b.time+=b.dt; b.projectiles_update(b.dt); }
+        assert_eq!(calls.get(),1);
+        assert_eq!(b.units[c].hp==hp,miss);
+        assert_eq!(b.error_count,0);
+        }
+    }
+    #[test]
+    fn yokai_does_not_redirect_a_committed_shot() {
+        let data=Rc::new(crate::sim::combat_fixture());
+        let mut b=Battle::new(data,&json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02","players":[{
+            "playerId":"probe","coords":"field","units":[
+              {"uid":1,"kind":"chess","chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]},
+              {"uid":2,"kind":"chess","chessId":"chess_char_3_26_a","skillIndex":1,"row":10,"col":6,"dir":"RIGHT","items":[]}
+            ]}]}),1,"probe");
+        b.start();
+        let e=add(&mut b,"enemy_1005_yokai_2",5);
+        let a=b.ally_units[0];
+        let c=b.ally_units[1];
+        b.units[e].atk_cd=0.;
+        b.units[a].aggro_seq=1;
+        b.units[c].aggro_seq=2;
+        crate::sim::ai::enemy_attack(&mut b,e,0.);
+        assert_eq!(b.units[e].swing_targets.as_deref(),Some(&[c][..]));
+        let seen=Rc::new(std::cell::RefCell::new(Vec::new()));
+        let results=seen.clone();
+        b.on("enemyAttackStart",Rc::new(move |_:&mut Battle,ctx:&mut Ctx| {
+            results.borrow_mut().push(ctx.targets.clone());
+        }),0.,crate::sim::hooks::Owner::None,false);
+        b.units[a].aggro_seq=3;
+        b.units[c].deploy_seq+=1;
+        b.units[e].atk_cd=0.;
+        crate::sim::ai::enemy_attack(&mut b,e,0.);
+        assert_eq!(*seen.borrow(),[Vec::<UId>::new()]);
+        assert_eq!(b.error_count,0,"{:?}",b.errors);
+    }
+
+    #[test]
+    fn bulk_unblock_reverses_before_one_owner_notification() {
+        let mut b=field();
+        let u=add(&mut b,"enemy_1000_gopro_2",5);
+        let a=add(&mut b,"enemy_1000_gopro_2",5);
+        let c=add(&mut b,"enemy_1000_gopro_2",5);
+        b.units[u].blocking=vec![a,c];
+        b.units[a].blocked_by=Some(u);
+        b.units[c].blocked_by=Some(u);
+        let events=Rc::new(std::cell::RefCell::new(Vec::new()));
+        for name in ["unblocked","blockeeChanged"] {
+            let events=events.clone();
+            b.on(name,Rc::new(move |b:&mut Battle,ctx:&mut Ctx| {
+                if ctx.unit==Some(u) {
+                    events.borrow_mut().push((ctx.enemy,b.units[u].blocking.len(),
+                        ctx.enemy.and_then(|e| b.units[e].blocked_by)));
+                }
+            }),0.,crate::sim::hooks::Owner::None,false);
+        }
+        b.release_blocked(u);
+        b.release_blocked(u);
+        assert_eq!(*events.borrow(),[(Some(c),2,None),(Some(a),2,None),(None,0,None),(None,0,None)]);
+        assert_eq!(b.error_count,0);
+    }
+    #[test]
+    fn main_target_snapshot_keeps_only_selected_deployments() {
+        let mut b=field();
+        let e=add(&mut b,"enemy_1000_gopro_2",5);
+        let a=add(&mut b,"enemy_1000_gopro_2",5);
+        let c=add(&mut b,"enemy_1000_gopro_2",5);
+        b.units[a].aggro_seq=1;
+        b.units[c].aggro_seq=2;
+        b.units[c].deploy_seq=10;
+        let mut chosen=vec![a,c];
+        crate::sim::ai::lock_main_targets(&mut b,e,&mut chosen);
+        b.units[a].aggro_seq=3;
+        b.units[c].deploy_seq+=1;
+        assert_eq!(chosen,[c]);
+        assert_eq!(b.units[e].swing_deployment,Some(10));
+        b.units[e].eprofile.max_targets=2.;
+        chosen=vec![a,c];
+        crate::sim::ai::lock_main_targets(&mut b,e,&mut chosen);
+        assert_eq!(chosen,[a,c]);
+        assert_eq!(b.units[e].swing_deployment,None);
+        assert_eq!(b.units[e].swing_group,[(a,b.units[a].deploy_seq),(c,11)]);
+    }
+
+    #[test]
+    fn seeds_are_immobile_and_inherit_destination() {
+        let mut b=field();
+        for (key,n) in [("enemy_1360_dfello",1),("enemy_1363_spnshd_2",2)] {
+            let u=add(&mut b,key,5);
+            let end=remaining_route(&b,u)["end"].clone();
+            let first=b.units.len();
+            b.kill(u,None);
+            assert_eq!(b.units.len(),first+n);
+            for v in first..first+n {
+                assert_eq!(b.units[v].def_id,"enemy_1367_dseed");
+                let flags=b.units[v].s().flags;
+                assert!(flags.has("noMove") && !flags.has("unblockable"));
+                assert_eq!(remaining_route(&b,v)["end"],end);
+            }
+        }
+        assert_eq!(b.error_count,0,"{:?}",b.errors);
+    }
+    fn children(b:&Battle)->usize {b.units.iter().filter(|u|u.def_id=="enemy_1221_dzomg" && u.alive).count()}
+
+    #[test]
+    fn acpara_retry_clock_and_exit_are_distinct() {
+        let mut s = AcparaContacts::default();
+        let contacts = [(1,4), (2,5), (3,6)];
+        s.tick(&contacts, |v| v == 2);
+        assert_eq!(s.accepted, vec![(2,5)]);
+        for _ in 0..9 { s.tick(&contacts, |_| panic!("early retry")); }
+        let mut retries = Vec::new();
+        s.tick(&contacts, |v| { retries.push(v); v == 3 });
+        assert_eq!(retries, vec![3,1]);
+        assert_eq!(s.invalid, vec![(1,4)]);
+        assert_eq!(s.accepted, vec![(2,5),(3,6)]);
+        s.tick(&[(1,7),(2,5)], |v| { assert_eq!(v,1); true });
+        assert!(s.invalid.is_empty());
+        assert_eq!(s.accepted, vec![(2,5),(1,7)]);
+        s.detach();
+        assert!(s.accepted.is_empty());
+        s.tick(&contacts, |_| false);
+        for _ in 0..8 { s.tick(&contacts, |_| panic!("early retry after reset")); }
+        s.tick(&contacts, |_| true);
+        assert_eq!(s.accepted.len(),3);
+    }
+
+    #[test]
+    fn acpara_recovers_from_target_free_only_on_retry() {
+        for (ticks, expected) in [(9,0),(10,1)] {
+            let mut b=field();
+            add(&mut b,"enemy_9030_acpara",4);
+            let u=add(&mut b,"enemy_1000_gopro_2",5);
+            let mut f=BuffSpec::new("test:temporary_free");
+            f.flags=Some(Flags::of(&["untargetable"]));
+            b.add_buff(u,f);
+            scan(&mut b);
+            b.remove_buff_key(u,"test:temporary_free");
+            for _ in 0..ticks { scan(&mut b); }
+            b.kill(u,None);
+            assert_eq!(children(&b),expected);
+            assert_eq!(b.error_count,0,"{:?}",b.errors);
+        }
+    }
+    #[test]
+    fn aura_obeys_enter_exit_detach_and_overlapping_sources() {
+        let mut b=field();
+        let a=add(&mut b,"enemy_9030_acpara",4);
+        let c=add(&mut b,"enemy_9030_acpara",6);
+        let u=add(&mut b,"enemy_1000_gopro_2",5);
+        let v=add(&mut b,"enemy_1000_gopro_2",5);
+        let w=add(&mut b,"enemy_1000_gopro_2",5);
+        scan(&mut b);
+        b.kill(u,None);
+        assert_eq!(children(&b),1);
+        b.units[v].x=8.;
+        scan(&mut b);
+        b.kill(v,None);
+        assert_eq!(children(&b),1);
+        b.kill(a,None);
+        b.kill(c,None);
+        b.kill(w,None);
+        assert_eq!(children(&b),1);
+        assert_eq!(b.error_count,0,"{:?}",b.errors);
+    }
+    #[test]
+    fn aura_obeys_target_free_and_both_id_filters() {
+        let mut b=field();
+        add(&mut b,"enemy_9030_acpara",4);
+        for id in ["enemy_1220_dzoms","enemy_1221_dzomg","enemy_1000_gopro_2"] {
+            let v=add(&mut b,id,5);
+            if id=="enemy_1000_gopro_2" {
+                let mut f=BuffSpec::new("test:free");
+                f.flags=Some(Flags::of(&["untargetable"])); b.add_buff(v,f);
+            }
+            scan(&mut b);
+            b.kill(v,None);
+            assert_eq!(children(&b),0,"{}",id);
+        }
+        assert_eq!(b.error_count,0,"{:?}",b.errors);
+    }
+    #[test]
+    fn child_keeps_the_dead_units_destination() {
+        let mut b = field();
+        let caster = add_to(&mut b, "enemy_9030_acpara", 4, 0);
+        let victim = add_to(&mut b, "enemy_1000_gopro_2", 5, 2);
+        let end = remaining_route(&b, victim)["end"].clone();
+        assert_ne!(remaining_route(&b, caster)["end"], end);
+        scan(&mut b);
+        b.kill(victim, None);
+        assert_eq!(children(&b), 1);
+        let child = b.units.iter().position(|u| u.def_id == "enemy_1221_dzomg").unwrap();
+        assert_eq!(remaining_route(&b, child)["end"], end);
+        assert_eq!(b.error_count, 0, "{:?}", b.errors);
     }
 }

@@ -125,7 +125,7 @@ fn wolf_kit(map: Wolves, max_wolves: f64, initial: f64) -> Kit {
             if c.unit != Some(w) || crate::jsv::truthy(c.extra.get("prevented")) || s4.borrow().wolves <= 1.0 { return; }
             s4.borrow_mut().wolves -= 1.0;
             ap4(bt);
-            c.extra.insert("prevented".into(), true.into());
+            c.extra.insert("prevented".into(), true.into()); c.extra.insert("restoredHp".into(), true.into());
             let mh = bt.units[w].s().max_hp; bt.units[w].hp = mh;
         }), 0.0, Owner::Unit(w), false);
         // installWolfTacticalPoint(battle, w, { onEnter })
@@ -232,7 +232,7 @@ pub fn wolf_piece_kit(b: &mut Battle, u: UId) -> Kit {
         let (s3, ss3) = (st.clone(), set_shadows.clone());
         b.on("fatal", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
             if c.unit != Some(w) || crate::jsv::truthy(c.extra.get("prevented")) || !(s3.borrow().wolves > 1.0) { return; }
-            c.extra.insert("prevented".into(), true.into());
+            c.extra.insert("prevented".into(), true.into()); c.extra.insert("restoredHp".into(), true.into());
             let n = s3.borrow().wolves;
             ss3(bt, n - 1.0);
             let mh = bt.units[w].s().max_hp; bt.units[w].hp = mh;

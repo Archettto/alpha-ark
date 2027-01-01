@@ -77,12 +77,15 @@ impl Battle {
         seq
     }
     /// ProjectileSystem.update(dt)
-    #[inline(never)] pub fn projectiles_update(&mut self, dt: f64) {
+    pub fn projectiles_update(&mut self, dt: f64) {
+        self.projectiles_through(dt,self.proj_seq);
+    }
+    #[inline(never)] pub(super) fn projectiles_through(&mut self, dt: f64, limit: u64) {
         if self.projectiles.is_empty() { return; }
         let moving = std::mem::take(&mut self.projectiles);
         let mut keep = vec![]; let mut arrived = vec![];
         for mut p in moving {
-            if p.wait_on_tick == Some(self.tick_count) { keep.push(p); continue; }
+            if p.seq > limit || p.wait_on_tick == Some(self.tick_count) { keep.push(p); continue; }
             p.age += dt;
             if let Some(t) = p.target {
                 let u = &self.units[t];
@@ -139,4 +142,37 @@ impl Battle {
         }
     }
     pub fn projectiles_clear(&mut self) { self.projectiles.clear(); }
+}
+
+#[cfg(test)]
+#[test]
+fn phase1_projectile_snapshot_holds_new_shots_but_not_older_ones() {
+    use serde_json::json;
+    use std::cell::Cell;
+    let data=Rc::new(crate::sim::combat_fixture());
+    let mut b=Battle::new(data,&json!({"kind":"normal","stageId":"act3autochess_m02",
+        "players":[{"playerId":"probe","coords":"field","units":[
+        {"uid":1,"kind":"chess","chessId":"chess_char_4_21_a","skillIndex":0,"row":10,"col":4,"dir":"RIGHT","items":[]}]}]}),1,"probe");
+    b.start();
+    let a=b.ally_units[0];
+    let hits=Rc::new(Cell::new(0));
+    let make=|| {
+        let n=hits.clone();
+        ProjSpec {from:a,target:a,speed:10.,source:Some(a),hit_dead:false,from_xy:None,visual:"enemy",
+            on_hit:Rc::new(move |_,_,_,_| n.set(n.get()+1))}
+    };
+    b.add_projectile(make());
+    let snapshot=b.proj_seq;
+    b.add_projectile(make());
+    let more=hits.clone();
+    let xy=(b.units[a].x,b.units[a].y);
+    b.add_point_projectile(a,xy,10.,Some(a),"orb",Rc::new(move |_,_,_,_|more.set(more.get()+1)));
+    b.projectiles_through(b.dt,snapshot);
+    assert_eq!(hits.get(),1);
+    assert_eq!(b.projectiles.len(),2);
+    assert!(b.projectiles.iter().all(|p|p.age==0.));
+    b.tick_count+=1;
+    b.projectiles_through(b.dt,b.proj_seq);
+    assert_eq!(hits.get(),3);
+    assert!(b.projectiles.is_empty());
 }

@@ -704,9 +704,8 @@ pub fn kit(b: &mut Battle, u: UId, key: &str) -> Kit {
                 // One hit-rate roll per enemy attack, including splash. Overlapping
                 // copies choose the strongest aura, breaking ties in installation order.
                 let seen = RefCell::new(BTreeMap::new());
-                bt.on(
-                    "hit",
-                    Rc::new(move |b, c| {
+                let rate:crate::sim::hooks::HookFn=Rc::new(move |b,c| {
+                        if c.info.as_ref().is_some_and(|v|v.borrow().cast_miss.is_some()) {return;}
                         let (Some(e), Some(info)) = (c.source, c.info.as_ref()) else {
                             return;
                         };
@@ -743,6 +742,10 @@ pub fn kit(b: &mut Battle, u: UId, key: &str) -> Kit {
                                 return;
                             }
                         }
+                        if c.extra.contains_key("casting") {
+                            if b.rng.chance(cut) {hit.cancel=true; hit.missed=true;}
+                            return;
+                        }
                         let id = hit.attack_id;
                         let prior = seen.borrow().get(&e).copied();
                         let miss = match prior {
@@ -757,11 +760,9 @@ pub fn kit(b: &mut Battle, u: UId, key: &str) -> Kit {
                             hit.cancel = true;
                             hit.missed = true;
                         }
-                    }),
-                    -100.,
-                    Owner::Unit(i),
-                    false,
-                );
+                    });
+                bt.on("enemyHitRate",rate.clone(),-100.,Owner::Unit(i),false);
+                bt.on("hit",rate,-100.,Owner::Unit(i),false);
             }));
         }
         _ => panic!("unsupported stand-in {key} / {}", rec.id),

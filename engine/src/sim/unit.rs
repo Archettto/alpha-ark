@@ -11,7 +11,7 @@ pub enum Side { Ally, Enemy }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind { Op, Token, Enemy, Device }
 
-pub const ASPD_MIN: f64 = 20.0;
+pub const ASPD_MIN: f64 = 10.0;
 pub const ASPD_MAX: f64 = 600.0;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -268,8 +268,10 @@ pub struct Unit {
     // enemies
     pub block_weight: f64, pub hit_area: Option<super::body::HitArea>, pub lpr: f64, pub mods: Value, pub tag: Option<String>, pub bounty: Value,
     pub source_player_id: Option<String>, pub spawn_x: f64, pub spawn_y: f64, pub pause_until: f64, pub atk_stand_until: f64,
-    pub unbalance_until: f64, pub atk_stand_cut_at: f64, pub swing: bool, pub swing_targets: Option<Vec<UId>>, pub eprofile: EnemyProfile, pub route: super::ai::RouteState,
+    pub unbalance_until: f64, pub atk_stand_cut_at: f64, pub swing: bool, pub cast_miss: Option<bool>, pub swing_targets: Option<Vec<UId>>, pub eprofile: EnemyProfile, pub route: super::ai::RouteState,
     pub swing_deployment: Option<u64>,
+    pub swing_group: Vec<(UId,u64)>,
+    block_scan: (u64,u8),
     pub windup: Option<Box<super::ai::AllyWindup>>,
     pub counted: bool, pub unite_runtime: bool, pub unite_token: bool,
     /// unit.trait.funnelTarget / funnelScale (驭械术师 drone ramp)
@@ -311,8 +313,8 @@ impl Unit {
             carry: Value::Null, defer_deploy: false, removing: false, remove_reason: None, ground: false, regen_acc: 0.0, prof_installed: false,
             kit: None, profile: None, skill: None, block_weight: 1.0, hit_area: None, lpr: 1.0, mods: Value::Null, tag: None, bounty: Value::Null,
             source_player_id: None, spawn_x: x, spawn_y: y, pause_until: f64::NEG_INFINITY, atk_stand_until: f64::NEG_INFINITY,
-            unbalance_until: f64::NEG_INFINITY, atk_stand_cut_at: f64::NEG_INFINITY, swing: false, swing_targets: None, eprofile: EnemyProfile::default(),
-            swing_deployment: None, windup: None,
+            unbalance_until: f64::NEG_INFINITY, atk_stand_cut_at: f64::NEG_INFINITY, swing: false, cast_miss: None, swing_targets: None, eprofile: EnemyProfile::default(),
+            swing_deployment: None, swing_group: Vec::new(), block_scan: (0,0), windup: None,
             route: super::ai::RouteState::default(), counted: false, unite_runtime: false, unite_token: false, funnel_target: None, funnel_scale: None, reinforcement: None, boomerangs_out: 0.0, trait_ammo: None, trait_reload_acc: 0.0, fear_move: None, trait_stored: 0.0, leth: None, funnel_map: None,
         }
     }
@@ -335,7 +337,7 @@ impl Unit {
         let atk = crate::jsmath::max(0.0, fin(((b.atk + a("atkFlat")) * crate::jsmath::max(0.0, 1.0 + a("atkPct")) + a("atkFinal")) * m("atkMul") * cm_atk, fin(b.atk, 0.0)));
         let def = crate::jsmath::max(0.0, fin((b.def + a("defFlat")) * crate::jsmath::max(0.0, 1.0 + a("defPct")) * m("defMul") * cm_def, fin(b.def, 0.0)));
         let res = clamp(fin((b.res + a("resFlat")) * m("resMul"), fin(b.res, 0.0)), 0.0, 100.0);
-        // aspd = clamp((base + Σaspd) × ΠaspdMul, 20, 600) (upstream dcdda806 units.js; the formula note of cb54c00b): ΠaspdMul is 1
+        // aspd = clamp((base + Σaspd) × ΠaspdMul, 10, 600) (upstream dcdda806 units.js; the formula note of cb54c00b): ΠaspdMul is 1
         // unless a buff carries aspdMul (SH_DEV_FIXES=tumor's slow only), and x × 1 is x bit for bit — 0.4.1's clamp(base + Σaspd)
         let aspd = clamp(fin((b.aspd + a("aspd")) * m("aspdMul"), 100.0), ASPD_MIN, ASPD_MAX);
         let b_bat = if fin(b.bat, 1.0) > 0.0 { fin(b.bat, 1.0) } else { 1.0 };
@@ -399,4 +401,20 @@ impl Unit {
     pub fn is_enemy_entity(&self) -> bool { self.kind == Kind::Enemy || self.def_id.starts_with("enemy_") }
     pub fn weight(&mut self) -> f64 { self.s().mass_level }
     pub fn facing(&self) -> f64 { if self.dir == crate::game::Dir::Left { -1.0 } else { 1.0 } }
+}
+
+impl Unit {
+    // OnReset clears local state without sending the bulk retirement notification.
+    pub(super) fn reset_block_manager(&mut self) {
+        self.block_scan=(self.deploy_seq,0);
+        self.blocking.clear();
+    }
+    pub(super) fn next_block_search(&mut self)->bool {
+        // PeriodicTicker(3). Tick is per owner, Next consumes a ready search.
+        if self.block_scan.0 != self.deploy_seq { self.block_scan=(self.deploy_seq,0); }
+        self.block_scan.1=self.block_scan.1.saturating_sub(1);
+        if self.block_scan.1 != 0 { return false; }
+        self.block_scan.1=3;
+        true
+    }
 }

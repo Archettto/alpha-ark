@@ -64,7 +64,7 @@ pub fn helage(b: &mut Battle, u: UId) -> Kit {
             b.on("fatal", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
                 if c.unit != Some(unit) || prevented(c) || rose.get() == Some(bt.units[unit].deploy_seq) { return; }
                 rose.set(Some(bt.units[unit].deploy_seq));
-                prevent(c);
+                prevent(c); c.extra.insert("restoredHp".into(), true.into());
                 let mh = bt.units[unit].s().max_hp;
                 bt.units[unit].hp = crate::jsmath::max(1.0, mh * rise);
             }), -50.0, Owner::Unit(unit), false);
@@ -262,7 +262,7 @@ pub fn judge(b: &mut Battle, u: UId) -> Kit {
     let s2r = skill_rec(&chess, S2);
     let cap_ratio = num(t0.get("max_hp_ratio"), 3.0);
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some(S2) { todo!("judge skill {:?}", sid); }
+    if !matches!(sid.as_deref(),Some(S1)|Some(S2)) { todo!("judge skill {:?}", sid); }
     let dr = num(b2.get("damage_resistance"), 0.0);
     let shield_s2 = num(b2.get("shield_scale"), 0.0);
     let protect = move |bt: &mut Battle, unit: UId| { let tl = bt.units[unit].skill.as_ref().unwrap().time_left; hold_protect(bt, unit, dr, crate::jsmath::max(0.05, tl), Some(unit)); };
@@ -300,7 +300,33 @@ pub fn judge(b: &mut Battle, u: UId) -> Kit {
             if bt.units[unit].find_buff("protect").map(|x| x.borrow().source == Some(unit)).unwrap_or(false) { bt.remove_buff_key(unit, "protect"); }
         })),
         ..Default::default() };
-    let skill = select_spec(b, u, None, vec![(S2, s2)]);
+    let s1b=bb_of(&chess,S1);
+    let extra=num(s1b.get("atk_scale_2"),0.0);
+    let scale=num(s1b.get("judge_s_1_enhance_checker.atk_scale"),1.0);
+    let stun=num(s1b.get("stun"),0.0);
+    let stored=Rc::new(Cell::new(1.0));
+    let pre=stored.clone();
+    let hit=stored.clone();
+    let s1=SkillSpec {
+        id:Some(S1.into()),kind:Some(super::super::charge_kind(skill_rec(&chess,S1).as_ref())),
+        on_start:Some(Rc::new(move |bt:&mut Battle,c:&mut SkillCtx|{
+            let sk=bt.units[c.unit].skill.as_mut().unwrap();
+            let full=sk.charges>=1.;
+            if full { sk.charges=0.; sk.sp=0.; }
+            pre.set(if full {scale} else {1.0});
+        })),
+        attack:Some(ProfileOv{
+            dmg_mul_fn:Some(Rc::new(move |_:&mut Battle,_:UId,_:UId| stored.get())),
+            on_hit:Some(Rc::new(move |bt:&mut Battle,c:&mut SkillCtx|{
+                let Some(t)=c.target else{return};
+                if !bt.units[t].alive {return;}
+                let atk={let st=bt.units[c.unit].s(); st.atk*st.atk_scale_mul};
+                if hit.get()>1. && bt.units[t].alive {bt.apply_status(t,"stun",StatusOpts{duration:Some(stun),source:Some(c.unit),..Default::default()});}
+                bt.deal_damage(Some(c.unit),t,DmgOpts{amount:atk*hit.get()*extra,typ:"arts".into(),is_skill:true,tags:vec!["skill".into(),"judge:s1".into()],..Default::default()});
+            })),..Default::default()
+        }),..Default::default()
+    };
+    let skill = select_spec(b, u, None, vec![(S1,s1),(S2, s2)]);
     let guard = Rc::new(move |b: &mut Battle, unit: UId| {
         let (born, kill) = (num(t0.get("born_hp_ratio"), 0.0), num(t0.get("kill_hp_ratio"), 0.0));
         b.on("deploy", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {

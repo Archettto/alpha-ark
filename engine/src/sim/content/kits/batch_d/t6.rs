@@ -623,7 +623,7 @@ pub fn nearl2(b: &mut Battle, u: UId) -> Kit {
                 bt.on("deploy", Rc::new(move |_b2: &mut Battle, c: &mut Ctx| { if c.unit == Some(unit) { s2.set(false); } }), 0.0, Owner::Unit(unit), false);
                 bt.on("fatal", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
                     if c.unit != Some(unit) || crate::jsv::truthy(c.extra.get("prevented")) || stood.get() { return; }
-                    c.extra.insert("prevented".into(), json!(true));
+                    c.extra.insert("prevented".into(), json!(true)); c.extra.insert("restoredHp".into(), true.into());
                     stood.set(true);
                     let mut bs = BuffSpec::new("nearl2:stand"); bs.mods = Some(vec![("hpMul".into(), crate::jsmath::max(0.05, 1.0 - stand_val)), ("aspd".into(), stand_as)]); bs.visible = true;
                     b2.add_buff(unit, bs);

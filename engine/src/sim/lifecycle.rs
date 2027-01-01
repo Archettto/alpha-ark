@@ -186,6 +186,9 @@ impl Battle {
         if self.phase_ok() { self.run_scheduled(); }
         if self.phase_ok() { self.process_spawns(); }
         if self.phase_ok() { for p in self.players.iter_mut() { p.dp = crate::jsmath::min(self.flags.dp_max, p.dp + self.flags.dp_per_sec * dt * if p.dp_floor < 0.0 && p.dp < 0.0 { 0.5 } else { 1.0 }); } }
+        // BattleController 6633F4 -> ObjectManager 95B5B0.
+        // Only objects in the cached list can receive OnTick in this pass.
+        let projectile_limit=self.proj_seq;
         if self.phase_ok() { self.tick_buffs(dt); }
         // Release before a new scan, but after buff expiry. A newly
         // started stealth recovery must get its full duration.
@@ -213,11 +216,15 @@ impl Battle {
         }
         self.compact_enemies();
         if contacts_after_move && self.phase_ok() { self.scan_ground_contacts(); }
+        // Resolve parasite contacts after movement and before the first allied attacks.
+        if self.phase_ok() && self.has_hook("acparaContact") {
+            self.emit("acparaContact", &mut Ctx { dt, ..Default::default() });
+        }
         if self.phase_ok() { self.build_enemy_index(); }
         if self.phase_ok() { self.step_allies(dt); }
 
         if self.phase_ok() { self.emit_rate_changes(); }
-        if self.phase_ok() { self.projectiles_update(dt); }
+        if self.phase_ok() { self.projectiles_through(dt, projectile_limit); }
         // Integrate each pushed body once, after all ordinary impulses.
         if (!self.pushes.is_empty() || !self.pulls.is_empty()) && self.phase_ok() { self.step_pushes(); }
 

@@ -159,7 +159,7 @@ fn explicit_zero_is_distinct_from_missing_and_level_overrides_are_local() {
         ),
         (0., 0., 0.)
     );
-    assert_eq!(b.units[u].s().aspd, 20.);
+    assert_eq!(b.units[u].s().aspd, 10.);
     b.enemy_overrides = json!({(key):{"stats":{"aspd":120,"blockCnt":2,"lpr":3}}});
     let v = spawn(&mut b, key, 1., false);
     assert_eq!(
@@ -184,10 +184,10 @@ fn damage_floor_penetration_and_true_damage() {
         ..Default::default()
     };
     assert_eq!(mitigate(100., "phys", &s, 20., 0.25, 0., 0., 0.), 40.);
-    // Nearest Q32.32 resistance fraction is 1288490189 / 2^32.
+    // BattleFormula multiplies by the Q32.32 conversion of 0.01f after resistance.
     assert_eq!(
         mitigate(100., "arts", &s, 0., 0., 10., 0.25, 0.) * FP_SCALE,
-        300647710700.
+        7000. * 42949672.
     );
     s.res = 100.;
     let floor = 100. * 0.05_f32 as f64;
@@ -206,7 +206,7 @@ fn fixed_step_and_attack_speed_limits() {
     let mut b = field(d, "normal", None);
     let u = spawn(&mut b, "enemy_1000_gopro_2", 1., false);
     for (raw, expected, ticks) in [
-        (1., 20., 42949672970.),
+        (1., 10., 85899345840.),
         (100., 100., 8589934592.),
         (800., 600., 1431655765.),
     ] {

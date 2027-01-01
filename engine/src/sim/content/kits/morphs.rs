@@ -220,11 +220,11 @@ fn ghost_kit(m: MRef, owner: UId) -> Kit {
                 let sure = c.info.as_ref().map(|d| d.borrow().tags.iter().any(|t| t == SURE_TAG)).unwrap_or(false);
                 let p = if sure { m.sure_p } else { m.respawn_p };
                 if p >= 1.0 || (p > 0.0 && b2.rng.chance(p)) {
-                    c.extra.insert("prevented".into(), true.into());
+                    c.extra.insert("prevented".into(), true.into()); c.extra.insert("restoredHp".into(), true.into());
                     let mh = b2.units[me].s().max_hp; b2.units[me].hp = mh;
                     knocked(&m, b2, owner, me);
                 } else if b2.units[me].find_buff(STACK_KEY).is_some() {
-                    c.extra.insert("prevented".into(), true.into());
+                    c.extra.insert("prevented".into(), true.into()); c.extra.insert("restoredHp".into(), true.into());
                     b2.remove_buff_key(me, STACK_KEY);
                     let mh = b2.units[me].s().max_hp; b2.units[me].hp = mh;
                     knocked(&m, b2, owner, me);
@@ -845,13 +845,13 @@ fn morphs_dev(b: &mut Battle, u: UId) -> Kit {
                 if crate::jsv::truthy(c.extra.get("prevented")) || !m.has_ghost(g) || !up(b2, unit) { return; }
                 let p = if d_is_morphs(b2, c.credit) { m.rebirth_by_her } else { m.rebirth_p };
                 if p >= 1.0 || (p > 0.0 && b2.rng.chance(p)) {
-                    c.extra.insert("prevented".into(), true.into());
+                    c.extra.insert("prevented".into(), true.into()); c.extra.insert("restoredHp".into(), true.into());
                     d_refill(b2, g);
                     d_knocked(&m, b2, unit, g, 1);
                     return;
                 }
                 if d_stacked(b2, g) {
-                    c.extra.insert("prevented".into(), true.into());
+                    c.extra.insert("prevented".into(), true.into()); c.extra.insert("restoredHp".into(), true.into());
                     d_unstack(b2, g);
                     d_refill(b2, g);
                     d_knocked(&m, b2, unit, g, 1);

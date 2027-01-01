@@ -12,6 +12,7 @@ pub const MIN_DAMAGE_RATIO: f64 = 0.05;
 /// a damage request (the legacy positional `dmg` object content and the engine pass)
 #[derive(Clone, Default)]
 pub struct DmgOpts {
+    pub cast_miss: Option<bool>,
     pub amount: f64, pub typ: String, pub is_attack: bool, pub is_skill: bool, pub is_splash: bool, pub is_projectile: bool,
     pub tags: Vec<String>, pub attack_id: u64, pub mul: Option<f64>, pub no_sp: bool, pub ignore_sleep: bool, pub ignore_select: bool,
     pub can_dodge: Option<bool>, pub sourceless: bool, pub def_ignore_pct: f64,
@@ -25,6 +26,7 @@ pub struct DmgOpts {
 /// DamageInfo (makeDamageInfo)
 #[derive(Clone, Debug, Default)]
 pub struct DamageInfo {
+    pub cast_miss: Option<bool>,
     /// Input before damageCalculate and target-specific flat additions.
     pub origin_amount: f64,
     pub amount: f64, pub typ: String, pub element: Option<String>, pub atk_scale: f64, pub def_ignore_flat: f64, pub def_ignore_pct: f64,
@@ -39,7 +41,7 @@ pub fn make_damage_info(d: &DmgOpts) -> DamageInfo {
     let attack_type = d.attack_type.clone().unwrap_or_else(|| if d.is_splash { "SPLASH" } else if d.tags.iter().any(|t| t == "dot" || t == "necrosis" || t == "apoptosis") { "BUFF" } else { "NORMAL" }.to_string());
     let amount = if d.amount.is_finite() { d.amount } else { 0.0 };
     DamageInfo {
-        origin_amount: amount, amount, can_dodge: d.can_dodge.unwrap_or(typ != "element"), sourceless: d.sourceless, typ, atk_scale: 1.0, mul: d.mul.unwrap_or(1.0),
+        cast_miss: d.cast_miss, origin_amount: amount, amount, can_dodge: d.can_dodge.unwrap_or(typ != "element"), sourceless: d.sourceless, typ, atk_scale: 1.0, mul: d.mul.unwrap_or(1.0),
         apply_way, attack_type, is_skill: d.is_skill, is_splash: d.is_splash, is_attack: d.is_attack, is_projectile: d.is_projectile,
         tags: d.tags.clone(), no_sp: d.no_sp, ignore_sleep: d.ignore_sleep, ignore_select: d.ignore_select, attack_id: d.attack_id, calculation: d.calculation.clone(), element: d.element.clone(), def_ignore_pct: d.def_ignore_pct, origin: d.origin.clone(), ..Default::default()
     }
@@ -306,6 +308,11 @@ impl Battle {
         { let t = &self.units[target]; if !t.alive || t.removed || t.hidden || !t.deployed { return 0.0; } }
         if dmg.borrow().typ == "element" { return self.apply_element(source, credit, target, &dmg); }
         let inv = self.units[target].s().flags.has("invulnerable");
+        if dmg.borrow().cast_miss == Some(true) {
+            let mut hit=dmg.borrow_mut();
+            hit.missed=true; hit.cancel=true;
+            return 0.;
+        }
         let d0 = dmg.borrow().clone();
         if inv || self.sleep_blocks(target, source, &d0) { return 0.0; }
         if self.units[target].s().flags.has("liftoff") && !d0.ignore_select && self.evades_ground(source, target) { return 0.0; }
@@ -361,6 +368,9 @@ impl Battle {
             let f = fin * mul; if f > 0.0 && f.is_finite() { f } else { 0.0 }
         };
         if estimate > 0.0 && self.leader_hit_cancelled(target, estimate) { return 0.0; }
+        // Modifier.isCancelled checks IsZero before injury. A later shield
+        // absorbing an originally positive hit is deliberately a separate case.
+        if fin == 0.0 { return 0.0; }
         // injury effects, then the HP decrease
         let dodge_mode = { let d = dmg.borrow(); if d.can_dodge { "normal" } else { "ignore" }.to_string() };
         let (rest, cancelled, notify_zero, after) = self.injury_effects(target, fin, &typ, &dodge_mode, source, credit, &dmg);
@@ -480,6 +490,17 @@ impl Battle {
     /// applyHpDecrease(battle, ctx, amount, mark)
     pub fn apply_hp_decrease(&mut self, source: Option<UId>, credit: Option<UId>, target: UId, dmg: Rc<RefCell<DamageInfo>>, amount: f64, is_damage: bool) -> f64 {
         if !self.units[target].alive { return 0.0; }
+        // Entity.OnTakeDamage 73DD23 -> SpController.OnTakeDamage 766220.
+        // Credit a confirmed hit before HP callbacks. HP loss and ignored/cancelled
+        // modifiers never grant SP. TAKE_DAMAGE activation is a separate event.
+        let gain = is_damage && self.units[target].side == Side::Ally && {
+            let d=dmg.borrow();
+            !d.cancel && !d.no_sp && d.typ!="element"
+        };
+        if gain {
+            self.credit_damage_sp(target);
+            if !self.units[target].alive { return 0.; }
+        }
         let mut hp_amount = amount;
         if is_damage && amount > 0.0 {
             let f = self.units[target].s().flags;
@@ -495,14 +516,20 @@ impl Battle {
             self.pool_hp_decrease(credit, target, hp_amount)
         } else {
             let before = self.units[target].hp;
-            self.units[target].hp -= hp_amount;
-            if self.units[target].hp <= 0.0 {
-                self.units[target].hp = 0.0;
-                if self.has_hook("fatal") {
-                    let mut c = Ctx { unit: Some(target), source, credit, info: Some(dmg.clone()), amount, ..Default::default() };
-                    self.emit("fatal", &mut c);
-                    if c.extra.get("prevented").and_then(|x| x.as_bool()) == Some(true) && self.units[target].alive { if self.units[target].hp < 1.0 { let mh = self.units[target].s().max_hp; self.units[target].hp = mh.min(1.0); } }
+            // Entity: OnBeforeTrySetHpZero observes HP before the write.
+            let next = before - hp_amount;
+            if next <= 0.0 && self.has_hook("fatal") {
+                let mut c = Ctx { unit: Some(target), source, credit, info: Some(dmg.clone()), amount, ..Default::default() };
+                self.emit("fatal", &mut c);
+                if self.units[target].alive {
+                    if c.extra.get("prevented").and_then(|v|v.as_bool()) != Some(true) {
+                        self.units[target].hp = 0.0;
+                    } else if c.extra.get("restoredHp").and_then(|v|v.as_bool()) != Some(true) {
+                        self.units[target].hp = self.units[target].s().max_hp.min(1.0);
+                    }
                 }
+            } else {
+                self.units[target].hp = if next <= 0.0 { 0.0 } else { next };
             }
             crate::jsmath::max(0.0, before - crate::jsmath::max(0.0, self.units[target].hp))
         };

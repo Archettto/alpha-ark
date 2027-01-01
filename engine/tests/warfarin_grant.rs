@@ -1,5 +1,5 @@
 //! 华法琳's trait on the operator in front (`wflsame`, the real client, 2026-12-24; the web remake stacks both): two of one form hand over one copy,
-//! a normal and an elite one two; 阿米娅's grants stack per granter. The layers and the per-battle cap follow the copies.
+//! a normal and an elite one two; 阿米娅's grants stack per granter. A trigger belongs to a granter. Its budget belongs to the receiving unit, garrison and bond.
 use serde_json::{json, Value};
 use std::{path::Path, rc::Rc, sync::Once};
 use stronghold_rs::sim::{content::garrisons, defs::SimData, Battle};
@@ -31,7 +31,7 @@ fn copies(granters: &[&str], gid: &str) -> Vec<(String, f64)> {
     for (i, (id, (r, c, dir))) in granters.iter().zip([(9, 3, "RIGHT"), (9, 5, "LEFT"), (10, 4, "DOWN")]).enumerate() {
         units.push(op(id, 2 + i as i64, r, c, dir));
     }
-    let mut b = Battle::new(d, &json!({"kind":"normal","stageId":"act3autochess_m02","round":7,
+    let mut b = Battle::new(d, &json!({"kind":"normal","flags":{"queuedLead":0},"stageId":"act3autochess_m02","round":7,
         "players":[{"playerId":"p","side":"L","seat":0,"units":units,"bonds":{},"coords":"field"}],
         "spawns":[{"time":120,"enemyKey":"enemy_1000_gopro_2","route":{"motion":"WALK","start":[9,0],"end":[9,9]}}]}), 1, "test");
     b.start();
@@ -40,7 +40,25 @@ fn copies(granters: &[&str], gid: &str) -> Vec<(String, f64)> {
     let v: Vec<_> = garrisons::view(&b).into_iter().filter(|g| g.unit == x && g.gid.starts_with(gid)).collect();
     let mut keys: Vec<_> = v.iter().map(|g| g.cap_key.clone()).collect();
     keys.sort(); keys.dedup();
-    assert_eq!(keys.len(), v.len(), "every copy counts under a cap of its own");
+    let mut grants: Vec<_> = v.iter().map(|g| (g.gid.clone(), g.granter)).collect();
+    grants.sort();
+    grants.dedup();
+    assert_eq!(grants.len(), v.len(), "each trigger retains its source");
+    let ids: std::collections::BTreeSet<_> = v.iter().map(|g| &g.gid).collect();
+    assert_eq!(keys.len(), ids.len(), "same receiver and garrison share the budget");
+    if v.len() == 2 && ids.len() == 1 {
+        // Isolate budget usage from source-specific layer multipliers.
+        let mut b = Battle::new(b.data.clone(), &json!({"kind":"normal","stageId":"act3autochess_m02",
+            "players":[{"playerId":"p","coords":"field","units":[]}]}), 1, "test");
+        let apply = |b: &mut Battle, i: usize, bond: &str| {
+            stronghold_rs::sim::content::bonds::gain_layers(
+                b, "p", &[bond.into()], 2., false, None, "garrison", 3., Some(&v[i].cap_key)
+            )
+        };
+        assert_eq!(apply(&mut b, 0, "lethaniaShip"), 2.);
+        assert_eq!(apply(&mut b, 1, "lethaniaShip"), 1.);
+        assert_eq!(apply(&mut b, 1, "kjeragShip"), 2.);
+    }
     let mut out: Vec<_> = v.into_iter().map(|g| (g.gid, g.cap)).collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out

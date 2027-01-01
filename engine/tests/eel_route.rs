@@ -126,6 +126,10 @@ fn check(data: &Rc<SimData>, key: &str, boosted: bool, jump: bool, defense: Defe
     } else {
         607.5
     };
+    // Arts resistance multiplies by the truncated Q32.32 form of 0.01f.
+    // Keep the original damage and shield expectations, including the zero cases.
+    let percent = 100.0 * 42_949_672.0 / 4_294_967_296.0;
+    let (damage, damage2) = (damage * percent, damage2 * percent);
     // Settlement is complete on the hit tick. A cancelled attack must not reappear on the next tick.
     for tick in 0..=1 {
         if tick == 1 {
@@ -133,9 +137,9 @@ fn check(data: &Rc<SimData>, key: &str, boosted: bool, jump: bool, defense: Defe
         }
         assert!(
             (hp - b.units[first].hp - damage).abs() < 1e-5,
-            "{key} {defense:?} boosted={boosted} jump={jump}"
+            "{key} {defense:?} boosted={boosted} jump={jump} expected={damage} actual={}", hp - b.units[first].hp
         );
-        assert!((hp2 - b.units[second].hp - damage2).abs() < 1e-5);
+        assert!((hp2 - b.units[second].hp - damage2).abs() < 1e-5, "expected={damage2} actual={}", hp2 - b.units[second].hp);
         assert_eq!(b.units[first].elem[1], if chain { 300.0 } else { 0.0 });
         assert_eq!(b.units[second].elem[1], if chain { 225.0 } else { 0.0 });
         assert_eq!(b.units[v].has_buff(SHIELD), ranged && defense == Defense::Sanhua);

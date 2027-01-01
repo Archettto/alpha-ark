@@ -75,7 +75,9 @@ pub(super) fn mitigate(
             } else {
                 Q::from(elemental_res.clamp(0., 100.))?
             };
-            amount.mul(Q::ONE.sub(res.div(Q::HUNDRED)?)?)?
+            // CalculateDamageInternal 6B9830 / 6B996B. FP constants are
+            // converted from float32, including 0.01 and the 0.05 damage floor.
+            amount.mul(Q::HUNDRED.sub(res)?)?.mul(Q::from(0.01_f32 as f64)?)?
         }
         _ => return None,
     };
@@ -156,7 +158,11 @@ mod tests {
         let f = |t| mitigate(100., t, &s, 0., 0., 0., 0., 100.);
         assert_eq!(f("phys"), Some(100. * 0.05_f32 as f64));
         assert_eq!(f("elemental"), f("phys"));
-        assert_eq!(f("arts"), Some(85899345900. / FP_SCALE));
+        // Q32.32 representation of the 0.01f operand is 42949672.
+        assert_eq!(f("arts"), Some(2000. * 42949672. / FP_SCALE));
+        assert_eq!(mitigate(100., "elemental", &s, 4., 0.9, 70., 0.1, 80.), f("arts"));
+        // (80 - 20) * 0.5 = 30, remaining percentage = 70.
+        assert_eq!(mitigate(100., "arts", &s, 0., 0., 20., 0.5, 0.), Some(7000. * 42949672. / FP_SCALE));
         assert_eq!(f("true"), None);
         assert_eq!(interval(1., 0.), None);
     }

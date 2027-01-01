@@ -217,7 +217,8 @@ fn zones_of(b: &mut Battle) -> HZones {
     b.ext.insert("hbound:zones", list.clone());
     let l2 = list.clone();
     let rolls: Rc<RefCell<HashMap<UId, (u64, bool)>>> = Default::default();
-    b.on("hit", Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
+    let rate: crate::sim::hooks::HookFn=Rc::new(move |bt: &mut Battle, c: &mut Ctx| {
+        if c.info.as_ref().is_some_and(|v|v.borrow().cast_miss.is_some()) {return;}
         let src = match c.source { Some(s) if bt.units[s].side == Side::Enemy => s, _ => return };
         let d = match &c.info { Some(d) => d.clone(), None => return };
         { let dd = d.borrow(); if !dd.is_attack || (dd.typ != "phys" && dd.typ != "arts") { return; } }
@@ -233,10 +234,16 @@ fn zones_of(b: &mut Battle) -> HZones {
         }
         if !(cut > 0.0) { return; }
         let id = d.borrow().attack_id;
+        if c.extra.contains_key("casting") {
+            if bt.rng.next()<cut {let mut v=d.borrow_mut(); v.missed=true; v.cancel=true;}
+            return;
+        }
         let rec = rolls.borrow().get(&src).copied();
         let miss = match rec { Some((rid, m)) if rid == id => m, _ => { let m = bt.rng.next() < cut; rolls.borrow_mut().insert(src, (id, m)); m } };
         if miss { let mut dd = d.borrow_mut(); dd.missed = true; dd.cancel = true; }
-    }), 300.0, Owner::None, false);
+    });
+    b.on("enemyHitRate",rate.clone(),300.,Owner::None,false);
+    b.on("hit",rate,300.,Owner::None,false);
     list
 }
 pub fn hbound(b: &mut Battle, u: UId) -> Kit {

@@ -12,7 +12,7 @@ use std::cell::Cell;
 fn num(v: Option<&Value>, d: f64) -> f64 { super::kits::num(v, d) }
 
 #[allow(dead_code)]
-struct It { granter: Option<UId>, cap_rate: Cell<f64>, cap_flat: Cell<f64>, stack_applied: Cell<bool>, unit: UId, gid: String, key: String, bb: Value, bb_str: Value, payload: bool, desc: String, cap: Cell<f64>, cap_key: String, cnt: Cell<f64>, whole_used: Cell<f64>, k: Cell<f64>, aura_ready: Cell<bool>, aura: std::cell::RefCell<Vec<UId>> }
+struct It { granter: Option<UId>, cap_rate: Cell<f64>, cap_flat: Cell<f64>, stack_applied: Cell<bool>, unit: UId, gid: String, key: String, bb: Value, bb_str: Value, payload: bool, desc: String, cap: Cell<f64>, cap_key: String, cnt: Cell<f64>, k: Cell<f64>, aura_ready: Cell<bool>, aura: std::cell::RefCell<Vec<UId>> }
 /// a read-only view of one IN_BATTLE instance (crate::layercap, the battle layer-cap calculator): its unit, garrison id,
 /// effect key, blackboards, the cap as it stands now (after the stack-max raisers) and its cap key
 #[derive(Clone, Debug)]
@@ -45,16 +45,14 @@ fn fire_gain(b: &mut Battle, it: &It) -> f64 {
     let pid = b.units[it.unit].owner_id.clone().unwrap_or_default();
     let bonds = match bs(it, "bond_type") { Some("bond_self") => active_unit_bonds(b, it.unit), Some("bond_actived_maxstack") => super::bonds::top_active_bond(b, &pid).into_iter().collect(), _ => ids(bs(it, "bond_id")) };
     if bonds.is_empty() { return 0.0; }
-    let mut n = match bs(it, "bond_add_type") {
+    let n = match bs(it, "bond_add_type") {
         Some("by_charcount_samerow") => row_mates(b, it.unit) as f64 * num(it.bb.get("bond_add_count_multi"), num(it.bb.get("bond_add_count"), 1.0)),
         Some("by_charlevel") => tier_of(b, it.unit) * num(it.bb.get("bond_add_count"), 1.0),
         _ => num(it.bb.get("bond_add_count"), 0.0),
     };
-    let whole = bs(it, "bond_type") == Some("bond_actived_maxstack") && it.cap.get().is_finite();
-    if whole { n = crate::jsmath::min(n.floor(), crate::jsmath::max(0.0, it.cap.get().floor() - it.whole_used.get())); if !(n > 0.0) { return 0.0; } }
-    let added = super::bonds::gain_layers(b, &pid, &bonds, n, true, Some(it.unit), "garrison", if whole { f64::INFINITY } else { it.cap.get() }, if whole { None } else { Some(&it.cap_key) });
-    if whole && added > 0.0 { it.whole_used.set(it.whole_used.get() + n); }
-    added
+    // C164F4 keys the per-target cache by garrison key AND bond id.
+    // A switch of the most-stacked bond must use its own balance.
+    super::bonds::gain_layers(b, &pid, &bonds, n, true, Some(it.unit), "garrison", it.cap.get(), Some(&it.cap_key))
 }
 /// stepsOf(battle, it): floor(Σ layers of the listed active bonds / divide_num)
 fn steps_of(b: &Battle, it: &It) -> f64 {
@@ -162,7 +160,7 @@ fn run_child(b: &mut Battle, parent: &It) {
     let id = g.get("garrisonId").and_then(|x| x.as_str()).unwrap_or(&gid).to_string();
     let it = It { granter: parent.granter, cap_rate: Cell::new(0.0), cap_flat: Cell::new(0.0), stack_applied: Cell::new(false), unit: parent.unit, gid: id.clone(), key: key.clone(), bb, bb_str: g.get("bbStr").cloned().unwrap_or(Value::Object(Default::default())), payload: true,
         desc: g.get("desc").and_then(|x| x.as_str()).unwrap_or("").to_string(), cap: Cell::new(if mx > 0.0 { mx } else { f64::INFINITY }), cap_key: format!("gar:{}:{}", id, b.units[parent.unit].id),
-        cnt: Cell::new(0.0), whole_used: Cell::new(0.0), k: Cell::new(-1.0), aura_ready: Cell::new(false), aura: Default::default() };
+        cnt: Cell::new(0.0), k: Cell::new(-1.0), aura_ready: Cell::new(false), aura: Default::default() };
     match key.as_str() {
         "act3autochess_gar_effect_addsp_inrange" => {
             let sp = num(it.bb.get("sp"), 0.0);
@@ -359,7 +357,7 @@ fn make_it(b: &Battle, u: UId, g: &Value, id: &str) -> It {
     let cap = if mx > 0.0 { mx + num(b.units[u].mem.get("commandLayerCapBonus"), 0.0) } else { f64::INFINITY };
     It { granter: None, cap_rate: Cell::new(0.0), cap_flat: Cell::new(0.0), stack_applied: Cell::new(false), unit: u, gid: id.to_string(), key: g.get("effectKey").and_then(|x| x.as_str()).unwrap_or("").to_string(), bb: g.get("bb").cloned().unwrap_or(Value::Object(Default::default())),
         bb_str: g.get("bbStr").cloned().unwrap_or(Value::Object(Default::default())), payload: false, desc: g.get("desc").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-        cap: Cell::new(cap), cap_key: format!("gar:{}:{}", id, b.units[u].id), cnt: Cell::new(0.0), whole_used: Cell::new(0.0), k: Cell::new(-1.0), aura_ready: Cell::new(false), aura: Default::default() }
+        cap: Cell::new(cap), cap_key: format!("gar:{}:{}", id, b.units[u].id), cnt: Cell::new(0.0), k: Cell::new(-1.0), aura_ready: Cell::new(false), aura: Default::default() }
 }
 // ---- regulation.js
 const GRIDS: [(&str, &[(f64, f64)]); 7] = [
@@ -634,12 +632,7 @@ pub fn install(b: &mut Battle) {
             if let Some(f) = ops.into_iter().find(|&t| b.units[t].home_r == fr && b.units[t].home_c == fc) { if ok(b, f) { targets.push(f); } }
         }
         let id2 = g2.get("garrisonId").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        // SH_DEV_FIXES=garrison (upstream #1089, 296bcc21, §37.509): a unit owns its own copy of a garrison id once, plus one
-        // copy per OTHER granter: a copy another unit grants is owned under `<gid>@<granter unit id>:<granter gid>` and caps
-        // under `gar:<gid>:<unit id>@<granter unit id>`, so each granter's copy works with its own per-battle cap — two 华法琳
-        // of one form facing one operator give it two garrison_143, two 阿米娅 two garrison_235, two elite 荒芜拉普兰德 every
-        // 【叙拉古】 two garrison_145_a. A self-grant (荒芜拉普兰德 to itself) keeps the plain key and adds nothing over a copy
-        // it already owns. Off = 0.4.1: one copy per (unit, gid), a second granter's dropped.
+        // Distinct granting units may create separate trigger instances.
         let granter = all[i].gid.clone();
         // … but two 华法琳 of one form hand over one copy (SH_REAL_FIXES=wflsame)
         let upstream = crate::devfix::on(crate::devfix::GARRISON) && !(crate::realfix::on(crate::realfix::WFLSAME) && crate::realfix::grants_once(&granter));
@@ -652,7 +645,7 @@ pub fn install(b: &mut Battle) {
             let mut it = make_it(b, t, &g2, &id2);
             // Keep attribution even when equal grants share one ownership key.
             it.granter = Some(unit);
-            if let Some(f) = from { it.cap_key = format!("{}@{}", it.cap_key, b.units[f].id); }
+            // Attribution is per source. Limit usage is shared on the target's blackboard.
             all.push(it);
         }
     }
@@ -1042,4 +1035,28 @@ pub fn weakness_type(b: &mut Battle, s: UId, t: UId, d: &crate::sim::attack::Dam
     if ar > ph + 1e-9 { return "arts".into(); }
     if ph > ar + 1e-9 { return "phys".into(); }
     d.typ.clone()
+}
+
+#[cfg(test)]
+#[test]
+fn native_garrison_limits_round_up_only_the_scaled_base() {
+    assert_eq!(crate::calibration::cap(9.,0.3,0.),12.);
+    assert_eq!(crate::calibration::cap(9.,0.3,7.),19.);
+    assert_eq!(crate::calibration::cap(5.,0.6,14.),22.);
+    assert_eq!(crate::calibration::cap(3.,0.75,0.),6.);
+    assert_eq!(crate::calibration::cap(7.,1.5,0.),18.);
+}
+#[cfg(test)]
+#[test]
+fn phase1_garrison_cache_is_per_target_garrison_and_bond() {
+    let data=Rc::new(crate::sim::defs::SimData::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json")));
+    let mut b=Battle::new(data,&serde_json::json!({"kind":"normal","stageId":"act3autochess_m02",
+        "players":[{"playerId":"probe","coords":"field","units":[]}]}),1,"probe");
+    let mut grant=|id:&str,key:&str| super::bonds::gain_layers(&mut b,"probe",&[id.to_string()],2.,false,None,"garrison",3.,Some(key));
+    assert_eq!(grant("lethaniaShip","gar:1:1"),2.);
+    assert_eq!(grant("lethaniaShip","gar:1:1"),1.);
+    assert_eq!(grant("lethaniaShip","gar:1:1"),0.);
+    assert_eq!(grant("kjeragShip","gar:1:1"),2.);
+    assert_eq!(grant("lethaniaShip","gar:1:2"),2.);
+    assert_eq!(grant("lethaniaShip","gar:2:1"),2.);
 }

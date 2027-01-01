@@ -171,7 +171,7 @@ fn graf_kit(owner: UId, life: f64, t2: f64, s2_ratio: f64, scale: f64, radius: f
 pub fn mcnist(b: &mut Battle, u: UId) -> Kit {
     let chess = b.units[u].def.op().raw.clone();
     let sid = selected_skill_id(b, u);
-    if sid.as_deref() != Some(S3) { todo!("mcnist skill {:?}", sid); }
+    if !matches!(sid.as_deref(),Some(S2 | S3)) { todo!("mcnist skill {:?}", sid); }
     let t1_ratio = num(super::talent_at_index(chess.get("talents"), 1).get("hp_ratio"), 0.0);
     let b2 = rec_bb(skill_rec(&chess, S2).as_ref());
     let b3 = rec_bb(skill_rec(&chess, S3).as_ref());
@@ -194,7 +194,24 @@ pub fn mcnist(b: &mut Battle, u: UId) -> Kit {
         on_end: Some(Rc::new(|bt: &mut Battle, c: &mut SkillCtx| { bt.set_extra_range(c.unit, None); })),
         ..Default::default()
     };
-    let skill = crate::sim::content::kits::select_spec(b, u, None, vec![(S3, s3)]);
+    let radius=num(b2.get("range_radius"),0.);
+    let scale=num(b2.get("atk_scale"),0.);
+    let tremble=num(b2.get("not_combat"),0.);
+    let s2=SkillSpec {
+        kind:Some("ammo".into()), ammo:num(b2.get("trigger_time"),0.),
+        mods:Some(mods(&[("atkPct",num(b2.get("atk"),0.))])),
+        on_start:Some(Rc::new(move |b,c| {
+            let u=c.unit;
+            for h in grafs_of(b,u).into_iter().chain(std::iter::once(u)) {
+                b.units[h].mem.insert("mcnistBroken".into(), json!(false));
+                grant_barrier(b,u,h,S2_KEY,s2_ratio);
+            }
+        })),
+        // Manual count event in mcnist_s_2_shield. Normal attacks do not consume ammo.
+        on_attack:Some(Rc::new(|_,c| c.no_ammo=true)),
+        ..Default::default()
+    };
+    let skill = crate::sim::content::kits::select_spec(b, u, None, vec![(S2,s2),(S3,s3)]);
     Kit {
         skill,
         talents: vec![
@@ -252,7 +269,29 @@ pub fn mcnist(b: &mut Battle, u: UId) -> Kit {
             bt.on("damaged", Rc::new(move |b2: &mut Battle, c: &mut Ctx| {
                 let h = match c.target { Some(h) if holds(b2, h) => h, _ => return };
                 if !crate::jsv::truthy(b2.units[h].mem.get("mcnistBroken")) { return; }
-                todo!("mcnist S2 barrier break");
+                b2.units[h].mem.insert("mcnistBroken".into(),json!(false));
+                if !skill_on(b2,unit,S2) {return;}
+                let (x,y)=(b2.units[h].x,b2.units[h].y);
+                let amount=b2.units[unit].s().atk*scale;
+                for t in crate::sim::content::lethania::foes_in_collider_radius(b2,x,y,radius) {
+                    if !b2.units[t].alive {continue;}
+                    b2.deal_damage(Some(unit),t,DmgOpts {amount,typ:"arts".into(),is_skill:true,
+                        tags:vec!["skill".into(),"mcnist:s2".into()],..Default::default()});
+                    if b2.units[t].alive {
+                        b2.apply_status(t,"tremble",StatusOpts{source:Some(unit),duration:Some(tremble),..Default::default()});
+                    }
+                }
+                if !skill_on(b2,unit,S2) {return;}
+                let sk=b2.units[unit].skill.as_mut().unwrap();
+                if sk.ammo_left<=0. {return;}
+                sk.ammo_left-=1.;
+                let left=sk.ammo_left;
+                if b2.has_hook("ammoUsed") {
+                    let mut event=Ctx{unit:Some(unit),..Default::default()};
+                    event.extra.insert("left".into(),json!(left)); b2.emit("ammoUsed",&mut event);
+                }
+                grant_barrier(b2,unit,h,S2_KEY,s2_ratio);
+                if left<=0. {b2.skill_end(unit,"ammo");}
             }), -50.0, Owner::Unit(unit), false);
             // S3: the enemies her 结构性原理 blocks are her targets too
             bt.on("tick", Rc::new(move |b2: &mut Battle, _c: &mut Ctx| {
@@ -267,5 +306,75 @@ pub fn mcnist(b: &mut Battle, u: UId) -> Kit {
             }), 0.0, Owner::Unit(unit), false);
         })),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod observed_skill_tests {
+    use super::*;
+    use serde_json::json;
+    fn game(k:&str,idx:i64)->(Battle,UId) {
+        let data=Rc::new(crate::sim::combat_fixture());
+        let spec=json!({"kind":"normal","stageId":"act3autochess_m02","players":[{"playerId":"probe",
+            "coords":"field","units":[{"uid":1,"kind":"chess","chessId":k,"skillIndex":idx,
+            "row":10,"col":4,"dir":"RIGHT","items":[]}]}]});
+        let mut b=Battle::new(data,&spec,1,"probe");b.start();
+        let u=b.ally_units[0];
+        assert_eq!(b.error_count,0,"{:?}",b.errors);
+        (b,u)
+    }
+    fn start(b:&mut Battle,u:UId){
+        assert!(b.skill_activate(u,"DEFAULT",true));
+        for _ in 0..60 {
+            if b.units[u].skill.as_ref().unwrap().active {break;}
+            b.time+=b.dt;
+            b.skill_tick(u,b.dt);
+        }
+    }
+    #[test]
+    fn skill_choice_hodrer_self_heal_once() {
+        let (mut b,u)=game("chess_char_4_21_a",0);
+        let max=b.units[u].s().max_hp;
+        b.units[u].hp=max*0.5;
+        start(&mut b,u);
+        assert!((b.units[u].hp/max-0.65).abs()<0.001,"{} / {}", b.units[u].hp,max);
+        assert_eq!(b.units[u].skill.as_ref().unwrap().spec.as_ref().unwrap().attack.as_ref().unwrap().atk_scale,Some(1.8));
+        assert_eq!(b.error_count,0,"{:?}",b.errors);
+    }
+    #[test]
+    fn skill_choice_buildr_second_cast_persists() {
+        let (mut b,u)=game("chess_char_3_26_a",1);
+        let def=b.units[u].s().def;
+        start(&mut b,u);
+        assert_eq!(b.units[u].skill.as_ref().unwrap().time_left,15.);
+        assert!(b.units[u].s().def>def);
+        b.skill_end(u,"duration");
+        assert!(b.units[u].find_buff("buildr:s2").is_none());
+        b.time+=60.;
+        start(&mut b,u);
+        assert!(b.units[u].skill.as_ref().unwrap().time_left.is_infinite());
+        assert_eq!(b.error_count,0,"{:?}",b.errors);
+    }
+    #[test]
+    fn skill_choice_mcnist_shield_not_attacks_uses_ammo() {
+        let (mut b,u)=game("chess_char_6_15_a",1);
+        b.queue_spawn(&json!({"time":0,"enemyKey":"enemy_1000_gopro_2",
+            "route":{"motion":"WALK","start":[10,5],"end":[10,0]}}),true);b.process_spawns();
+        let e=b.enemies[0];
+        start(&mut b,u);
+        let hp=b.units[u].hp;
+        let enemy_hp=b.units[e].hp;
+        b.skill_on_attack_performed(u,&[e],false,false);
+        assert_eq!(b.units[u].skill.as_ref().unwrap().ammo_left,6.);
+        for remaining in (0..6).rev() {
+            b.deal_damage_req(Some(e),Some(e),u,DmgOpts {amount:hp,typ:"phys".into(),calculation:Some("resolved".into()),
+                can_dodge:Some(false),..Default::default()},None);
+            assert_eq!(b.units[u].hp,hp);
+            assert_eq!(b.units[u].skill.as_ref().unwrap().ammo_left,remaining as f64);
+            assert!(barrier_left(&b,u,u)>0.);
+        }
+        assert!(b.units[e].hp<enemy_hp);
+        assert!(!b.units[u].skill.as_ref().unwrap().active);
+        assert_eq!(b.error_count,0,"{:?}",b.errors);
     }
 }

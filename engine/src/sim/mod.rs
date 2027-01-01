@@ -455,6 +455,27 @@ impl Battle {
             None if stand_in => self.data.get_stand_in(chess_id).or_else(|| self.data.get_chess(chess_id, lo.0, lo.1)),
             None => self.data.get_chess(chess_id, lo.0, lo.1),
         }?;
+        let def = match inp.get("potentialRank") {
+            Some(rank) if !rank.is_null() && !stand_in && !inp["diy"].is_object() => {
+                // Never silently drop a shop piece if a replay requests an unavailable variant.
+                // The optional table stores variants under explicit skill/module keys.
+                // A default slot may reuse only its own exact loadout.
+                let variants = def.v.get("rankVariants").or_else(|| {
+                    let skill = def.loadout["skillIndex"].as_i64()?;
+                    let module = def.loadout["moduleId"].as_str().unwrap_or("");
+                    let keyed = self.data.chess.get(&format!("{chess_id}|{skill}|{module}"))?;
+                    if keyed.char_id != def.char_id { return None; }
+                    keyed.v.get("rankVariants")
+                });
+                rank.as_u64().and_then(|r| usize::try_from(r).ok())
+                    .and_then(|r| with_observed_rank(&def, variants?, r))
+                    .unwrap_or_else(|| {
+                        self.handler_error(&format!("unavailable potentialRank {rank} for {chess_id}"));
+                        def
+                    })
+            }
+            _ => def,
+        };
         // a DIY slot has no body of its own (甄选干员): it fights only as a 自选 piece (its `diy` pick)
         if crate::jsv::truthy(def.raw.get("isDiy")) && !crate::jsv::truthy(def.v.get("diyFor")) { return None; }
         let u = self.make_ally(Some(pi), def.clone(), Kind::Op, r, c, inp.get("uid").and_then(|x| x.as_i64()), dir, inp.get("skin").cloned().unwrap_or(Value::Null));
@@ -518,4 +539,84 @@ impl Battle {
         if let Some(f) = kit.install.clone() { f(self, u); }
         content::trait_mods::install_trait_attack_speed(self, u);
     }
+}
+
+// In a regular shop slot potentialRank is a zero-based index, distinct from a DIY pick.
+fn with_observed_rank(def: &OpDef, variants: &Value, rank: usize) -> Option<Rc<OpDef>> {
+    let r = variants.get(rank)?;
+    if rank > 5 || !r["stats"].is_object() || !r["talents"].is_array() { return None; }
+    let mut v = (*def.v).clone();
+    v.as_object_mut().unwrap().remove("rankVariants");
+    v["loadout"]["potential"] = serde_json::json!(rank+1);
+    v["loadout"]["potentialIsDefault"] = serde_json::json!(rank==5);
+    v["loadout"]["isDefault"] = serde_json::json!(rank == 5
+        && v["loadout"]["skillIsDefault"] == true && v["loadout"]["moduleIsDefault"] == true);
+    for key in ["stats","talents"] {
+        v[key] = r[key].clone();
+        v["raw"][key] = r[key].clone();
+    }
+    Some(Rc::new(OpDef::from(&v)))
+}
+
+#[cfg(test)]
+#[test]
+fn observed_rank_is_local_to_each_battle() {
+    let data=Rc::new(crate::sim::combat_fixture());
+    for (rank,expected,skill) in [(5,533.,Some(0)),(0,505.,Some(0)),(3,505.,None),(4,533.,None)] {
+        let spec=serde_json::json!({"kind":"normal","stageId":"act3autochess_m02","players":[
+            {"playerId":"probe","coords":"field","units":[{"uid":1,"kind":"chess","row":10,"col":4,
+            "dir":"RIGHT","items":[],"chessId":"chess_char_2_22_a","skillIndex":skill,"potentialRank":rank}]}]});
+        let mut b=Battle::new(data.clone(),&spec,1,"probe");
+        b.start();
+        assert_eq!(b.error_count,0);
+        let d=b.units[b.ally_units[0]].def.op_rc();
+        assert_eq!(d.raw["stats"]["atk"].as_f64(),Some(expected));
+        assert_eq!(d.stats.atk,expected);
+        assert_eq!(d.loadout["potential"],rank+1);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn unavailable_rank_reports_error_and_preserves_the_slot() {
+    let mut data = combat_fixture();
+    let key = "chess_char_2_22_a|0|";
+    let mut base = (*data.chess[key].v).clone();
+    base.as_object_mut().unwrap().remove("rankVariants");
+    data.chess.insert(key.into(), Rc::new(OpDef::from(&base)));
+    let data = Rc::new(data);
+    for rank in [serde_json::json!(3), serde_json::json!(-1), Value::Null] {
+        let spec = serde_json::json!({"kind":"normal","stageId":"act3autochess_m02","players":[
+            {"playerId":"probe","coords":"field","units":[{"uid":1,"kind":"chess","row":10,"col":4,
+            "dir":"RIGHT","items":[],"chessId":"chess_char_2_22_a","skillIndex":0,"potentialRank":rank}]}]});
+        let mut b = Battle::new(data.clone(), &spec, 1, "probe");
+        b.start();
+        assert_eq!(b.ally_units.len(), 1);
+        assert_eq!(b.error_count, u64::from(!rank.is_null()));
+        assert_eq!(b.units[b.ally_units[0]].def.op_rc().stats.atk, data.chess[key].stats.atk);
+    }
+}
+
+// Only the choices exercised below. No dependency on a locally generated data file.
+#[cfg(test)]
+fn combat_fixture() -> defs::SimData {
+    use serde_json::json;
+    let mut data = defs::SimData::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/simdata_v3_1_1_diy_p1.json"));
+    let choices: Value = serde_json::from_str(include_str!("combat_fixture.json")).unwrap();
+    for (key, skill) in choices.as_object().unwrap() {
+        let id = key.split('|').next().unwrap();
+        let mut def = (*data.chess[&format!("{}|default", id)].v).clone();
+        def["loadout"]["skillIndex"] = skill["index"].clone();
+        def["skill"] = skill.clone();
+        data.chess.insert(key.clone(), Rc::new(OpDef::from(&def)));
+    }
+    let key = "chess_char_2_22_a|0|";
+    let mut def = (*data.chess[key].v).clone();
+    def["rankVariants"] = Value::Array((0..6).map(|rank| {
+        let mut stats = def["stats"].clone();
+        stats["atk"] = json!(if rank >= 4 { 533 } else { 505 });
+        json!({"stats":stats, "talents":def["talents"]})
+    }).collect());
+    data.chess.insert(key.into(), Rc::new(OpDef::from(&def)));
+    data
 }

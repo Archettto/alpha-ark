@@ -958,8 +958,13 @@ fn silver_path(b: &mut Battle, u: UId, prof: &Profile, main: UId, info: HitInfo)
 pub struct HitInfo { pub is_skill: bool, pub index: usize, pub attack_id: u64, pub fortress_melee: bool, pub energy: f64 }
 fn proj_visual(p: &str) -> &'static str { match p { "none" => "none", "" => "", _ => "arrow" } }
 /// resolveHit(b, u, prof, target, info, x, y)
-pub fn resolve_hit(b: &mut Battle, u: UId, prof: &Profile, target: Option<UId>, info: &HitInfo, mut x: f64, mut y: f64) {
+pub fn resolve_hit(b: &mut Battle, u: UId, prof: &Profile, target: Option<UId>, info: &HitInfo, x: f64, y: f64) {
     let atk = b.units[u].s().atk;
+    resolve_hit_with_atk(b, u, prof, target, info, x, y, atk);
+}
+/// Projectiles with useCachedAtkOnly retain the caster's ATK at launch.
+pub(crate) fn resolve_hit_with_atk(b: &mut Battle, u: UId, prof: &Profile, target: Option<UId>,
+        info: &HitInfo, mut x: f64, mut y: f64, atk: f64) {
     let scale = prof.atk_scale.unwrap_or(1.0) * b.units[u].s().atk_scale_mul;
     let mut dealt_total = 0.0;
     let base_type = if prof.dmg_type == "heal" || prof.dmg_type == "none" { "phys".to_string() } else { prof.dmg_type.clone() };
@@ -1438,8 +1443,37 @@ fn muzzle_xy(from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
     (from.0 + dx * 0.5 / dist, from.1 + dy * 0.5 / dist)
 }
 
+// AttackWrapper.SearchTarget B00BDA: snapshot the selected targets, not the pool.
+pub(super) fn lock_main_targets(b:&mut Battle,e:UId,targets:&mut Vec<UId>) {
+    super::content::bosses::lock_gun_target(b,e,targets);
+    if targets.len()>1 { b.sort_ally_targets(e,targets); }
+    let n = crate::jsmath::max(1.0, b.units[e].eprofile.max_targets.floor() + b.units[e].s().max_targets.floor()) as usize;
+    if targets.len() > n { targets.truncate(n); }
+    b.units[e].swing_deployment = if targets.len()==1 { Some(b.units[targets[0]].deploy_seq) } else { None };
+    b.units[e].swing_group.clear();
+    if targets.len()>1 {
+        for &id in targets.iter() {
+            let seq=b.units[id].deploy_seq;
+            b.units[e].swing_group.push((id,seq));
+        }
+    }
+}
+
 /// enemyAttack(b, e, prevCd)
-fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
+// AbstractBasicAttack.OnCastStart snapshots hit rate once. A projectile
+// owns the result, including false, regardless of later swings or aura changes.
+fn basic_miss(b: &mut Battle, e: UId, typ: &str) -> Option<bool> {
+    if b.units[e].mem.contains_key("_deferHit") { return None; }
+    if !b.has_hook("enemyHitRate") { return Some(false); }
+    let opts=DmgOpts {is_attack:true, typ:if typ=="heal" {"arts"} else {typ}.into(), ..Default::default()};
+    let info=std::rc::Rc::new(std::cell::RefCell::new(super::attack::make_damage_info(&opts)));
+    let mut ctx=Ctx {source:Some(e),info:Some(info.clone()),..Default::default()};
+    ctx.extra.insert("casting".into(),true.into());
+    b.emit("enemyHitRate",&mut ctx);
+    let miss=info.borrow().missed;
+    Some(miss)
+}
+pub(super) fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
 
     let def = b.units[e].def.enemy_rc();
     if b.units[e].eprofile.no_attack { b.units[e].swing = false; return false; }
@@ -1554,12 +1588,16 @@ fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
             return false;
         }
         targets = eligible_targets(b, e, radius, reach, own.as_deref());
+        lock_main_targets(b,e,&mut targets);
+        if let Some(skill) = super::content::enemies::attack_turn_skill(b,e,targets.is_empty()) {
+            // The selected ability has its own clip. Do not schedule the main hit as well.
+            // A replacement consumes this attack at windup start. atk_cd is
+            // measured to the next release, and unlocks selection at <= wind.
+            let iv = b.units[e].s().interval.max(skill.clip);
+            b.units[e].atk_cd = attack_period(b, iv) + wind;
+            return false;
+        }
         if targets.is_empty() { b.units[e].swing = false; b.units[e].swing_targets = None; return false; }
-        // Probe stopping a walking ranged attacker before it acquires a
-        // target. Re-evaluate next tick; do not reserve or snap the target.
-
-        super::content::bosses::lock_gun_target(b, e, &mut targets);
-        b.units[e].swing_deployment = None;
 
         // Re-contact can only consume the original deadline once. A long
         // gap, hard CC, or an unrelated target pays a full new windup.
@@ -1614,18 +1652,24 @@ fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
         // velocity at entry only for an unblocked, stationary attack.
 
         trace_lock(b, e, &targets, (wind * 30.0).round() as u64);
+        b.units[e].cast_miss=basic_miss(b,e,&dmg_type);
         b.units[e].swing = true; b.units[e].swing_targets = Some(targets.clone());
         if restarting || prev_cd < wind { b.units[e].atk_cd = wind; }
     }
     if b.units[e].atk_cd > 0.0 { return b.units[e].blocked_by.is_none() && radius > 0.0 && !attack_moves; }
     b.units[e].swing = false;
+    let cast_miss=b.units[e].cast_miss.take();
     let locked = targets.clone();
     b.units[e].swing_targets = None;
     let deployment = b.units[e].swing_deployment.take();
+    let group = std::mem::take(&mut b.units[e].swing_group);
     let still = |b: &mut Battle, list: &[UId]| -> Vec<UId> {
         let mut out = vec![];
         for &t in list {
-            if deployment.is_some_and(|s| s != b.units[t].deploy_seq) { continue; }
+            // A beforeAttack callback can append a new target (e.g. the horn's
+            // third shot). Only the locked target owns the deployment snapshot.
+            if (locked.first() == Some(&t) && deployment.is_some_and(|s| s != b.units[t].deploy_seq))
+                || group.iter().any(|&(id,seq)| id==t && seq!=b.units[t].deploy_seq) { continue; }
             if !b.units[t].alive { continue; }
             if b.units[e].blocked_by == Some(t) && !(radius > 0.0 && b.units[e].eprofile.block_free) { if b.units[t].deployed { out.push(t); } continue; }
             if b.can_target_ally(e, t, radius > 0.0) { out.push(t); }
@@ -1633,7 +1677,7 @@ fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
         out
     };
     targets = still(b, &locked);
-    if targets.len() > 1 { b.sort_ally_targets(e, &mut targets); }
+
     if b.has_hook("enemyAttackStart") { let mut c = Ctx { enemy: Some(e), targets: targets.clone(), ..Default::default() }; b.emit("enemyAttackStart", &mut c); if !b.units[e].alive || b.units[e].s().flags.has("stun") { return false; } }
     // 麻痹: each stack interrupts one normal attack (palsyTrigger may keep the stack)
     let palsy = if b.units[e].buffs.is_empty() { None } else { b.units[e].find_buff("palsy") };
@@ -1647,12 +1691,11 @@ fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
         if b.units[e].blocked_by.is_none() && radius > 0.0 && !am { b.units[e].atk_stand_until = b.time + ATTACK_PAUSE; }
         return false;
     }
-    let n = crate::jsmath::max(1.0, b.units[e].eprofile.max_targets.floor() + b.units[e].s().max_targets.floor()) as usize;
-    if targets.len() > n { targets.truncate(n); }
+
     if b.has_hook("beforeAttack") {
-        let mut c = Ctx { attacker: Some(e), targets: if targets.is_empty() && !b.units[e].mem.contains_key("_gunTrace") { locked.clone() } else { targets.clone() }, ..Default::default() };
+        let mut c = Ctx { attacker: Some(e), targets: targets.clone(), ..Default::default() };
         b.emit("beforeAttack", &mut c);
-        if !b.units[e].alive || c.targets.is_empty() { return false; }
+        if !b.units[e].alive || (!targets.is_empty() && c.targets.is_empty()) { return false; }
         targets = still(b, &c.targets);
     }
     b.units[e].last_attack_at = b.time;
@@ -1699,7 +1742,7 @@ fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
                     let tgt = match tgt { Some(x) => x, None => return };
                     if !bt.units[tgt].alive || (!bt.units[e].alive && !ranged_shot) { return; }
                     let a = cached.filter(|_| !bt.units[e].alive).unwrap_or_else(|| bt.units[e].s().atk);
-                    bt.deal_damage(Some(e), tgt, DmgOpts { amount: a * atk_scale, typ: tt.clone(), is_attack: true, attack_id, is_projectile: true, apply_way: apply_way.map(String::from), ..Default::default() });
+                    bt.deal_damage(Some(e), tgt, DmgOpts { cast_miss, amount: a * atk_scale, typ: tt.clone(), is_attack: true, attack_id, is_projectile: true, apply_way: apply_way.map(String::from), ..Default::default() });
                 }) });
         } else {
             if !b.units[t].alive || (!b.units[e].alive && !ranged_shot) { continue; }
@@ -1720,7 +1763,7 @@ fn enemy_attack(b: &mut Battle, e: UId, prev_cd: f64) -> bool {
                     b.emit("contactStrike", &mut log);
                 }
             }
-            b.deal_damage(Some(e), t, DmgOpts { amount: a * atk_scale, typ: typ.clone(), is_attack: true, attack_id, apply_way: apply_way.map(String::from), ..Default::default() });
+            b.deal_damage(Some(e), t, DmgOpts { cast_miss, amount: a * atk_scale, typ: typ.clone(), is_attack: true, attack_id, apply_way: apply_way.map(String::from), ..Default::default() });
         }
     }
     if b.has_hook("attack") { let mut c = Ctx { attacker: Some(e), targets: targets.clone(), ..Default::default() }; c.extra.insert("targetDeployments".into(), Value::Array(tdep)); b.emit("attack", &mut c); }

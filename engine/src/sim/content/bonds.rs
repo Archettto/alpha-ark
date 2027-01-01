@@ -2160,7 +2160,6 @@ pub fn gain_layers(b: &mut Battle, pid: &str, bonds: &[String], n: f64, require_
         if bd.is_empty() { continue; }
         if require_active && !bond_active(b, pid, bd) { continue; }
         let mut k = k0;
-        let mut ck: Option<String> = None;
         let log = b.ext.get("layercap:log").cloned();
         if let Some(c) = &caps {
             let key = format!("{}|{}", cap_key.unwrap(), bd);
@@ -2168,12 +2167,13 @@ pub fn gain_layers(b: &mut Battle, pid: &str, bonds: &[String], n: f64, require_
             k = crate::jsmath::min(k, crate::jsmath::max(0.0, cap.floor() - used));
             if let Some(l) = &log { if k < k0 { crate::layercap::note_capped(b, l, pid, bd, k0, k, cap, used, cap_key.unwrap(), source); } }
             if !(k > 0.0) { continue; }
-            ck = Some(key);
+            // C1658B: reserve before AddBondCount and any nested callbacks.
+            c.borrow_mut().insert(key,used+k);
         }
         if let Some(l) = &log { crate::layercap::set_key(l, cap_key, cap); }
         let added = add_layers(b, pid, bd, k, reason, source);
         if let Some(l) = &log { crate::layercap::set_key(l, None, f64::INFINITY); }
-        if added > 0.0 { total += added; if let (Some(key), Some(c)) = (ck, &caps) { let v = c.borrow().get(&key).copied().unwrap_or(0.0) + k; c.borrow_mut().insert(key, v); } }
+        if added > 0.0 { total += added; }
     }
     total
 }
