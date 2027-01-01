@@ -125,6 +125,25 @@ pub const PORTED_BANDS: [&str; 61] = [
 /// the four strategies co-op seats draw from unless ECON_COOP_DRAFT names others (the ones with trained nets; before 2026-12-26
 /// they were all the ported ones, so a seed's draft stays the same)
 pub const DRAFT_BANDS: [&str; 4] = ["band_bonus", "band_amiya", "band_takecare", "band_fund"];
+/// Explicit CLI flag, then ECON_EVAL_GREEDY, then the command-specific legacy default.
+pub fn greedy_flag(pos: Option<&str>, env: Option<&str>, default: bool) -> Result<bool, &'static str> {
+    match pos.filter(|s| !s.is_empty()).or(env.filter(|s| !s.is_empty())).unwrap_or(if default { "1" } else { "0" }) {
+        "1" => Ok(true),
+        "0" => Ok(false),
+        _ => Err("greedy and ECON_EVAL_GREEDY must be 0 or 1"),
+    }
+}
+
+#[test]
+fn explicit_greedy_wins_over_environment() {
+    assert_eq!(greedy_flag(None, None, true), Ok(true));
+    assert_eq!(greedy_flag(None, None, false), Ok(false));
+    assert_eq!(greedy_flag(None, Some("1"), false), Ok(true));
+    assert_eq!(greedy_flag(Some("0"), Some("1"), false), Ok(false));
+    assert_eq!(greedy_flag(Some("1"), Some("0"), false), Ok(true));
+    assert!(greedy_flag(None, Some("2"), false).is_err());
+}
+
 /// env_full.mjs ECON_BAND default
 pub const DEFAULT_BAND: &str = "band_bonus";
 
@@ -365,7 +384,9 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     let _view = crate::diy::ViewGuard::new();
     // SH_ENEMY_BLEND: the game's enemy-strength position t (teach::enemy_scale), on this thread until the game ends
     let _blend = crate::teach::BlendGuard::new(seed);
-    let mut g = Game::new(d, seed);
+    let scenario = crate::scenario::fixed();
+    let extreme = crate::scenario::extreme_steps();
+    let mut g = Game::new(d, scenario.map_or(seed, |s| s.seed));
     let mut tr: Vec<String> = vec![];
     let mut wrs = ImulLcg { s: (((seed ^ 0x27d4_eb2f).wrapping_mul(2246822519)) ^ 0x9e37_79b9) };
     g.wrs_s = wrs.s;
@@ -503,7 +524,8 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         }
     }
     let (band,explicit)=crate::curriculum::episode(&mut g,seed,&cfg.band);
-    if explicit { hard_ban = false; }
+    if scenario.is_some() && !explicit { crate::curriculum::install(&mut g, vec![]); }
+    if explicit || scenario.is_some() { hard_ban = false; }
     // ---- m.start(): INFO_CHECK — the bot takes core group 0 (rules.forceBondGroup)
     g.phase = Phase::InfoCheck;
     let mut core_rec: Option<Value> = None;
@@ -609,7 +631,14 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
     let mut br_cur: Option<(String, f64, usize)> = None;   // the extra branch being played: (hidden core, weight, its first step)
     let mut br_prim: Option<(Game<'d>, Vec<(i64, f64, f64, f64, f64)>, Option<String>, Option<f64>, usize, Vec<Value>)> = None;
     let (mut br_hc0, mut br_trunk_n) = (None::<(String, f64)>, 0usize);
-    let mut r0 = 1;
+    let mut r0 = scenario.map_or(1, |s| s.round);
+    let stack_target = extreme.and_then(|_| std::env::var("SH_STACK_BOND").ok()).map(|id| {
+        let b = d.bid(&id).unwrap_or_else(|| panic!("unknown SH_STACK_BOND {id}"));
+        assert!(!d.no_layers(b) && !g.disabled_bonds.contains(&b) && !g.static_inactive_bonds.contains(&b), "unavailable SH_STACK_BOND {id}");
+        b
+    });
+    let last_round = if extreme.is_some() { d.boss_round() - 1 } else { last_round };
+    assert!((1..=last_round.min(d.boss_round())).contains(&r0), "SH_SCENARIO round outside playable range");
     'game: loop {
     for r in r0..=last_round {
         if let (Some((listed, w_other)), true) = (br_cfg, snap.is_none() && br_cur.is_none() && Some(r) == d.hidden_round()) {
@@ -653,42 +682,46 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         if r == d.boss_round() { let bid = g.boss_id.clone().unwrap_or_default(); g.boss_wave = Some(crate::waves::build_boss_wave(d, &g.setup, r, &bid, true)); }
         else if Some(r) == d.hidden_round() { let bid = g.setup.hidden_boss_id.clone().unwrap_or_default(); g.boss_wave = Some(crate::waves::build_boss_wave(d, &g.setup, r, &bid, true)); }
         else { g.wave = Some(crate::waves::build_normal_wave(d, &g.setup, r)); }
-        g.ps_start_round(r);
-        if !real { g.econ_inject(&sh.gains, &mut wrs); }
-        g.wrs_s = wrs.s;
-        let mut ev = Ev { round: Some(r), ..Default::default() };
-        g.dispatch(Hook::RoundStart, &mut ev);
-        g.recompute();
-        // ---- SP_DRAFT
-        if d.sp_rounds().contains(&r) {
-            if let Some((_family, cards)) = crate::choices::generate_draft(&mut g, r) {
-                g.phase = Phase::SpDraft;
-                let available: Vec<usize> = cards.iter().filter(|c| c.get("kind").and_then(|x| x.as_str()) != Some("item") || c.get("id").and_then(|x| x.as_str()).and_then(|s| d.iid(s)).map(|i| g.item_can_gain(i)).unwrap_or(false)).map(|c| c["idx"].as_u64().unwrap() as usize).collect();
-                if !available.is_empty() {
-                    let ctx = g.cctx(&sh.tabs);
-                    let kill = |gg: &mut Game, k: &Value| gg.bounty_kill_chance(k);
-                    let cands = g.enumerate_cards(&sh.tabs, &cards, &available, &kill);
-                    let pick = if cands.is_empty() { available[0] } else {
-                        if cfg.trace { tr.push(json!({"ev": "cards", "r": r, "cards": cards.iter().map(|c| c.to_string()).collect::<Vec<_>>(), "available": available}).to_string()); }
-                        let a = decide(&mut g, sh, cfg, &ctx, "card", &cands, &mut ec, &st, last_score.as_ref(), bans_on, diy_obs, None, obs_dim, &mut fwd, &mut rs, &mut steps, phi, &mut tr, &mut dec_n, replay);
-                        match cands[a].act { Act::Card(i) => i, _ => available[0] }
-                    };
-                    let card = cards[pick].clone();
-                    if detail_on() { det_acts.push(json!(["card", card.get("id").cloned().unwrap_or(Value::Null)])); }
-                    g.apply_card(&card);
+        if let Some(s) = scenario.filter(|s| s.round == r) {
+            s.apply(&mut g).unwrap_or_else(|e| panic!("SH_SCENARIO: {e}"));
+        } else {
+            g.ps_start_round(r);
+            if !real { g.econ_inject(&sh.gains, &mut wrs); }
+            g.wrs_s = wrs.s;
+            let mut ev = Ev { round: Some(r), ..Default::default() };
+            g.dispatch(Hook::RoundStart, &mut ev);
+            g.recompute();
+            // ---- SP_DRAFT
+            if d.sp_rounds().contains(&r) {
+                if let Some((_family, cards)) = crate::choices::generate_draft(&mut g, r) {
+                    g.phase = Phase::SpDraft;
+                    let available: Vec<usize> = cards.iter().filter(|c| c.get("kind").and_then(|x| x.as_str()) != Some("item") || c.get("id").and_then(|x| x.as_str()).and_then(|s| d.iid(s)).map(|i| g.item_can_gain(i)).unwrap_or(false)).map(|c| c["idx"].as_u64().unwrap() as usize).collect();
+                    if !available.is_empty() {
+                        let ctx = g.cctx(&sh.tabs);
+                        let kill = |gg: &mut Game, k: &Value| gg.bounty_kill_chance(k);
+                        let cands = g.enumerate_cards(&sh.tabs, &cards, &available, &kill);
+                        let pick = if cands.is_empty() { available[0] } else {
+                            if cfg.trace { tr.push(json!({"ev": "cards", "r": r, "cards": cards.iter().map(|c| c.to_string()).collect::<Vec<_>>(), "available": available}).to_string()); }
+                            let a = decide(&mut g, sh, cfg, &ctx, "card", &cands, &mut ec, &st, last_score.as_ref(), bans_on, diy_obs, None, obs_dim, &mut fwd, &mut rs, &mut steps, phi, &mut tr, &mut dec_n, replay);
+                            match cands[a].act { Act::Card(i) => i, _ => available[0] }
+                        };
+                        let card = cards[pick].clone();
+                        if detail_on() { det_acts.push(json!(["card", card.get("id").cloned().unwrap_or(Value::Null)])); }
+                        g.apply_card(&card);
+                    }
                 }
             }
+            // ---- PREP
+            g.phase = Phase::Prep;
+            g.ready = false;
+            g.begin_command_prep();
+            g.check_item_merges(true);
+            g.recompute();
+            let mut ev = Ev { round: Some(r), ..Default::default() };
+            g.dispatch(Hook::PrepStart, &mut ev);
+            g.temp_layers = None; // 0.4.1 match/prep.js: the last battle's temp layers live until onPrepStart has run
+            g.recompute();
         }
-        // ---- PREP
-        g.phase = Phase::Prep;
-        g.ready = false;
-        g.begin_command_prep();
-        g.check_item_merges(true);
-        g.recompute();
-        let mut ev = Ev { round: Some(r), ..Default::default() };
-        g.dispatch(Hook::PrepStart, &mut ev);
-        g.temp_layers = None; // 0.4.1 match/prep.js: the last battle's temp layers live until onPrepStart has run
-        g.recompute();
         // prepBegin
         if real && g.alive { lp_real.push(vec![json!(r), crate::teach::jn(g.lp)]); }
         st = St::default();
@@ -697,7 +730,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
         let mut steps_n = 0; let mut fails = 0; let mut froze = false;
         let mut fielded: Vec<u32> = vec![]; let mut benched: Vec<u32> = vec![]; let mut linked: Vec<u32> = vec![];
         // A draft opened on the final shop step must still be resolved.
-        while steps_n < 160 || !g.command_drafts.is_empty() {
+        while steps_n < extreme.unwrap_or(160) || !g.command_drafts.is_empty() {
             // SH_DETAIL (2026-12-18): every operator the shop showed in this prep (each shop state the seat decided on)
             if detail_on() && real {
                 for s in g.shop.slots.iter().flatten() { if s.kind == Kind::Chess { det_seen.insert(s.id); } }
@@ -722,7 +755,7 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             if ok {
                 match act { Act::Freeze => froze = true, Act::Field(u) => fielded.push(u), Act::Bench(u) => benched.push(u), Act::Link(s, _) => linked.push(s),
                     Act::Refresh => st.refreshes += 1, Act::Buy(_) => st.buys += 1, Act::Sell(_) => st.sells += 1, _ => {} }
-                if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_)) { last_score = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(&g))); }
+                if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_) | Act::CommandAt(..) | Act::CommandDraft(..)) { last_score = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(&g))); }
             } else { fails += 1; if fails > 12 { break; } }
             if cfg.trace { tr.push(json!({"ev": "act", "r": r, "ok": ok, "kind": act.kind()}).to_string()); }
         }
@@ -985,7 +1018,12 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             // layercap's live collection: the layers before / after the settle (the battle gains committed under
             // BOND_LAYER_CAP's room, onBattleResult)
             let lc_pre = if crate::layercap::live_on() { Some(crate::layercap::layers_of(&g)) } else { None };
-            crate::teach::settle_normal(&mut g, &pp);
+            if extreme.is_some() {
+                // Solo practice keeps losses, battle gains and events but skips elimination.
+                crate::teach::settle_normal_stay(&mut g, &pp, None, None);
+            } else {
+                crate::teach::settle_normal(&mut g, &pp);
+            }
             if detail_on() { if let Some(o) = det.last_mut().and_then(|v| v.as_object_mut()) { if o.get("r") == Some(&json!(r)) {
                 o.insert("lpAfter".into(), crate::teach::jn(g.lp)); o.insert("layersAfter".into(), crate::teach::jn(active_layers(&g)));
                 // the normal fight (2026-12-12, failure analysis 0a): the counted leaks [enemy, boss], kills / total, own deaths
@@ -1042,6 +1080,11 @@ pub fn run_game_cap<'d>(sh: &'d Shared, cfg: &Cfg, seed: u32, replay: Option<&Re
             "faLp": on(fa_lp), "faEndLp": on(share_fa.map(|x| x.1)), "hidSum": crate::teach::jn(g.hidden_layer_sum), "dead": !g.alive && g.round < d.boss_round(), "round": g.round,
             "lp": lp_real, "lvl": g.shop.level });
         let o = v.as_object_mut().unwrap();
+        if extreme.is_some() {
+            let layers = stack_target.map_or_else(|| active_layers(&g), |b| g.layers_of(b));
+            o.insert("stack".into(), json!({"layers":layers, "bond":stack_target.map(|b| &d.bond(b).id), "lp":g.lp}));
+            r_real = Some(layers / 100.);
+        }
         if !picks.is_empty() { o.insert("picks".into(), Value::Array(picks)); }
         if !auto_sold.is_empty() { o.insert("autoSell".into(), json!(auto_sold)); }
         if !auto_full.is_empty() { o.insert("handFull".into(), json!(auto_full)); }

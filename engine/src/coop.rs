@@ -873,7 +873,7 @@ fn prep_step(g: &mut Game, sh: &Shared, cfg: &Cfg, sr: &mut SeatRun, ps: &mut Pr
     if ok {
         match act { Act::Freeze => ps.froze = true, Act::Field(u) => ps.fielded.push(u), Act::Bench(u) => ps.benched.push(u), Act::Link(s, _) => ps.linked.push(s),
             Act::Refresh => sr.st.refreshes += 1, Act::Buy(_) => sr.st.buys += 1, Act::Sell(_) => sr.st.sells += 1, _ => {} }
-        if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_)) { sr.last = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(g))); }
+        if matches!(act, Act::Field(_) | Act::Bench(_) | Act::Sell(_) | Act::Equip(..) | Act::Buy(_) | Act::Offer(_) | Act::CommandAt(..) | Act::CommandDraft(..)) { sr.last = Some(g.score_lineup(&sh.tabs, &sh.score, enemies_now(g))); }
     } else { ps.fails += 1; if ps.fails > 12 { ps.done = true; return; } }
     if ps.steps_n >= 160 && g.command_drafts.is_empty() { ps.done = true; }
 }

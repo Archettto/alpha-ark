@@ -50,7 +50,7 @@ impl Args {
         let seed0 = num(2, 9_400_000)? as u32;
         let net = get(3).ok_or("net missing")?;
         let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-        Ok(Args { out, games, seed0, net, threads: num(4, 8.min(cpus))?, k: num(5, 32)?.max(1), s: num(6, 4)?.max(1), hs: num(7, 4)?.max(1), greedy: get(8).map(|v| v != "0").unwrap_or(true) })
+        Ok(Args { out, games, seed0, net, threads: num(4, 8.min(cpus))?, k: num(5, 32)?.max(1), s: num(6, 4)?.max(1), hs: num(7, 4)?.max(1), greedy: crate::env::greedy_flag(get(8).as_deref(), std::env::var("ECON_EVAL_GREEDY").ok().as_deref(), true)? })
     }
 }
 

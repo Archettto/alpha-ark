@@ -1,4 +1,4 @@
-//! ECON_INFER_SOCK=<unix socket>: the attention net's forward runs on a GPU server (stronghold-rl
+//! ECON_INFER_SOCK=<unix socket or tcp://127.0.0.1:PORT>: the attention net's forward runs on a GPU server (stronghold-rl
 //! econ/full/attn/infer_server.py) instead of in the game thread. Game threads hand their decision (tokens + candidates) to a
 //! batcher and block; the batcher's sender thread waits until fewer than ECON_INFER_INFLIGHT (2) batches are out, then sends
 //! every waiting request (up to ECON_INFER_BMAX, 1024) as one message; its receiver thread hands each request its logits and
@@ -16,10 +16,7 @@ use super::tokens::Toks;
 use half::f16;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
-#[cfg(not(unix))] // Windows build (local test only): the remote batcher is unused here
-use std::net::TcpStream as UnixStream;
+use crate::infer_stream::InferStream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Condvar, Mutex, OnceLock};
 
@@ -50,7 +47,7 @@ pub fn init(net: &str, dyn_w: usize) -> Option<&'static Remote> {
     R.get_or_init(|| {
         let sock = std::env::var("ECON_INFER_SOCK").ok().filter(|s| !s.is_empty())?;
         let path = std::fs::canonicalize(net).unwrap_or_else(|e| fail(net, e));
-        let mut s = UnixStream::connect(&sock).unwrap_or_else(|e| fail(&sock, e));
+        let mut s = InferStream::connect(&sock).unwrap_or_else(|e| fail(&sock, e));
         let p = path.to_string_lossy().into_owned();
         let mut h = Vec::with_capacity(8 + p.len());
         h.extend_from_slice(&MAGIC_HELLO.to_le_bytes()); h.extend_from_slice(&(p.len() as u32).to_le_bytes()); h.extend_from_slice(p.as_bytes());
@@ -97,7 +94,7 @@ impl Remote {
 
 fn put16(b: &mut Vec<u8>, xs: impl Iterator<Item = u16>) { for x in xs { b.extend_from_slice(&x.to_le_bytes()); } }
 
-fn sender(rx: mpsc::Receiver<Req>, w: &mut UnixStream, inflight: &(Mutex<usize>, Condvar), fifo: &Mutex<VecDeque<Vec<(mpsc::SyncSender<(Vec<f32>, f32)>, usize)>>>, max_in: usize, bmax: usize, dyn_w: usize) {
+fn sender(rx: mpsc::Receiver<Req>, w: &mut InferStream, inflight: &(Mutex<usize>, Condvar), fifo: &Mutex<VecDeque<Vec<(mpsc::SyncSender<(Vec<f32>, f32)>, usize)>>>, max_in: usize, bmax: usize, dyn_w: usize) {
     let mut buf: Vec<u8> = Vec::new();
     while let Ok(first) = rx.recv() {
         {   // requests pile up in the channel while the server is busy
@@ -128,7 +125,7 @@ fn sender(rx: mpsc::Receiver<Req>, w: &mut UnixStream, inflight: &(Mutex<usize>,
     }
 }
 
-fn receiver(s: &mut UnixStream, inflight: &(Mutex<usize>, Condvar), fifo: &Mutex<VecDeque<Vec<(mpsc::SyncSender<(Vec<f32>, f32)>, usize)>>>) {
+fn receiver(s: &mut InferStream, inflight: &(Mutex<usize>, Condvar), fifo: &Mutex<VecDeque<Vec<(mpsc::SyncSender<(Vec<f32>, f32)>, usize)>>>) {
     let mut hd = [0u8; 12];
     let mut body: Vec<u8> = Vec::new();
     loop {

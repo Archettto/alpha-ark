@@ -20,7 +20,8 @@ def collect(binary, out, band, args):
     env = dict(os.environ, ECON_BAND=band, ECON_MODE="mode_single_20", ECON_REAL="1",
                ECON_CMD_CAND="1", SH_EQUIP_BAN="chess_item_5_06:chess_", SH_STRATEGY_V3="0",
                SH_TOK="1", SH_LITE="0", SH_BOSSES="1")
-    for name in ("SH_CURRICULUM", "SH_ONLY_CORE", "SH_BOND_BANS", "SH_HC_BRANCH"):
+    for name in ("SH_CURRICULUM", "SH_ONLY_CORE", "SH_BOND_BANS", "SH_HC_BRANCH",
+                 "SH_SCENARIO", "SH_EXTREME_STACK", "ECON_OFFER_DETAIL", "ECON_TRAIT_FEAT"):
         env.pop(name, None)
     subprocess.run([binary, out, "policy", str(args.games), str(args.seed),
                     args.net, "1", str(args.jobs)], env=env, check=True)

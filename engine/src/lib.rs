@@ -51,3 +51,5 @@ pub mod prepfin;
 pub mod prepjson;
 pub mod prepsearch;
 pub mod curriculum;
+pub mod scenario;
+mod infer_stream;

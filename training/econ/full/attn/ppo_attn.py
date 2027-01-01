@@ -84,6 +84,7 @@ import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'rl'))
+from infer_transport import endpoint  # noqa: E402
 from model import AttnNet, pad_emb, pad_adam, pad_team, TM_N, TM_UNITS, TM_UI, TM_F  # noqa: E402
 from tokens import Run  # noqa: E402
 from full_net import game_rewards, game_R, comp, GAMMA, REW, REAL_RW, FULL, PHI_W  # noqa: E402
@@ -309,7 +310,7 @@ infer_sock, infer_p = os.path.join(runp, 'infer.sock'), None
 def infer_up():
     """ECON_INFER: the GPU forward server running ((re)started when it is not); returns its socket"""
     global infer_p
-    if infer_p is not None and infer_p.poll() is None: return infer_sock
+    if infer_p is not None and infer_p.poll() is None: return endpoint(infer_sock)
     if infer_p is not None: print(f'infer_server exited {infer_p.returncode}: restarting', flush=True)
     env = dict(os.environ, **({'CUDA_VISIBLE_DEVICES': INFER_GPU} if INFER_GPU else {}))
     if os.path.exists(infer_sock): os.remove(infer_sock)
@@ -317,7 +318,7 @@ def infer_up():
     infer_p = subprocess.Popen([sys.executable, os.path.join(HERE, 'infer_server.py'), infer_sock], stdout=lf, stderr=subprocess.STDOUT, env=env)
     lf.close()
     for _ in range(1200):
-        if os.path.exists(infer_sock): return infer_sock
+        if os.path.exists(infer_sock): return endpoint(infer_sock)
         if infer_p.poll() is not None: raise RuntimeError(f'infer_server exited {infer_p.returncode} (see {runp}/infer.log)')
         time.sleep(0.1)
     raise RuntimeError('infer_server: no socket after 120 s')
@@ -610,6 +611,13 @@ CMODE = None if COMPILE in ('', 'default') else COMPILE
 fnet = torch.compile(net, dynamic=True, mode=CMODE) if COMPILE and not COMPILE_LOSS else net   # the training forward
 
 
+def explained_variance_text(returns, values):
+    """A fixed start can give every rollout the same return. EV is then undefined."""
+    var = float(np.var(returns, dtype=np.float64))
+    if var <= 1e-12: return 'n/a'
+    return f'{1 - float(np.var(returns - values, dtype=np.float64)) / var:.3f}'
+
+
 def prep(R):
     """a rollout's values (+ ECON_VPROBE's term), normalised GAE advantages, returns, Monte-Carlo returns and their explained
     variance, the reference's log-softmax cache (ECON_REF_CACHE)"""
@@ -622,7 +630,7 @@ def prep(R):
         rd_t = torch.as_tensor(np.asarray(R.round), device=dev); ph_t = torch.as_tensor(R.phi, device=dev)
         with torch.no_grad(): values = R.value + vprobe(rd_t, ph_t).cpu().numpy()
     adv, ret = adv_ret(R, values)
-    mc = mc_ret(R); ev_ = 1 - float(np.var(mc - values)) / max(float(np.var(mc)), 1e-12)   # of the Monte-Carlo returns (as the B/E study)
+    mc = mc_ret(R); ev_ = explained_variance_text(mc, values)   # of the Monte-Carlo returns (as the B/E study)
     multi_np = R.kc_np > 1
     A = torch.from_numpy((adv - adv[multi_np].mean()) / (adv[multi_np].std() + 1e-8)).to(dev); Rt = torch.from_numpy(ret).to(dev)
     return dict(values=values, adv=adv, A=A, Rt=Rt, rd_t=rd_t, ph_t=ph_t, mc=mc, ev=ev_, RLA=ref_logp(R) if REF_CACHE else None)
@@ -831,13 +839,13 @@ def coop_main():
             ms = sel[R.kc_np[sel] > 1]; adv = c['adv']
             A = np.zeros(R.N, np.float32); A[sel] = (adv[sel] - adv[ms].mean()) / (adv[ms].std() + 1e-8)
             mc, vals = c['mc'][sel], c['values'][sel]
-            ev_b = 1 - float(np.var(mc - vals)) / max(float(np.var(mc)), 1e-12)
+            ev_b = explained_variance_text(mc, vals)
             coop_use(B[b]); prog(phase=f'ppo {b}', t_phase=time.time())
             s_ = update(R, dict(c, A=torch.from_numpy(A).to(dev), ev=ev_b), it, sel)
             rw = [game_R(g) for g in gs]; hd = [((g.get('real') or {}).get('coop') or {}).get('hcDmg', 0.0) for g in gs]
             fd = [((g.get('real') or {}).get('coop') or {}).get('faDmg', 0.0) for g in gs]
             bl = (f"iter {it} band {b} seats {len(gs)} R {np.mean(rw):.3f} hcDmg {np.mean(hd):.4f} faDmg {np.mean(fd):.4f} steps {len(sel)} "
-                  f"pl {s_['pl']:.4f} vl {s_['vl']:.3f} ev {ev_b:.3f} ent {s_['ent']:.3f} kl {s_['kl']:.4f} klBC {s_['klbc']:.3f} clip {s_['clip']:.3f}")
+                  f"pl {s_['pl']:.4f} vl {s_['vl']:.3f} ev {ev_b} ent {s_['ent']:.3f} kl {s_['kl']:.4f} klBC {s_['klbc']:.3f} clip {s_['clip']:.3f}")
             lines.append(bl); B[b]['log'].write(bl + '\n'); B[b]['log'].flush()
         del R
         line += f" {time.time() - t0:.0f}s upd {time.time() - t1:.0f}s"
@@ -882,7 +890,7 @@ try:
         if KEEP: keep(it, R, c['mc'])
         t3 = time.time(); prog(phase='ppo', t_phase=t3); st = update(R, c, it); t_pp, t_up = t3 - t2, time.time() - t3
         line = (f"iter {it} games {info['games']} err {info['errors']} R {info['R']:.2f} median {info['median']:.2f} dmg {info['dmg']:.2f} steps {R.N} "
-                f"pl {st['pl']:.4f} vl {st['vl']:.3f} ev {ev_:.3f} ent {st['ent']:.3f} kl {st['kl']:.4f} klBC {st['klbc']:.3f} clip {st['clip']:.3f} {time.time() - t0:.0f}s roll {info['_sec']:.0f}s upd {time.time() - t1:.0f}s"
+                f"pl {st['pl']:.4f} vl {st['vl']:.3f} ev {ev_} ent {st['ent']:.3f} kl {st['kl']:.4f} klBC {st['klbc']:.3f} clip {st['clip']:.3f} {time.time() - t0:.0f}s roll {info['_sec']:.0f}s upd {time.time() - t1:.0f}s"
                 + (f" wait {t_wait:.0f}s" if OVERLAP else '') + f" [load {t_ld:.0f} prep {t_pp:.0f} ppo {t_up:.0f}]" + branch_str(R) + core_str(R))
         del R
         if it % EVAL_EVERY == EVAL_EVERY - 1 or it == ITERS - 1:

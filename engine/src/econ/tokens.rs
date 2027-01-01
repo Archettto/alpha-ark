@@ -38,6 +38,41 @@ use super::tabs::Tabs;
 use crate::data::CId;
 use crate::game::*;
 
+pub fn trait_feat() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("ECON_TRAIT_FEAT").as_deref() == Ok("1"))
+}
+pub fn offer_detail() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("ECON_OFFER_DETAIL").as_deref() == Ok("1"))
+}
+
+// The same counters and caps as effects.rs, including the per-UID refresh event.
+// Counts describe potential prep-end triggers, independent of bond activation.
+fn round_trait(g: &Game, p: &Piece) -> [f32; 4] {
+    for id in &g.d.ch(p.id).garrisons {
+        let Some(gar) = g.d.garrison(id) else { continue };
+        let bb = &gar.raw["bb"];
+        let num = |k: &str, default| crate::effects::bnum(bb.get(k), default);
+        let (axis, count, limit, gain) = match gar.effect_key.as_str() {
+            "SERVER_ADD_BOND_METHOD" if gar.raw["bbStr"]["add_method"] == "round_gain_char" =>
+                (1, g.rc.gained_chess as f64, num("max", 0.), num("multi", 1.)),
+            "SERVER_ADD_REFRESH_CNT_MULTIPLIER_BOND_LAYER" =>
+                (2, g.rc.refreshes as f64, num("max_layer", 0.), num("multiplier", 0.)),
+            "SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT" =>
+                (3, g.piece_round_count(p, crate::effects::REFRESH_COUNT_KEY), num("refresh_cnt", 1.), 1.),
+            "SERVER_ADD_BOND_ROUND_COIN_COST" =>
+                (4, (crate::jsmath::to_i32(g.rc.spent) as f64 / num("count", 1.).max(1.)).floor(), num("max", 0.), num("layer", 0.)),
+            _ => continue,
+        };
+        if limit <= 0. || gain <= 0. { continue; }
+        let cap = (limit / gain).ceil() as f32;
+        let done = (count as f32).clamp(0., cap);
+        return [done / 16., (cap - done) / 16., done / cap, axis as f32 / 4.];
+    }
+    [0.; 4]
+}
+
 pub const TI: usize = 12;
 pub const TF: usize = 32;
 pub const TY_GLOBAL: i16 = 0;
@@ -87,7 +122,7 @@ pub fn pool_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::On
 
 /// ECON_LAYER_FULL == "1": the layers of a bond as the net's input (the bond token's column 3, and the teammates' in crate::econ::team) go up to
 /// the game's cap (BOND_LAYER_CAP, 999) instead of 300. A net has to be played with the cap it was trained with. Unset: byte-identical tokens.
-pub fn layer_full() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_LAYER_FULL").ok().as_deref() == Some("1")) }
+pub fn layer_full() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| crate::scenario::extreme_steps().is_some() || std::env::var("ECON_LAYER_FULL").ok().as_deref() == Some("1")) }
 /// a bond's layers as an input: ÷ 100, at most 3, or 9.99 with `full`
 pub fn layer_in(layers: f64, full: bool) -> f64 { crate::jsmath::min(if full { crate::player::BOND_LAYER_CAP / 100.0 } else { 3.0 }, z(layers) / 100.0) }
 
@@ -273,6 +308,7 @@ impl<'d> Game<'d> {
                 if self.shop.frozen { 1.0 } else { 0.0 }, self.item_cards().len() as f64 / 6.0, temp_chess as f64 / 5.0,
                 if self.shop.level < d.max_shop_level() { 1.0 } else { 0.0 }, self.econ_links.len() as f64 / 3.0, 1.0];
             for (k, x) in g.iter().enumerate() { tk.f[of + k] = *x as f32; }
+            if trait_feat() { tk.f[of + 29] = self.rc.gained_chess as f32 / 16.; }
             // ECON_OFFER_FEAT: a reward offer waiting for room (econ decisions with the first offer blocked): best open slot's
             // tier / 6, and whether an open operator slot completes a merge
             if super::cands::offer_feat() && phase == "econ" && super::cands::offer_wait() && self.offer_blocked() {
@@ -320,6 +356,12 @@ impl<'d> Game<'d> {
                 if link_src.contains(&p.uid) { 1.0 } else { 0.0 }, if link_tgt.contains(&p.uid) { 1.0 } else { 0.0 },
                 key.map(|k| (k.0 - FIELD_R0) as f64 / 3.0).unwrap_or(0.0), key.map(|k| (k.1 - FIELD_C0) as f64 / 8.0).unwrap_or(0.0), 1.0];
             for (k, x) in fv.iter().enumerate() { tk.f[of + k] = *x as f32; }
+            // Reuse the three redundant location flags (the location embedding is i[11]) and the constant.
+            if trait_feat() {
+                let v = round_trait(self, p);
+                tk.f[of + 14..of + 17].copy_from_slice(&v[..3]);
+                tk.f[of + 21] = v[3];
+            }
             if !rec.is_golden && merge_by_mimic(b) { tk.f[of + 22] = 1.0; }   // ECON_MERGE_FEAT (column 22, unused before)
             // SH_MAP_FEAT (columns 23–31, unused before): the special tile under a board unit
             if let (Some((m, field)), Some((kr, kc))) = (&map, key) {
@@ -397,6 +439,39 @@ impl<'d> Game<'d> {
         let ut = |u: u32| uid_tok.iter().find(|x| x.0 == u).map(|x| x.1).unwrap_or(-1);
         let it = |u: u32| item_tok.iter().find(|x| x.0 == u).map(|x| x.1).unwrap_or(-1);
         for c in cands {
+            if let Act::Offer(k) = c.act {
+                if let Some(s) = self.offers.first().and_then(|o| o.slots.get(k)).filter(|s| offer_detail() && !s.sold) {
+                    // A shop-shaped token with no paid slot. Keep both pointers valid after padding.
+                    let (oi, of) = tk.push();
+                    tk.i[oi] = TY_SHOP;
+                    tk.f[of + 16] = 1.;
+                    let mut owned = -1;
+                    if s.kind == Kind::Chess {
+                        let b = d.base_chess(s.id);
+                        tk.i[oi + 1] = tabs.vocab.chess_idx[s.id as usize] as i16;
+                        for (j, bd) in self.piece_bonds_c(s.id, &[], None).iter().take(4).enumerate() {
+                            tk.i[oi + 7 + j] = bond_code(&d.bond(*bd).id);
+                        }
+                        tk.f[of] = 1.;
+                        tk.f[of + 6] = d.chess_tier(s.id) as f32 / 6.;
+                        tk.f[of + 7] = normal[b as usize] as f32 / 2.;
+                        tk.f[of + 8] = elite[b as usize] as u8 as f32;
+                        tk.f[of + 10] = self.completes_chess_merge(s.id) as u8 as f32;
+                        if !d.ch(s.id).is_golden && d.golden_chess(s.id).is_some() {
+                            tk.f[of + 17] = (d.merge_count(s.id) - self.count_copies(b) - 1).max(0) as f32 / 3.;
+                        }
+                        if let Some((p, _, _)) = units.iter().find(|(p, _, _)| d.base_chess(p.id) == b && !d.ch(p.id).is_golden) {
+                            owned = ut(p.uid);
+                        }
+                    } else {
+                        tk.i[oi + 2] = tabs.vocab.item_idx[s.id as usize] as i16;
+                        tk.f[of + 1] = 1.;
+                        tk.f[of + 10] = self.completes_item_merge(s.id) as u8 as f32;
+                    }
+                    tk.ptr.push([(oi / TI) as i16, owned]);
+                    continue;
+                }
+            }
             tk.ptr.push(match c.act {
                 Act::CommandAt(_,crate::command::Target::Unit(uid)) => [ut(uid),-1],
                 Act::CommandAt(_,crate::command::Target::Slot(i)) | Act::Buy(i) => [shop_tok.get(i).copied().unwrap_or(-1), -1],

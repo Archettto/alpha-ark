@@ -22,12 +22,13 @@ those nets, whatever net it names (sh_env's own CPU copy, which picks the core g
 named net). INFER_ENS_MODE prob (default: logits = log of the members' mean candidate probabilities) or logit (mean logits);
 the value is the members' mean. One forward of all members per batch, captured in one CUDA graph.
 """
-import json, math, os, socket, struct, sys, threading, time
+import json, math, os, struct, sys, threading, time
 import numpy as np
 import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import infer_transport as transport  # noqa: E402
 from model import AttnNet, TI, TF, pad_emb  # noqa: E402
 
 MAGIC_HELLO, MAGIC_OK, MAGIC_BATCH, MAGIC_OUT = 0x53484948, 0x53484F4B, 0x53484242, 0x53484F55
@@ -185,10 +186,10 @@ def get_net(path):
         return n
 
 
-def recv_exact(conn, mv):
+def recv_exact(conn, mv, *, header=False):
     got = 0
     while got < len(mv):
-        k = conn.recv_into(mv[got:])
+        k = transport.read_chunk(conn, mv[got:], between_batches=header and not got)
         if k == 0: raise EOFError
         got += k
 
@@ -208,7 +209,7 @@ class Conn:
         magic, n = struct.unpack('<II', h)
         if magic != MAGIC_HELLO: raise ValueError(f'bad hello {magic:#x}')
         p = bytearray(n); recv_exact(self.c, memoryview(p))
-        self.path = p.decode()
+        self.path = transport.model_path(p.decode())
         try:
             with _gpu:
                 self.net = get_net(self.path); fresh = self.net.refresh()
@@ -221,7 +222,7 @@ class Conn:
 
     def batch(self):
         h = bytearray(20)
-        try: recv_exact(self.c, memoryview(h))
+        try: recv_exact(self.c, memoryview(h), header=True)
         except EOFError: return False
         magic, B, NT, NK, DYN = struct.unpack('<IIIII', h)
         if magic != MAGIC_BATCH: raise ValueError(f'bad batch {magic:#x}')
@@ -289,7 +290,7 @@ class Conn:
 
     def stats(self):
         if self.nb: log(f'  {self.nb} batches, {self.nr} requests (mean {self.nr / self.nb:.1f}), {1000 * self.t_all / self.nb:.2f} ms/batch '
-                        f'({1000 * self.t_gpu / self.nb:.2f} on the GPU side), {self.ncap} captures, {self.ne} eager')
+                        f'({1000 * self.t_gpu / self.nb:.2f} on {dev.type}), {self.ncap} captures, {self.ne} eager')
 
 
 def serve(conn):
@@ -304,16 +305,12 @@ def serve(conn):
 
 
 def main():
-    path = os.path.abspath(sys.argv[1])
     torch.set_num_threads(2)
-    for q in (path, path + '.tmp'):
-        if os.path.exists(q): os.remove(q)
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); srv.bind(path + '.tmp'); srv.listen(16)
-    os.replace(path + '.tmp', path)   # the socket appears only once it accepts (the trainer waits for the file)
+    srv, path = transport.listen(sys.argv[1], 16)
     log(f'infer_server on {path}, device {dev}{" " + torch.cuda.get_device_name(dev) if dev.type == "cuda" else ""}, '
         f'{"bf16" if BF16 else "fp32"}, graphs {GRAPHS}')
     while True:
-        c, _ = srv.accept()
+        c = transport.accept(srv)
         threading.Thread(target=serve, args=(c,), daemon=True).start()
 
 

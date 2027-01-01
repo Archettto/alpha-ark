@@ -166,7 +166,7 @@ impl<'d> Game<'d> {
         out[o + 2] = (items_len as f64 / 2.0) as f32;
         out[o + 3] = (ctx.normal[b] as f64 / 3.0) as f32;
         out[o + 4] = if ctx.elite[b] { 1.0 } else { 0.0 };
-        out[o + 5] = if loc == "shop" { if self.completes_chess_merge(id) { 1.0 } else { 0.0 } } else { 0.0 };
+        out[o + 5] = if loc == "shop" || (loc == "offer" && super::tokens::offer_detail()) { if self.completes_chess_merge(id) { 1.0 } else { 0.0 } } else { 0.0 };
         out[o + 6] = lg(tabs.t0(&self.tab_key(id), &ctx.pair)) as f32;
         out[o + 7] = if loc == "shop" { (slot_price / 6.0) as f32 } else { let sp = match sell_piece { Some(p) => self.sell_price_of(p), None => self.d.sell_price(id) }; ((if sp != 0.0 && !sp.is_nan() { sp } else { 0.0 }) / 6.0) as f32 };
     }

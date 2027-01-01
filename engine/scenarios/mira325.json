@@ -1,0 +1,15 @@
+{
+  "round": 10,
+  "seed": 42,
+  "lp": 20,
+  "funds": 30,
+  "shopLevel": 6,
+  "layers": {"miraShip": 325},
+  "board": [
+    {"chessId": "chess_char_2_15_a", "row": 10, "col": 5, "dir": "RIGHT"},
+    {"chessId": "chess_char_4_19_a", "row": 10, "col": 6, "dir": "RIGHT"},
+    {"chessId": "chess_char_5_19_a", "row": 10, "col": 7, "dir": "RIGHT"}
+  ],
+  "hand": ["chess_char_4_25_a", "chess_char_2_07_a"],
+  "shop": ["chess_char_2_11_a", "chess_char_5_21_a", "chess_char_5_02_a"]
+}

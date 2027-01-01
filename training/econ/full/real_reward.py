@@ -82,6 +82,7 @@ def time_bonus(real, mode=None):
 
 def reward(real):
     if not real: return 0.0
+    if real.get('stack') is not None: return real['stack']['layers'] / 100.0
     if real.get('coop') is not None: return COOP_RW_SCALE * float(real['coop'].get('hcDmg') or 0.0)
     s = survived(real)
     R = SURV * s * (s + 1) / (N * (N + 1)) + FA * real['fa'] + HC * real['hc']
@@ -96,6 +97,8 @@ def summary(games):
     out = {'R': round(mean(Rs), 3), 'median': round(Rs[len(Rs) >> 1], 3) if Rs else 0, 'dead': fr(lambda x: x['dead']), 'faWin': fr(lambda x: x['win']),
            'hidden': fr(lambda x: x['hid']), 'hcClear': fr(lambda x: x['hcl']), 'fa': round(mean([x['fa'] for x in rl]), 4), 'hc': round(mean([x['hc'] for x in rl]), 4),
            'survRounds': round(mean([survived(x) for x in rl]), 3)}
+    stack = [x['stack']['layers'] for x in rl if x.get('stack') is not None]
+    if stack: out.update(stackLayers=round(mean(stack), 2))
     if TB_ON:
         # kill times (in-game s) over the cleared fights that recorded them, the mean bonus over all games, and the cleared
         # fights without the time fields (an env that does not record them, e.g. sh_env before its port: no bonus there)

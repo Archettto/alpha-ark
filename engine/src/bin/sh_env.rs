@@ -276,7 +276,8 @@ fn main() {
     let games: usize = get(2, "8").parse().unwrap();
     let seed0: u32 = get(3, "50000000").parse().unwrap();
     let net = get(4, "");
-    let greedy = get(5, "0") == "1";
+    let greedy = stronghold_rs::env::greedy_flag(args.get(5).map(String::as_str), std::env::var("ECON_EVAL_GREEDY").ok().as_deref(), false)
+        .unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(2) });
     let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let jobs: usize = get(6, &(1.max(10.min(cpus.saturating_sub(4)))).to_string()).parse().unwrap();
     if out.is_empty() || mode != "policy" || net.is_empty() { eprintln!("usage: sh_env <out_dir> policy <games> <seed0> <net> [greedy=0] [jobs]  (policy mode with a net only)"); std::process::exit(2); }
@@ -309,6 +310,13 @@ fn main() {
         diy: std::env::var("ECON_DIY").map(|v| v == "1").unwrap_or(false), band };
     // ECON_DIY=1 (env_full.mjs 7e41bc2): the net needs the 选择自编 type row (rl/widen_diy.py)
     let v3=stronghold_rs::curriculum::enabled();
+    let fixed = stronghold_rs::scenario::fixed();
+    let extreme = stronghold_rs::scenario::extreme_steps().is_some();
+    if (coop && (fixed.is_some() || extreme)) || (extreme && (!real || teach || stronghold_rs::stake::on())) ||
+        (fixed.is_some() && (cfg.diy || std::env::var_os("SH_CURRICULUM").is_some())) {
+        eprintln!("SH_SCENARIO and SH_EXTREME_STACK are solo only. Fixed preps exclude DIY and SH_CURRICULUM. Extreme stacking requires ECON_REAL=1 without ECON_STAKE.");
+        std::process::exit(2);
+    }
     let uniform=v3 && net=="uniform";
     if uniform && (coop||greedy||teach) {panic!("uniform is for stochastic solo exploration only");}
     if coop && ["SH_CURRICULUM","SH_BOND_BANS","SH_ONLY_CORE"].iter().any(|k|!std::env::var(k).unwrap_or_default().is_empty()){
@@ -453,7 +461,9 @@ fn main() {
     if let Some(pf) = pfd.as_mut() { pf.flush().unwrap(); }
     if tok { std::fs::write(format!("{}/tok.json", out), format!("{{\"TI\":{},\"TF\":{},\"T\":{},\"N\":{},\"K\":{},\"ext\":{},\"ban\":{},\"diy\":{}{}", stronghold_rs::econ::tokens::TI, stronghold_rs::econ::tokens::TF, t_tot, n_tot, k_tot,
         stronghold_rs::game::Game::extra_size(&sh.tabs), stronghold_rs::game::Game::ban_size(&sh.tabs), stronghold_rs::diy::DIY_OBS,
-        if team_out { format!(",\"team\":{{\"N\":{},\"U\":{},\"UI\":{},\"F\":{}}}", stronghold_rs::econ::team::TM_N, stronghold_rs::econ::team::TM_UNITS, stronghold_rs::econ::team::TM_UI, stronghold_rs::econ::team::TM_F) } else { String::new() }) + if pool_out { ",\"pool\":1" } else { "" } + &if lay_out { format!(",\"lay\":{}}}", stronghold_rs::laychoice::LAYF) } else { "}".to_string() }).unwrap(); }
+        if team_out { format!(",\"team\":{{\"N\":{},\"U\":{},\"UI\":{},\"F\":{}}}", stronghold_rs::econ::team::TM_N, stronghold_rs::econ::team::TM_UNITS, stronghold_rs::econ::team::TM_UI, stronghold_rs::econ::team::TM_F) } else { String::new() }) + if pool_out { ",\"pool\":1" } else { "" } + (if stronghold_rs::econ::tokens::trait_feat() { ",\"roundTraits\":1" } else { "" })
+        + (if stronghold_rs::econ::tokens::offer_detail() { ",\"offerDetail\":1" } else { "" })
+        + &if lay_out { format!(",\"lay\":{}}}", stronghold_rs::laychoice::LAYF) } else { "}".to_string() }).unwrap(); }
     let gj = format!("{{\"N\":{},\"K\":{},\"D\":{},\"DYN\":{},\"mode\":{},\"games\":[{}]}}", n_tot, k_tot, d_dim, stronghold_rs::econ::cands::dyn_w(), jstr(&mode), rows.iter().map(|r| r.json.as_str()).collect::<Vec<_>>().join(","));
     std::fs::write(format!("{}/games.json", out), gj).unwrap();
     let ok: Vec<&Row> = rows.iter().filter(|r| r.ok).collect();

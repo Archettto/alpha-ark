@@ -67,6 +67,8 @@ fn garrison_hooks_override(key: &str) -> Option<Hook> {
 }
 
 /// numbers or numeric strings of a blackboard (garrisons/meta.js num)
+pub(crate) const REFRESH_COUNT_KEY: &str = "garrison:SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT:refreshes";
+
 pub fn bnum(v: Option<&Value>, d: f64) -> f64 {
     match v {
         Some(Value::Number(n)) => { let x = n.as_f64().unwrap(); if x.is_finite() { x } else { d } }
@@ -918,7 +920,7 @@ impl<'d> Game<'d> {
             "SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT" => {
                 if ev.trigger { return; }
                 if piece.uid == 0 { return; }
-                let k = "garrison:SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT:refreshes";
+                let k = REFRESH_COUNT_KEY;
                 if self.inc_piece_counter(piece.uid, k, &piece) != bnum(bb.get("refresh_cnt"), 1.0) { return; }
                 self.add_all(&ids(bbs.get("bond")), bnum(bb.get("layer"), 0.0), ra);
             }

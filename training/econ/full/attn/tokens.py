@@ -25,11 +25,11 @@ class Run:
 
     def __init__(self, d, obs=True):
         self.d = d
-        self.meta = json.load(open(os.path.join(d, 'tok.json')))
-        g = json.load(open(os.path.join(d, 'games.json')))
+        with open(os.path.join(d, 'tok.json'), encoding='utf-8') as f: self.meta = json.load(f)
+        with open(os.path.join(d, 'games.json'), encoding='utf-8') as f: g = json.load(f)
         self.raw = g; self.games, self.N, self.K, self.D = g['games'], g['N'], g['K'], g['D']   # raw: the whole games.json
         TI, TF, T = self.meta['TI'], self.meta['TF'], self.meta['T']
-        m = lambda f, dt, shape=None: np.memmap(os.path.join(d, f), dtype=dt, mode='r', shape=shape)
+        m = lambda f, dt, shape=None: np.memmap(os.path.join(d, f), dtype=dt, mode='c', shape=shape)
         self.tn = np.fromfile(os.path.join(d, 'tn.u8'), np.uint8).astype(np.int64)
         assert len(self.tn) == self.N and self.tn.sum() == T, (len(self.tn), self.N, self.tn.sum(), T)
         self.toff = np.concatenate([[0], np.cumsum(self.tn)])
@@ -106,7 +106,7 @@ def check(run, max_steps=20000, seed=0):
             ob = o[L['bonds']:L['bonds'] + 104].reshape(26, 4)
             if np.abs(bt - ob).max() > tol: bad['bond'] += 1
             # shop: unsold slots as encode_gf writes them
-            sh = tf[ty == TY_SHOP]
+            sh = tf[(ty == TY_SHOP) & (tf[:, 16] == 0)]
             for k in range(min(5, len(sh))):
                 q = L['shop'] + k * L['sw'] + L['nb'] + 26
                 f = sh[k]
@@ -133,6 +133,14 @@ def check(run, max_steps=20000, seed=0):
             p0, p1 = cp[j]
             want = None
             if t == T_BUY: want = [(p0, TY_SHOP, 1, A) if A else (p0, TY_SHOP, 2, I)]
+            elif t == T_OFFER and run.meta.get('offerDetail'):
+                want = [(p0, TY_SHOP, 1, A) if A else (p0, TY_SHOP, 2, I)]
+                if 0 <= p0 < len(ti) and tf[p0, 16] != 1: bad['ptr'] += 1
+                if p1 >= 0: want.append((p1, TY_UNIT, 1, A))
+            elif t == 13 and p0 >= 0:  # targeted command (unit or shop)
+                if p0 >= len(ti) or ti[p0, 0] not in (TY_UNIT, TY_SHOP) or p1 != -1: bad['ptr'] += 1
+                n_ptr += 1
+                continue
             elif t == T_SELL: want = [(p0, TY_UNIT, 1, A) if A else (p0, TY_ITEM, 1, I)]
             elif t in (T_FIELD, T_BENCH): want = [(p0, TY_UNIT, 1, A)]
             elif t == T_LINK: want = [(p0, TY_UNIT, 1, A), (p1, TY_UNIT, 1, B)]
@@ -149,7 +157,7 @@ def check(run, max_steps=20000, seed=0):
             n_ptr += 1
             for p, typ, col, v in want:
                 if p < 0: bad['ptr_missing'] += 1
-                elif ti[p, 0] != typ or ti[p, col] != v: bad['ptr'] += 1
+                elif p >= len(ti) or ti[p, 0] != typ or ti[p, col] != v: bad['ptr'] += 1
         # logp of the taken action from the stored logits
         if len(lg) > 1:
             z = lg.astype(np.float64); z = z - z.max(); lp = z[run.a[s]] - np.log(np.exp(z).sum())
