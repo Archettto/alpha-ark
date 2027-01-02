@@ -7,6 +7,7 @@
 2. **训练代码与结果**（`training/`、`docs/`、Releases）：注意力经济模型（PPO）、站位生成器、正式测试流程，以及训练好的模型。
 
 **[AlphaArkArch 操作台](https://github.com/Archettto/AlphaArkArch)** 可在 Windows 上将 AlphaArk 模型接入实机，支持自动操作、战斗预测和对局回顾。
+操作台会抓取游戏数据包来读取对局信息，介意抓包的玩家可以使用 [ArkHarness](https://github.com/ArkStrongholdRL/ArkHarness) 等基于 OCR 和图像识别的工具。
 
 > [!IMPORTANT]
 > - 本项目是**非官方同人作品**，与上海鹰角网络科技有限公司（Hypergryph）、Yostar 及其关联方**没有任何关系**，未获其授权或认可。
